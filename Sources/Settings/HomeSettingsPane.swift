@@ -11,6 +11,7 @@ struct HomeSettingsPane: View {
     @State private var providerSetupMessage: String?
     /// Results that finished after this are highlighted until they have been seen.
     @State private var highlightAfter = Date.distantFuture
+    @State private var expandedRecordIDs: Set<UUID> = []
 
     var body: some View {
         Form {
@@ -35,11 +36,14 @@ struct HomeSettingsPane: View {
             guard workflow.input == .voice else { return }
             state.transcriberAssetManager.prepareSelectedLocale(workflow.dictationLocaleID)
         }
-        .task(id: "\(workflow.id)\(provider?.rawValue ?? "")") {
+        .task(id: providerCheckKey) {
             providerSetupMessage = await providerProblem()
         }
         .onAppear(perform: markRecentSeen)
         .onChange(of: state.history.records.first?.id) { markRecentSeen() }
+        .onChange(of: state.history.records.map(\.id)) { _, ids in
+            expandedRecordIDs.formIntersection(ids)
+        }
     }
 
     // MARK: - Status
@@ -197,8 +201,15 @@ struct HomeSettingsPane: View {
                 emptyRecent
             }
             TimelineView(.periodic(from: .now, by: 30)) { context in
-                ForEach(state.history.records) { record in
-                    recentRow(record, now: context.date)
+                ForEach(HistoryBrowser.compactRecent(state.history.records)) { record in
+                    HistoryRowView(
+                        record: record,
+                        isExpanded: expandedRecordIDs.contains(record.id),
+                        onToggleExpand: { toggleExpanded(record.id) },
+                        state: state,
+                        now: context.date,
+                        isFresh: record.finishedAt > highlightAfter
+                    )
                 }
             }
             if let message = state.history.persistenceError {
@@ -206,9 +217,22 @@ struct HomeSettingsPane: View {
                     .foregroundStyle(.red)
             }
         } header: {
-            HStack {
+            HStack(spacing: 12) {
                 Text("Recent")
                 Spacer()
+                if state.history.records.count > HistoryBrowser.homeRecentLimit {
+                    Button("Show All (\(state.history.records.count))…") {
+                        navigation.selectedTab = .history
+                    }
+                    .buttonStyle(.link)
+                    .font(.callout)
+                } else if state.history.records.isEmpty == false {
+                    Button("Open History…") {
+                        navigation.selectedTab = .history
+                    }
+                    .buttonStyle(.link)
+                    .font(.callout)
+                }
                 if state.history.records.isEmpty == false {
                     Button("Clear History…", action: clearHistory)
                         .buttonStyle(.link)
@@ -247,84 +271,11 @@ struct HomeSettingsPane: View {
         .padding(.vertical, 4)
     }
 
-    private func recentRow(_ record: DictationRecord, now: Date) -> some View {
-        let isFresh = record.finishedAt > highlightAfter
-        return HStack(alignment: .top, spacing: 10) {
-            if case .failed = record.outcome {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.red)
-                    .frame(width: 20, height: 20)
-                    .accessibilityHidden(true)
-            } else {
-                WorkflowTile(style: WorkflowStyle(record), size: 20)
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                recentTitle(record)
-                    .fontWeight(isFresh ? .medium : .regular)
-                Text(Self.recentDetail(record, now: now))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
-
-            recentActions(record)
-        }
-        .padding(.vertical, 2)
-        .listRowBackground(isFresh ? Color.accentColor.opacity(0.1) : nil)
-    }
-
-    @ViewBuilder
-    private func recentTitle(_ record: DictationRecord) -> some View {
-        if case .failed(let message) = record.outcome {
-            Text(message)
-                .lineLimit(2)
+    private func toggleExpanded(_ id: UUID) {
+        if expandedRecordIDs.contains(id) {
+            expandedRecordIDs.remove(id)
         } else {
-            Text(record.output ?? record.transcript)
-                .lineLimit(2)
-                .textSelection(.enabled)
-        }
-    }
-
-    @ViewBuilder
-    private func recentActions(_ record: DictationRecord) -> some View {
-        if case .failed = record.outcome {
-            HStack(spacing: 8) {
-                if record.canUseTranscriptFallback {
-                    Button("Copy Transcript") {
-                        state.copyTranscriptFallback(recordID: record.id)
-                    }
-                }
-                if record.canRetry {
-                    Menu("Retry") {
-                        if record.canRetryWithOriginalProvider {
-                            Button("Retry \(record.transformation.displayName)") {
-                                state.retryTranslation(recordID: record.id)
-                            }
-                        }
-                        ForEach(state.settings.offeredProviders().filter { $0 != record.provider }) { provider in
-                            Button("Use \(provider.displayName)") {
-                                state.retryTranslation(recordID: record.id, using: provider)
-                            }
-                        }
-                    }
-                    .fixedSize()
-                }
-            }
-            .controlSize(.small)
-            .disabled(state.pipelineState.isActive)
-        } else if record.canCopyFromHistory {
-            Button {
-                state.copyHistoryRecord(recordID: record.id)
-            } label: {
-                Image(systemName: "doc.on.doc")
-            }
-            .buttonStyle(.borderless)
-            .help("Copy result")
-            .accessibilityLabel("Copy result")
-            .disabled(state.pipelineState.isActive)
+            expandedRecordIDs.insert(id)
         }
     }
 
@@ -337,7 +288,7 @@ struct HomeSettingsPane: View {
             parts.append("your transcript was kept")
         } else if let provider = record.provider {
             parts.append(provider.displayName)
-        } else if record.outcome == .success {
+        } else if record.isTranscribeOnly {
             parts.append("on this Mac")
         }
         if let duration = record.duration {
@@ -416,7 +367,7 @@ struct HomeSettingsPane: View {
             microphone: permissions.microphone,
             speech: permissions.speech,
             accessibility: permissions.accessibility,
-            autoPasteEnabled: state.settings.autoPasteEnabled,
+            autoPasteEnabled: state.settings.pastesForAnyWorkflow,
             usesVoice: workflow.input == .voice,
             localeState: state.transcriberAssetManager.selectedLocaleAssetState,
             localeMessage: state.transcriberAssetManager.selectedLocaleAssetMessage,
@@ -427,16 +378,41 @@ struct HomeSettingsPane: View {
         ))
     }
 
+    private var resolvedOpenAIEndpoint: OpenAIEndpoint? {
+        guard provider == .openAICompatible else { return nil }
+        return state.settings.providerProfileList.endpoint(
+            for: workflow.openAIProfileID,
+            defaultBaseURL: state.settings.baseURL,
+            defaultModelName: state.settings.modelName
+        )
+    }
+
+    private var providerCheckKey: String {
+        let endpoint = resolvedOpenAIEndpoint
+        return [
+            workflow.id.uuidString,
+            provider?.rawValue ?? "",
+            workflow.openAIProfileID?.uuidString ?? "",
+            endpoint?.baseURL ?? "<missing>",
+            endpoint?.modelName ?? "<missing>",
+            String(state.settings.configurationImportGeneration),
+        ].joined(separator: "\n")
+    }
+
     /// Uses the same checks a run uses, so Home and the run agree.
     /// Runs when the window opens or the workflow or provider changes, not on every keystroke in Models.
     private func providerProblem() async -> String? {
         switch provider {
         case .openAICompatible:
+            guard let endpoint = resolvedOpenAIEndpoint else {
+                return userMessage(for: TranslationError.missingProviderProfile)
+            }
             do {
                 _ = try await OpenAICompatibleSettingsConfigurationResolver.configuration(
-                    baseURLString: state.settings.baseURL,
-                    modelName: state.settings.modelName,
-                    keychainStore: state.keychainStore
+                    baseURLString: endpoint.baseURL,
+                    modelName: endpoint.modelName,
+                    keychainStore: state.keychainStore,
+                    account: endpoint.account
                 )
                 return nil
             } catch {

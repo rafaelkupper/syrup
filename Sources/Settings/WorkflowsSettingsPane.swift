@@ -5,6 +5,7 @@ struct WorkflowsSettingsPane: View {
     @Bindable var settings: AppSettings
     @Bindable var assetManager: TranscriberAssetManager
     let speechModels: SpeechModelCatalog
+    let permissions: PermissionStatusModel
     @Bindable var navigation: SettingsNavigation
     let onPasteEnabled: () -> Void
     let shortcutChangeHandler: () -> Void
@@ -19,6 +20,7 @@ struct WorkflowsSettingsPane: View {
             settings: settings,
             assetManager: assetManager,
             speechModels: speechModels,
+            permissions: permissions,
             onPasteEnabled: onPasteEnabled,
             shortcutChangeHandler: shortcutChangeHandler
         )
@@ -43,6 +45,9 @@ struct WorkflowsSettingsPane: View {
                     row(workflow)
                         .tag(workflow.id)
                         .contextMenu { actions(for: workflow) }
+                }
+                .onMove { source, destination in
+                    settings.moveWorkflows(fromOffsets: source, toOffset: destination)
                 }
             }
             .listStyle(.inset)

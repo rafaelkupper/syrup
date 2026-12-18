@@ -16,7 +16,39 @@ struct ActiveWorkflowBindings {
         "Japanese",
     ]
 
-    private static let menuTonePresets = TonePreset.allCases.filter { $0 != .custom }
+    private static let fixedTonePresets = TonePreset.allCases.filter { $0 != .custom }
+
+    var showsDictationLocale: Bool {
+        state.settings.activeWorkflow.input == .voice
+    }
+
+    var showsTranslationOptions: Bool {
+        if case .translation = state.settings.activeWorkflow.kind { true } else { false }
+    }
+
+    var showsPolishOptions: Bool {
+        state.settings.activeWorkflow.kind.isPolish
+    }
+
+    var showsTone: Bool {
+        state.settings.activeWorkflow.kind.tone != nil
+    }
+
+    var menuTonePresets: [TonePreset] {
+        guard let tone = state.settings.activeWorkflow.kind.tone else { return [] }
+        if tone.preset == .custom || tone.customText.isEmpty == false {
+            return Self.fixedTonePresets + [.custom]
+        }
+        return Self.fixedTonePresets
+    }
+
+    var microphone: Binding<String> {
+        Binding {
+            state.settings.selectedMicrophoneID
+        } set: { newID in
+            state.settings.selectedMicrophoneID = newID
+        }
+    }
 
     var workflow: Binding<UUID> {
         Binding {
@@ -54,27 +86,30 @@ struct ActiveWorkflowBindings {
         }
     }
 
-    var toneInstruction: Binding<String> {
+    var intensity: Binding<PolishIntensity> {
         Binding {
-            activeToneInstruction
-        } set: { newInstruction in
+            guard case .polish(let intensity, _, _) = state.settings.activeWorkflow.kind else {
+                return .standard
+            }
+            return intensity
+        } set: { newIntensity in
             state.settings.updateWorkflow(id: state.settings.activeWorkflow.id) { workflow in
-                guard case .translation(let targetLanguage, _, _) = workflow.kind else { return }
-                if let preset = TonePreset.allCases.first(where: {
-                    $0 != .custom && $0.instruction() == newInstruction
-                }) {
-                    workflow.kind = .translation(
-                        targetLanguage: targetLanguage,
-                        tonePreset: preset,
-                        customToneText: ""
-                    )
-                } else {
-                    workflow.kind = .translation(
-                        targetLanguage: targetLanguage,
-                        tonePreset: newInstruction.isEmpty ? .neutral : .custom,
-                        customToneText: newInstruction
-                    )
-                }
+                guard case .polish(_, let tonePreset, let customToneText) = workflow.kind else { return }
+                workflow.kind = .polish(
+                    intensity: newIntensity,
+                    tonePreset: tonePreset,
+                    customToneText: customToneText
+                )
+            }
+        }
+    }
+
+    var tonePreset: Binding<TonePreset> {
+        Binding {
+            state.settings.activeWorkflow.kind.tone?.preset ?? .neutral
+        } set: { newPreset in
+            state.settings.updateWorkflow(id: state.settings.activeWorkflow.id) { workflow in
+                workflow.kind = workflow.kind.replacingTone(preset: newPreset)
             }
         }
     }
@@ -121,15 +156,18 @@ struct ActiveWorkflowBindings {
     }
 
     @ViewBuilder
-    var toneOptions: some View {
-        if toneInstructionIsCustom {
-            Text("Custom")
-                .tag(activeToneInstruction)
+    var intensityOptions: some View {
+        ForEach(PolishIntensity.allCases) { level in
+            Text(level.displayName)
+                .tag(level)
         }
+    }
 
-        ForEach(Self.menuTonePresets) { preset in
+    @ViewBuilder
+    var toneOptions: some View {
+        ForEach(menuTonePresets) { preset in
             Text(preset.displayName)
-                .tag(preset.instruction())
+                .tag(preset)
         }
     }
 
@@ -146,21 +184,36 @@ struct ActiveWorkflowBindings {
         Self.targetLanguages.contains(activeTargetLanguage) == false
     }
 
-    private var toneInstructionIsCustom: Bool {
-        Self.menuTonePresets.contains { $0.instruction() == activeToneInstruction } == false
-    }
-
     private var activeTargetLanguage: String {
         guard case .translation(let targetLanguage, _, _) = state.settings.activeWorkflow.kind else {
             return ""
         }
         return targetLanguage
     }
+}
 
-    private var activeToneInstruction: String {
-        guard case .translation(_, let tonePreset, let customToneText) = state.settings.activeWorkflow.kind else {
-            return ""
+/// Builds deduplicated microphone picker choices shared by the menu bar and Settings.
+enum MicrophoneChoices {
+    static let systemDefaultTitle = "System default"
+    static let checkingTitle = "Checking microphone…"
+    static let missingTitle = "Missing microphone"
+
+    static func choices(devices: [AudioInputDevice]?, selectedID: String) -> [MenuChoice<String>] {
+        var uniqueDevices: [AudioInputDevice] = []
+        var seenIDs: Set<String> = []
+        for device in devices ?? [] {
+            guard device.id.isEmpty == false, seenIDs.insert(device.id).inserted else { continue }
+            uniqueDevices.append(device)
         }
-        return tonePreset.instruction(customText: customToneText)
+
+        var result = [MenuChoice(value: "", title: systemDefaultTitle)]
+        if selectedID.isEmpty == false, seenIDs.contains(selectedID) == false {
+            result.append(MenuChoice(
+                value: selectedID,
+                title: devices == nil ? checkingTitle : missingTitle
+            ))
+        }
+        result.append(contentsOf: uniqueDevices.map { MenuChoice(value: $0.id, title: $0.name) })
+        return result
     }
 }

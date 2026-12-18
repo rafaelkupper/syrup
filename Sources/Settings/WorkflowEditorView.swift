@@ -8,6 +8,7 @@ struct WorkflowEditorView: View {
     @Bindable var settings: AppSettings
     @Bindable var assetManager: TranscriberAssetManager
     let speechModels: SpeechModelCatalog
+    let permissions: PermissionStatusModel
     let onPasteEnabled: () -> Void
     let shortcutChangeHandler: () -> Void
 
@@ -174,7 +175,9 @@ struct WorkflowEditorView: View {
                 .fixedSize()
             } label: {
                 Text("Action")
-                if workflow.kind.isTranscribeOnly {
+                if workflow.kind.isPolish {
+                    Text("Polishes text in its original language, without translating.")
+                } else if workflow.kind.isTranscribeOnly {
                     Text("No AI provider. Nothing leaves this Mac.")
                 }
             }
@@ -188,26 +191,22 @@ struct WorkflowEditorView: View {
                         .multilineTextAlignment(.leading)
                         .frame(width: 200)
                 }
-                LabeledContent("Tone") {
-                    Picker("Tone", selection: bindings.tonePreset) {
-                        ForEach(TonePreset.allCases) { preset in
-                            Text(preset.displayName).tag(preset)
+                toneAndSpokenEditsRows(tone: tone)
+            case .polish(let intensity, let tone, _):
+                LabeledContent {
+                    Picker("Intensity", selection: bindings.intensity) {
+                        ForEach(PolishIntensity.allCases) { level in
+                            Text(level.displayName).tag(level)
                         }
                     }
+                    .pickerStyle(.segmented)
                     .labelsHidden()
                     .fixedSize()
+                } label: {
+                    Text("Intensity")
+                    Text(intensity.caption)
                 }
-                if tone == .custom {
-                    LabeledContent("Custom tone") {
-                        TextField("Custom tone", text: bindings.customToneText)
-                            .labelsHidden()
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 200)
-                    }
-                }
-                if workflow.input == .voice {
-                    SpokenEditsRows(settings: settings, provider: bindings.effectiveProvider)
-                }
+                toneAndSpokenEditsRows(tone: tone)
             case .custom:
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Instruction")
@@ -263,17 +262,87 @@ struct WorkflowEditorView: View {
                     Text(providerCaption)
                 }
             }
+
+            deliveryRow
         } header: {
             Text("Output")
         } footer: {
-            if case .translation = workflow.kind, workflow.input == .voice {
-                Text("Self-corrections and formatting commands are shared by every Translate workflow whose provider can do them.")
+            if bindings.showsSpokenEdits {
+                Text("Self-corrections and formatting commands are shared by every Translate and Polish workflow whose provider can do them.")
                     .font(.caption)
             }
         }
     }
 
+    @ViewBuilder
+    private func toneAndSpokenEditsRows(tone: TonePreset) -> some View {
+        LabeledContent("Tone") {
+            Picker("Tone", selection: bindings.tonePreset) {
+                ForEach(TonePreset.allCases) { preset in
+                    Text(preset.displayName).tag(preset)
+                }
+            }
+            .labelsHidden()
+            .fixedSize()
+        }
+        if tone == .custom {
+            LabeledContent("Custom tone") {
+                TextField("Custom tone", text: bindings.customToneText)
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 200)
+            }
+        }
+        if bindings.showsSpokenEdits {
+            SpokenEditsRows(
+                settings: settings,
+                provider: bindings.effectiveProvider,
+                openAIProfileID: workflow.openAIProfileID
+            )
+        }
+    }
+
+    private var deliveryRow: some View {
+        let needsAccessibility = WorkflowDeliveryRow.needsAccessibility(
+            pastes: bindings.pastesResult,
+            accessibility: permissions.accessibility
+        )
+        return LabeledContent {
+            HStack(spacing: 8) {
+                if needsAccessibility {
+                    Button("Allow…", action: onPasteEnabled)
+                }
+                Picker("Delivery", selection: bindings.deliveryOverride(onPasteEnabled: onPasteEnabled)) {
+                    Text(WorkflowDeliveryRow.defaultTitle(globalPastes: settings.autoPasteEnabled))
+                        .tag(WorkflowDeliveryOverride.inherit)
+                    Divider()
+                    Text("Paste")
+                        .tag(WorkflowDeliveryOverride.paste)
+                    Text("Copy only")
+                        .tag(WorkflowDeliveryOverride.copyOnly)
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
+        } label: {
+            Text("Delivery")
+            if needsAccessibility {
+                Text(WorkflowDeliveryRow.accessibilityCue)
+                    .foregroundStyle(.orange)
+            } else {
+                Text(WorkflowDeliveryRow.caption(
+                    workflow.deliveryOverride,
+                    replacesSelection: workflow.input == .selection || workflow.includeSelectionContext,
+                    pastes: bindings.pastesResult
+                ))
+            }
+        }
+    }
+
     private var providerCaption: String {
+        if bindings.hasUnavailableProfile {
+            return "This profile was removed. Choose another provider or profile."
+        }
         if workflow.input == .selection || workflow.includeSelectionContext,
            bindings.effectiveProvider != .appleOnDevice {
             return "Apple On-Device keeps selected text on this Mac"
@@ -328,7 +397,7 @@ struct WorkflowEditorView: View {
             HStack {
                 Text("Corrections")
                 Spacer()
-                Text("Fixes a word before anything else runs")
+                Text("Fixes a word ahead of Glossary replacements")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

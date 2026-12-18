@@ -91,6 +91,7 @@ struct ShortcutChip: View {
 /// Color and symbol for a workflow, from what it does. Nothing is stored.
 enum WorkflowStyle {
     case translate
+    case polish
     case custom
     case transcribe
     case revise
@@ -99,6 +100,8 @@ enum WorkflowStyle {
         switch kind {
         case .translation:
             self = .translate
+        case .polish:
+            self = .polish
         case .custom:
             self = .custom
         case .transcribeOnly:
@@ -107,13 +110,17 @@ enum WorkflowStyle {
     }
 
     init(_ record: DictationRecord) {
+        if record.isTranscribeOnly {
+            self = .transcribe
+            return
+        }
         switch record.transformation {
         case .translation:
             self = .translate
+        case .polish:
+            self = .polish
         case .revision:
             self = .revise
-        case .contextual(_, let instruction) where instruction.isEmpty:
-            self = .transcribe
         case .custom, .contextual:
             self = .custom
         }
@@ -123,6 +130,8 @@ enum WorkflowStyle {
         switch self {
         case .translate:
             .blue
+        case .polish:
+            .pink
         case .custom:
             .purple
         case .transcribe:
@@ -136,6 +145,8 @@ enum WorkflowStyle {
         switch self {
         case .translate:
             "globe"
+        case .polish:
+            "pencil.line"
         case .custom:
             "sparkles"
         case .transcribe:

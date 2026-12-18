@@ -34,7 +34,8 @@ struct EarlyTransformationSection: View {
         EarlyTransformationNote.make(
             provider: settings.translationProvider,
             baseURL: settings.baseURL,
-            workflows: settings.workflowList.workflows
+            workflows: settings.workflowList.workflows,
+            providerProfiles: settings.providerProfileList
         )
     }
 

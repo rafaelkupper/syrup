@@ -72,6 +72,10 @@ enum SpeechEngine: String, CaseIterable, Identifiable, Sendable, Codable {
         }
     }
 
+    /// Only Apple Speech accepts custom vocabulary hints. Downloaded models ignore them, so voice
+    /// runs on those engines apply local glossary `Sounds like` rules instead.
+    var takesVocabulary: Bool { self == .apple }
+
     /// Where the model sits under the shared speech model folder. Nil means nothing to download.
     var modelFolder: String? {
         switch self {

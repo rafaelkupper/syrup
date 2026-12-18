@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 
 /// Selectable completion sound played when a run finishes successfully.
 ///
@@ -56,9 +56,4 @@ enum SuccessSound: String, CaseIterable, Identifiable, Sendable, Codable {
     }
 
     static let `default` = SuccessSound.chime
-
-    @MainActor
-    func play() {
-        NSSound(named: systemSoundName)?.play()
-    }
 }

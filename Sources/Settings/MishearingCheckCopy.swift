@@ -219,13 +219,13 @@ enum MishearingCheckCopy {
     // MARK: - Everyday words
 
     static func everydayHelp() -> String {
-        "Everyday words. As a hint, they can make the AI change ordinary sentences."
+        "Everyday words. As a hint, they can make the AI change ordinary sentences. Transcribe and downloaded speech models skip everyday words and replace other forms directly."
     }
 
     static func everydayConfirmation(form: String, term: String) -> (message: String, detail: String) {
         (
             "Add “\(form)” as a sounds-like for \(term)?",
-            "“\(form)” is made of everyday words. As a hint, it can make the AI rewrite ordinary sentences that use them."
+            "“\(form)” is made of everyday words. As a hint, it can make the AI rewrite ordinary sentences that use them. Transcribe and downloaded speech models skip everyday words and replace other forms directly."
         )
     }
 

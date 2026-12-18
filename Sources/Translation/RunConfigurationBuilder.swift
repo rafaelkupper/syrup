@@ -7,6 +7,8 @@ struct RunInputs: Sendable {
     let glossary: GlossaryList
     let dictation: DictationOptions
     let speechVocabulary: [String]
+    var replacements: [Correction] = []
+    var excludedMishearings: Set<String> = []
 }
 
 /// The only place a `RunConfiguration` is assembled. Each kind of run has one entry point:
@@ -32,18 +34,33 @@ enum RunConfigurationBuilder {
         }
         return RunConfiguration(
             workflowID: workflow.id,
+            deliveryOverride: workflow.deliveryOverride,
             workflowName: workflow.name,
             dictationLocaleID: workflow.dictationLocaleID,
             instruction: instruction,
             provider: inputs.provider,
+            openAIProfileID: inputs.provider == .openAICompatible ? workflow.openAIProfileID : nil,
             transformation: snapshot(for: workflow, instruction: snapshotInstruction,
                                      isContextual: workflow.input == .selection || instructionContext != nil),
             purpose: purpose,
             contextText: contextText,
             speechVocabulary: inputs.speechVocabulary,
             speechEngine: workflow.speechEngine,
-            corrections: workflow.corrections
+            corrections: composedCorrections(for: inputs)
         )
+    }
+
+    private static func composedCorrections(for inputs: RunInputs) -> [Correction] {
+        guard inputs.workflow.input == .voice else { return [] }
+        var corrections = inputs.workflow.corrections
+        corrections.append(contentsOf: inputs.replacements.prefix(ReplacementList.maximumUsed))
+        if inputs.workflow.kind.isTranscribeOnly || inputs.workflow.speechEngine.takesVocabulary == false {
+            corrections.append(contentsOf: inputs.glossary.mishearingCorrections(
+                protecting: inputs.speechVocabulary,
+                excluding: inputs.excludedMishearings
+            ))
+        }
+        return corrections
     }
 
     /// A revision at its trigger: the active workflow's speech settings and provider, and the captured
@@ -51,10 +68,12 @@ enum RunConfigurationBuilder {
     static func revision(of active: RunConfiguration, base: String) -> RunConfiguration {
         RunConfiguration(
             workflowID: active.workflowID,
+            deliveryOverride: active.deliveryOverride,
             workflowName: active.workflowName,
             dictationLocaleID: active.dictationLocaleID,
             instruction: "",
             provider: active.provider,
+            openAIProfileID: active.openAIProfileID,
             transformation: .revision(adjustment: "", instruction: ""),
             purpose: .revision(base: base),
             speechVocabulary: active.speechVocabulary,
@@ -71,10 +90,12 @@ enum RunConfigurationBuilder {
         let instruction = revisionInstruction(adjustment: adjustment, glossaryBlock: glossaryBlock)
         return RunConfiguration(
             workflowID: configuration.workflowID,
+            deliveryOverride: configuration.deliveryOverride,
             workflowName: configuration.workflowName,
             dictationLocaleID: configuration.dictationLocaleID,
             instruction: instruction,
             provider: configuration.provider,
+            openAIProfileID: configuration.openAIProfileID,
             transformation: .revision(adjustment: adjustment, instruction: instruction),
             purpose: configuration.purpose,
             contextText: configuration.contextText,
@@ -85,14 +106,14 @@ enum RunConfigurationBuilder {
     }
 
     /// A retry of a failed record with `provider`, always with the current glossary. The instruction is
-    /// composed again from the parts the record kept: target and tone, the custom workflow's own
-    /// instruction, or the spoken adjustment. Only a custom record from an older build, which kept just
+    /// composed again from the parts the record kept: target and tone, intensity and tone, the custom
+    /// workflow's own instruction, or the spoken adjustment. Only a custom record from an older build, which kept just
     /// the rendered text, has its parts recovered from it first (`PromptBuilder.customPrompt(fromLegacy:)`).
     /// The configuration's snapshot records what the retry sends. Returns the configuration and the
     /// text to transform, or nil when a revision record lost its captured base.
     static func retry(
         transformation: TransformationSnapshot, transcript: String, output: String?,
-        provider: TranslationProvider, activeWorkflow: Workflow,
+        provider: TranslationProvider, openAIProfileID: UUID? = nil, activeWorkflow: Workflow,
         glossary: GlossaryList, dictation: DictationOptions
     ) -> (configuration: RunConfiguration, inputText: String)? {
         let inputText: String
@@ -102,7 +123,7 @@ enum RunConfigurationBuilder {
             guard let output else { return nil }
             inputText = output
             purpose = .revision(base: output)
-        case .translation, .custom, .contextual:
+        case .translation, .polish, .custom, .contextual:
             inputText = transcript
             purpose = .dictation
         }
@@ -114,6 +135,14 @@ enum RunConfigurationBuilder {
             instruction = PromptBuilder.systemPrompt(
                 targetLanguage: targetLanguage, toneInstruction: toneInstruction,
                 glossary: glossary, dictation: dictation
+            )
+            snapshot = transformation
+        case .polish(_, let intensity, let toneInstruction):
+            instruction = PromptBuilder.polishPrompt(
+                intensity: intensity,
+                toneInstruction: toneInstruction,
+                glossary: glossary,
+                dictation: dictation
             )
             snapshot = transformation
         case .custom(let workflowName, let rendered, let saved):
@@ -132,14 +161,46 @@ enum RunConfigurationBuilder {
         }
         let configuration = RunConfiguration(
             workflowID: activeWorkflow.id,
+            deliveryOverride: activeWorkflow.deliveryOverride,
             workflowName: snapshot.displayName,
             dictationLocaleID: activeWorkflow.dictationLocaleID,
             instruction: instruction,
             provider: provider,
+            openAIProfileID: provider == .openAICompatible ? openAIProfileID : nil,
             transformation: snapshot,
             purpose: purpose
         )
         return (configuration, inputText)
+    }
+
+    /// Reprocesses a stored dictation transcript through another workflow. Always copies only
+    /// and leaves corrections empty because `record.transcript` already holds the post-correction text.
+    static func reprocess(
+        workflow: Workflow,
+        provider: TranslationProvider,
+        glossary: GlossaryList,
+        dictation: DictationOptions
+    ) -> RunConfiguration? {
+        guard workflow.acceptsStoredTranscript else { return nil }
+        let instruction = PromptBuilder.instruction(
+            for: workflow.kind,
+            glossary: glossary,
+            dictation: dictation
+        )
+        return RunConfiguration(
+            workflowID: workflow.id,
+            deliveryOverride: .copyOnly,
+            workflowName: workflow.name,
+            dictationLocaleID: workflow.dictationLocaleID,
+            instruction: instruction,
+            provider: provider,
+            openAIProfileID: provider == .openAICompatible ? workflow.openAIProfileID : nil,
+            transformation: snapshot(for: workflow, instruction: instruction, isContextual: false),
+            purpose: .dictation,
+            speechVocabulary: [],
+            speechEngine: workflow.speechEngine,
+            corrections: []
+        )
     }
 
     /// A revision's instruction: the adjustment, the glossary block, and the output contract.
@@ -162,6 +223,12 @@ enum RunConfigurationBuilder {
         case .translation(let targetLanguage, let tonePreset, let customToneText):
             return .translation(
                 targetLanguage: targetLanguage,
+                toneInstruction: tonePreset.instruction(customText: customToneText)
+            )
+        case .polish(let intensity, let tonePreset, let customToneText):
+            return .polish(
+                workflowName: workflow.name,
+                intensity: intensity,
                 toneInstruction: tonePreset.instruction(customText: customToneText)
             )
         case .custom(let base, let enforcesOutputContract):

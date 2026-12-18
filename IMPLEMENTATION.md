@@ -41,8 +41,8 @@ There is no hosted CI. Run `script/ci_test.sh` locally for the production compil
 | `Sources/Audio/`, `Sources/Transcription/` | Input devices, bounded live buffers, speech permission/assets, Apple transcription |
 | `Sources/Translation/` | Prompt composition, the one `RunConfiguration` builder, provider configuration, atomic and streamed output |
 | `Sources/Context/`, `Sources/Paste/`, `Sources/Clipboard/` | Opt-in selection, editor identity, paste/typing, clipboard commit/recovery |
-| `Sources/Core/` | Domain types and text rules that use nothing from another folder: workflows and run configuration, providers, tones, speech engines, history snapshots, glossary, corrections, transcript cleanup, operation timeouts, the API-key store |
-| `Sources/Settings/`, `Sources/Hotkey/` | Preferences (`AppSettings`), settings panes, shortcuts |
+| `Sources/Core/` | Domain types and text rules that use nothing from another folder: workflows and run configuration, providers and named OpenAI-compatible profiles, tones, speech engines, history snapshots, glossary, JSON/CSV glossary import, workflow and global replacements, portable configuration format and codec, transcript cleanup, operation timeouts, the account-scoped API-key store |
+| `Sources/Settings/`, `Sources/Hotkey/` | Preferences (`AppSettings`), configuration transfer/copy, settings panes (including provider profiles), shortcuts |
 | `Sources/History/`, `Sources/Learning/` | Opt-in history, glossary proposals, mishearing checks, cleanup of the retired learning flow |
 | `Sources/Stats/`, `Sources/Onboarding/` | Usage counts for Home (on by default, no content), first-run window |
 | `Sources/RecordingCue/`, `Sources/Assets.xcassets/` | Recording/output feedback and app icons |

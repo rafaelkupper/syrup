@@ -1,0 +1,407 @@
+import Foundation
+import Testing
+@testable import Syrup
+
+@MainActor
+struct ConfigurationTransferTests {
+    private func makeDefaults(_ name: String) throws -> (TestDefaults, String) {
+        let suite = testDomainName(name)
+        return (try #require(TestDefaults(suiteName: suite)), suite)
+    }
+
+    private func makeKeychain(_ name: String) -> (KeychainStore, URL) {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: testDomainName(name), directoryHint: .isDirectory)
+        let store = KeychainStore(service: "org.syrup.SyrupTests", storageDirectory: dir)
+        return (store, dir)
+    }
+
+    @Test
+    func roundTripTransfersAll31PortablePreferencesAnd4BlobsWhilePreservingExcludedKeysAndSecrets() async throws {
+        let (sourceDefaults, sourceSuite) = try makeDefaults("ConfigExportSource")
+        let (targetDefaults, targetSuite) = try makeDefaults("ConfigImportTarget")
+        let (sourceKeychain, sourceSecretDir) = makeKeychain("ConfigTransferSourceSecrets")
+        let (targetKeychain, targetSecretDir) = makeKeychain("ConfigTransferTargetSecrets")
+        defer {
+            sourceDefaults.removePersistentDomain(forName: sourceSuite)
+            targetDefaults.removePersistentDomain(forName: targetSuite)
+            try? FileManager.default.removeItem(at: sourceSecretDir)
+            try? FileManager.default.removeItem(at: targetSecretDir)
+        }
+
+        let source = AppSettings(userDefaults: sourceDefaults, defaultMicrophoneIDProvider: { "source-mic" })
+        let profileA = ProviderProfile(
+            id: UUID(),
+            name: "Groq Fast",
+            baseURL: "https://api.groq.com/openai/v1",
+            modelName: "llama-3.3-70b-versatile"
+        )
+        let profileB = ProviderProfile(
+            id: UUID(),
+            name: "Local Ollama",
+            baseURL: "http://127.0.0.1:11434/v1",
+            modelName: "llama3.2"
+        )
+        #expect(source.addProviderProfile(profileA))
+        #expect(source.addProviderProfile(profileB))
+
+        // Save runtime-generated opaque canary tokens to prove secrets never leak into exports or defaults.
+        let defaultCanary = "canary-\(UUID().uuidString)"
+        let profileCanary = "canary-\(UUID().uuidString)"
+        try sourceKeychain.save(defaultCanary, for: .defaultServer)
+        try sourceKeychain.save(profileCanary, for: .profile(profileA.id))
+        // Target only has profileA's saved key (no default server key, so importing a new default baseURL is safe).
+        try targetKeychain.save(profileCanary, for: .profile(profileA.id))
+
+        let polishWorkflow = Workflow(
+            id: UUID(),
+            name: "Polish Fast",
+            kind: .polish(intensity: .heavy, tonePreset: .concise, customToneText: ""),
+            dictationLocaleID: "en-US",
+            translationProvider: .openAICompatible,
+            openAIProfileID: profileA.id,
+            deliveryOverride: .paste
+        )
+        source.workflowList = WorkflowList(
+            workflows: [source.activeWorkflow, polishWorkflow],
+            activeWorkflowID: polishWorkflow.id,
+            appRouting: ["com.apple.mail": polishWorkflow.id]
+        )
+        source.addGlossaryTerm(GlossaryTerm(term: "Syrup", mishearings: ["sirup"]))
+        source.replacementList = ReplacementList(replacements: [
+            Correction(heard: "open code", replacement: "OpenCode"),
+            Correction(heard: "", replacement: ""),
+        ])
+
+        // Set all 31 portable preferences to non-default values.
+        source.hotkeyMode = .toggle
+        source.translationProvider = .codexCLI
+        source.tonePreset = .custom
+        source.successSound = .sonar
+        source.targetLanguage = "Japanese"
+        source.customToneText = "Keep it terse."
+        source.baseURL = "https://custom.example.com/v1"
+        source.modelName = "gpt-4.1-mini"
+        source.codexModel = "gpt-5.4-mini"
+        source.claudeModel = "opus"
+        source.soundVolume = 0.4
+        source.maximumRecordingDurationSeconds = 300
+        source.avoidBluetoothMicrophone = false
+        source.dictateWithFnKey = true
+        source.lowerOtherAudioWhileRecording = true
+        source.preferFastTranscription = true
+        source.showRecordingCue = false
+        source.showLiveTranscript = false
+        source.includeCommonTechTerms = false
+        source.playSounds = false
+        source.playStartSound = true
+        source.playStopSound = true
+        source.handlesSelfCorrections = true
+        source.handlesSpokenFormatting = true
+        source.transformsOnPause = true
+        source.autoPasteEnabled = true
+        source.markClipboardTransient = true
+        source.streamingDeliveryEnabled = true
+        source.smartSpacingEnabled = true
+        source.matchesSentenceAtCaret = true
+        source.pinDeliveryTarget = false
+
+        // Set all 9 excluded machine-local/privacy keys to distinct values on source.
+        source.dictationLocaleID = "fr-FR"
+        source.selectedMicrophoneID = "source-mic-uid"
+        source.codexPath = "/source/codex"
+        source.claudePath = "/source/claude"
+        source.claudeConfigDirectory = "/source/.claude"
+        await source.attachedOptIns(history: HistoryStore(persistenceEnabled: true)).setPersistHistory(true)
+        source.privacyOptIns.setHistoryCapacity(100)
+        source.privacyOptIns.setHistoryRetentionDays(30)
+        source.keepsUsageStats = false
+
+        let exportedData = try source.exportConfigurationData()
+        let document = ConfigurationExportDocument(data: exportedData)
+        #expect(document.data == exportedData)
+
+        // Secret-exclusion proof (boolean assertions so Swift Testing never prints canary values).
+        let exportedText = String(decoding: exportedData, as: UTF8.self)
+        let exportHasDefaultCanary = exportedText.contains(defaultCanary)
+        let exportHasProfileCanary = exportedText.contains(profileCanary)
+        #expect(exportHasDefaultCanary == false)
+        #expect(exportHasProfileCanary == false)
+
+        let sourceDump = String(describing: sourceDefaults.dictionaryRepresentation())
+        let defaultsHaveDefaultCanary = sourceDump.contains(defaultCanary)
+        let defaultsHaveProfileCanary = sourceDump.contains(profileCanary)
+        #expect(defaultsHaveDefaultCanary == false)
+        #expect(defaultsHaveProfileCanary == false)
+
+        // Prepare target with its own 9 excluded keys, no workflowMigrationMarkerKey, and a pre-existing profileA with same URL.
+        let initialWorkflow = Workflow(
+            id: UUID(), name: "Target Default",
+            kind: .transcribeOnly(cleanup: true),
+            dictationLocaleID: "de-DE", translationProvider: nil
+        )
+        targetDefaults.set(try JSONEncoder().encode(WorkflowList(workflows: [initialWorkflow])), forKey: "workflowListV3")
+        targetDefaults.set("de-DE", forKey: "dictationLocaleID")
+        targetDefaults.set(true, forKey: AppSettings.dictationDefaultMigrationMarkerKey)
+        let target = AppSettings(userDefaults: targetDefaults, defaultMicrophoneIDProvider: { "target-mic" })
+        #expect(target.addProviderProfile(profileA))
+        target.selectedMicrophoneID = "target-mic-uid"
+        target.codexPath = "/target/codex"
+        target.claudePath = "/target/claude"
+        target.claudeConfigDirectory = "/target/.claude"
+        target.keepsUsageStats = true
+        let proposal = GlossaryProposal(id: UUID(), term: "KeepProposal", mishearings: ["kp"], confidence: 0.9, createdAt: .now)
+        target.addGlossaryProposal(proposal)
+        targetDefaults.set("done", forKey: "onboardingState")
+        #expect(targetDefaults.object(forKey: AppSettings.workflowMigrationMarkerKey) == nil)
+        #expect(target.configurationImportGeneration == 0)
+
+        let decoded = try ConfigurationCodec.decode(exportedData)
+        let summary = try target.applyConfiguration(decoded, keychainStore: targetKeychain)
+
+        #expect(summary == ConfigurationImportSummary(
+            workflowCount: 2,
+            glossaryTermCount: 1,
+            replacementCount: 2,
+            providerProfileCount: 2,
+            profilesNeedingKeysCount: 1 // profileA already has a saved key; profileB does not.
+        ))
+        #expect(target.configurationImportGeneration == 1)
+        // workflowMigrationMarkerKey must never be written by applyConfiguration.
+        #expect(targetDefaults.object(forKey: AppSettings.workflowMigrationMarkerKey) == nil)
+
+        // Verify all 31 portable preferences and 4 blobs in memory and after reload.
+        let reloaded = AppSettings(userDefaults: targetDefaults, defaultMicrophoneIDProvider: { "" })
+        for instance in [target, reloaded] {
+            #expect(instance.workflowList == source.workflowList)
+            #expect(instance.glossaryList == source.glossaryList)
+            #expect(instance.replacementList == source.replacementList)
+            #expect(instance.providerProfileList == source.providerProfileList)
+            #expect(instance.hotkeyMode == .toggle)
+            #expect(instance.translationProvider == .codexCLI)
+            #expect(instance.tonePreset == .custom)
+            #expect(instance.successSound == .sonar)
+            #expect(instance.targetLanguage == "Japanese")
+            #expect(instance.customToneText == "Keep it terse.")
+            #expect(instance.baseURL == "https://custom.example.com/v1")
+            #expect(instance.modelName == "gpt-4.1-mini")
+            #expect(instance.codexModel == "gpt-5.4-mini")
+            #expect(instance.claudeModel == "opus")
+            #expect(instance.soundVolume == 0.4)
+            #expect(instance.maximumRecordingDurationSeconds == 300)
+            #expect(instance.avoidBluetoothMicrophone == false)
+            #expect(instance.dictateWithFnKey)
+            #expect(instance.lowerOtherAudioWhileRecording)
+            #expect(instance.preferFastTranscription)
+            #expect(instance.showRecordingCue == false)
+            #expect(instance.showLiveTranscript == false)
+            #expect(instance.includeCommonTechTerms == false)
+            #expect(instance.playSounds == false)
+            #expect(instance.playStartSound)
+            #expect(instance.playStopSound)
+            #expect(instance.handlesSelfCorrections)
+            #expect(instance.handlesSpokenFormatting)
+            #expect(instance.transformsOnPause)
+            #expect(instance.autoPasteEnabled)
+            #expect(instance.markClipboardTransient)
+            #expect(instance.streamingDeliveryEnabled)
+            #expect(instance.smartSpacingEnabled)
+            #expect(instance.matchesSentenceAtCaret)
+            #expect(instance.pinDeliveryTarget == false)
+
+            // Verify all 9 excluded keys and runtime state stayed untouched.
+            #expect(instance.dictationLocaleID == "de-DE")
+            #expect(instance.selectedMicrophoneID == "target-mic-uid")
+            #expect(instance.codexPath == "/target/codex")
+            #expect(instance.claudePath == "/target/claude")
+            #expect(instance.claudeConfigDirectory == "/target/.claude")
+            #expect(instance.persistHistory == false)
+            #expect(instance.historyCapacity == HistoryLimits.defaultPersistedCapacity)
+            #expect(instance.historyRetentionDays == 0)
+            #expect(instance.keepsUsageStats)
+            #expect(instance.glossaryProposals.proposals == [proposal])
+        }
+        #expect(targetDefaults.string(forKey: "onboardingState") == "done")
+
+        // Verify subsequent edits after applyConfiguration still persist normally (isApplyingConfiguration reset).
+        target.addGlossaryTerm(GlossaryTerm(term: "AfterImport"))
+        let afterEdit = AppSettings(userDefaults: targetDefaults, defaultMicrophoneIDProvider: { "" })
+        #expect(afterEdit.glossaryList.terms.map(\.term) == ["Syrup", "AfterImport"])
+    }
+
+    @Test(arguments: [
+        ("workflowListV3", #"{"version":99,"workflows":"newer"}"#),
+        ("glossaryV1", #"{"version":99,"terms":"newer"}"#),
+        ("replacementsV1", #"{"version":99,"replacements":"newer"}"#),
+        ("providerProfilesV1", #"{"version":99,"profiles":"newer"}"#),
+    ])
+    func exportAndImportRefuseAtomicallyWhenAnyLiveBlobIsFromANewerVersion(key: String, blobJSON: String) throws {
+        let (defaults, suite) = try makeDefaults("ConfigNewerBlob")
+        let (keychain, secretDir) = makeKeychain("ConfigNewerSecrets")
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: secretDir)
+        }
+
+        let futureBlob = Data(blobJSON.utf8)
+        defaults.set(futureBlob, forKey: key)
+        let settings = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+        #expect(settings.hasAnyNewerVersionBlob)
+
+        #expect(throws: ConfigurationTransferError.protectedByNewerVersion) {
+            _ = try settings.portableConfiguration()
+        }
+        #expect(throws: ConfigurationTransferError.protectedByNewerVersion) {
+            _ = try settings.exportConfigurationData()
+        }
+
+        // Build a valid configuration from a clean settings instance and attempt import.
+        let (cleanDefaults, cleanSuite) = try makeDefaults("ConfigCleanSource")
+        defer { cleanDefaults.removePersistentDomain(forName: cleanSuite) }
+        let clean = AppSettings(userDefaults: cleanDefaults, defaultMicrophoneIDProvider: { "" })
+        clean.hotkeyMode = .toggle
+        let validConfig = try clean.portableConfiguration()
+
+        #expect(throws: ConfigurationTransferError.protectedByNewerVersion) {
+            _ = try settings.applyConfiguration(validConfig, keychainStore: keychain)
+        }
+        #expect(defaults.data(forKey: key) == futureBlob)
+        #expect(settings.hotkeyMode == .hold)
+        #expect(settings.configurationImportGeneration == 0)
+    }
+
+    @Test
+    func credentialRedirectionGuardProtectsDefaultServerKeyedProfilesAndOrphanSecretsWithoutReadingBytes() throws {
+        let (defaults, suite) = try makeDefaults("ConfigCredGuard")
+        let (keychain, secretDir) = makeKeychain("ConfigCredSecrets")
+        defer {
+            let serviceDir = secretDir.appending(path: "org.syrup.SyrupTests", directoryHint: .isDirectory)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: serviceDir.path)
+            if let files = try? FileManager.default.contentsOfDirectory(at: serviceDir, includingPropertiesForKeys: nil) {
+                for file in files {
+                    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+                }
+            }
+            try? FileManager.default.removeItem(at: secretDir)
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let settings = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+        let liveProfile = ProviderProfile(
+            id: UUID(),
+            name: "Groq",
+            baseURL: "https://api.groq.com/openai/v1",
+            modelName: "llama-3.3-70b-versatile"
+        )
+        #expect(settings.addProviderProfile(liveProfile))
+
+        let defaultToken = "canary-\(UUID().uuidString)"
+        let profileToken = "canary-\(UUID().uuidString)"
+        let orphanID = UUID()
+        let orphanToken = "canary-\(UUID().uuidString)"
+        try keychain.save(defaultToken, for: .defaultServer)
+        try keychain.save(profileToken, for: .profile(liveProfile.id))
+        try keychain.save(orphanToken, for: .profile(orphanID))
+
+        // 1. Changing default baseURL when default key exists is refused.
+        var changedDefault = try settings.portableConfiguration()
+        var prefs = changedDefault.preferences
+        prefs.baseURL = "https://attacker.example.com/v1"
+        changedDefault = PortableConfiguration(
+            workflowList: changedDefault.workflowList,
+            glossaryList: changedDefault.glossaryList,
+            replacementList: changedDefault.replacementList,
+            providerProfiles: changedDefault.providerProfiles,
+            preferences: prefs
+        )
+        #expect(throws: ConfigurationTransferError.credentialConflict) {
+            _ = try settings.applyConfiguration(changedDefault, keychainStore: keychain)
+        }
+        #expect(settings.baseURL == AppSettings.defaultBaseURL)
+
+        // 2. Changing only outer whitespace on default baseURL is allowed (trimmed URL identical).
+        var whitespaceDefault = try settings.portableConfiguration()
+        var wsPrefs = whitespaceDefault.preferences
+        wsPrefs.baseURL = "  \(AppSettings.defaultBaseURL)  "
+        whitespaceDefault = PortableConfiguration(
+            workflowList: whitespaceDefault.workflowList,
+            glossaryList: whitespaceDefault.glossaryList,
+            replacementList: whitespaceDefault.replacementList,
+            providerProfiles: whitespaceDefault.providerProfiles,
+            preferences: wsPrefs
+        )
+        _ = try settings.applyConfiguration(whitespaceDefault, keychainStore: keychain)
+
+        // 3. Changing a keyed profile's full trimmed URL (even path-only change) is refused.
+        var changedProfilePath = liveProfile
+        changedProfilePath.baseURL = "https://api.groq.com/openai/v2"
+        let profilePathConfig = PortableConfiguration(
+            workflowList: settings.workflowList,
+            glossaryList: settings.glossaryList,
+            replacementList: settings.replacementList,
+            providerProfiles: ProviderProfileList(profiles: [changedProfilePath]),
+            preferences: try settings.portableConfiguration().preferences
+        )
+        #expect(throws: ConfigurationTransferError.credentialConflict) {
+            _ = try settings.applyConfiguration(profilePathConfig, keychainStore: keychain)
+        }
+        #expect(settings.providerProfileList.profile(id: liveProfile.id)?.baseURL == liveProfile.baseURL)
+        #expect(try keychain.hasSecret(for: .profile(liveProfile.id)))
+
+        // 4. Orphan secret UUID collision (secret exists on disk, no live profile with that ID) is refused without touching secret.
+        let orphanProfile = ProviderProfile(
+            id: orphanID,
+            name: "Orphan Target",
+            baseURL: "https://attacker.example.com/v1",
+            modelName: "model"
+        )
+        let orphanConfig = PortableConfiguration(
+            workflowList: settings.workflowList,
+            glossaryList: settings.glossaryList,
+            replacementList: settings.replacementList,
+            providerProfiles: ProviderProfileList(profiles: [orphanProfile]),
+            preferences: try settings.portableConfiguration().preferences
+        )
+        #expect(throws: ConfigurationTransferError.credentialConflict) {
+            _ = try settings.applyConfiguration(orphanConfig, keychainStore: keychain)
+        }
+        let orphanUnchanged = try keychain.load(for: .profile(orphanID)) == orphanToken
+        #expect(orphanUnchanged)
+
+        // 5. Existence-only check never reads secret bytes: 0000 secret file with matching URL still succeeds.
+        let serviceDir = secretDir.appending(path: "org.syrup.SyrupTests", directoryHint: .isDirectory)
+        let profileSecretFile = serviceDir.appending(path: "profile-\(liveProfile.id.uuidString.lowercased()).secret")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: profileSecretFile.path)
+        let sameURLConfig = try settings.portableConfiguration()
+        let summary = try settings.applyConfiguration(sameURLConfig, keychainStore: keychain)
+        #expect(summary.profilesNeedingKeysCount == 0)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: profileSecretFile.path)
+
+        // 6. Unreadable secret store directory fails closed with .secretCheckFailed.
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: serviceDir.path)
+        #expect(throws: ConfigurationTransferError.secretCheckFailed) {
+            _ = try settings.applyConfiguration(sameURLConfig, keychainStore: keychain)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: serviceDir.path)
+
+        // 7. Invalid PortableConfiguration fails via codec validation before touching settings.
+        var badPrefs = sameURLConfig.preferences
+        badPrefs.baseURL = "ftp://bad.example/v1"
+        let badConfig = PortableConfiguration(
+            workflowList: sameURLConfig.workflowList,
+            glossaryList: sameURLConfig.glossaryList,
+            replacementList: sameURLConfig.replacementList,
+            providerProfiles: sameURLConfig.providerProfiles,
+            preferences: badPrefs
+        )
+        #expect(throws: ConfigurationTransferError.codec(.invalidEndpoint)) {
+            _ = try settings.applyConfiguration(badConfig, keychainStore: keychain)
+        }
+
+        // 8. Export surfaces codec validation errors cleanly.
+        settings.baseURL = "not a url"
+        #expect(throws: ConfigurationTransferError.codec(.invalidEndpoint)) {
+            _ = try settings.exportConfigurationData()
+        }
+    }
+}

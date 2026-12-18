@@ -248,6 +248,54 @@ struct RecoveryReliabilityTests {
     }
 
     @Test
+    func clipboardRecoveryPreservesTranscribeProvenanceWithoutProvider() async throws {
+        let settings = settings()
+        settings.translationProvider = .openAICompatible
+        settings.updateWorkflow(id: settings.activeWorkflow.id) {
+            $0.name = "Transcribe"
+            $0.kind = .transcribeOnly(cleanup: false)
+        }
+        let pasteboard = RecoverablePasteboard()
+        let history = HistoryStore()
+        let state = state(
+            settings: settings,
+            history: history,
+            transformer: FakeTextTransformer(.success("unused")),
+            pasteboard: pasteboard
+        )
+
+        state.triggerPressed()
+        state.triggerReleased()
+        await settle(state)
+
+        #expect(state.canCopyPendingResult)
+        #expect(state.results.pendingClipboardResult?.provider == nil)
+        #expect(state.results.pendingClipboardResult?.isTranscribeOnly == true)
+
+        state.copyPendingResult()
+
+        let recovered = try #require(history.records.first)
+        #expect(recovered.provider == nil)
+        #expect(recovered.isTranscribeOnly)
+        #expect(recovered.reprocessableTranscript == "Fixture input")
+        #expect(HomeSettingsPane.recentDetail(recovered).contains("on this Mac"))
+        #expect(WorkflowStyle(recovered) == .transcribe)
+
+        // Verify pending result flag clears any non-nil provider on copyPendingResult.
+        state.results.pendingClipboardResult = ResultActions.PendingClipboardResult(
+            output: "hello",
+            delivered: "hello",
+            transcript: "hello",
+            transformation: .contextual(workflowName: "Transcribe", instruction: ""),
+            provider: .openAICompatible,
+            isTranscribeOnly: true
+        )
+        state.copyPendingResult()
+        #expect(history.records.first?.provider == nil)
+        #expect(history.records.first?.isTranscribeOnly == true)
+    }
+
+    @Test
     func selectionIsReadBeforeDelayedDeliveryCapture() async throws {
         let settings = settings()
         settings.autoPasteEnabled = true

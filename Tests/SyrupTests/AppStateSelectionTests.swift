@@ -46,7 +46,7 @@ struct AppStateSelectionTests {
         case .contextual(let workflowName, let instruction):
             #expect(workflowName == "Reply Draft")
             #expect(instruction.contains("Selected email body") == false)
-        case .translation, .custom, .revision:
+        case .translation, .polish, .custom, .revision:
             Issue.record("Expected a contextual history snapshot")
         }
 
@@ -380,5 +380,201 @@ struct AppStateSelectionTests {
 
         state.copyHistoryRecord(recordID: record.id)
         #expect(pasteboard.writes.isEmpty)
+    }
+
+    @Test
+    func editSelectionByVoiceUsesCapturedPassageExcludesItFromHistoryAndDisablesRetry() async throws {
+        let settings = makeTestSettings()
+        let template = try #require(
+            WorkflowTemplate.templates().first { $0.id == "edit-selection-by-voice" }
+        )
+        settings.addWorkflow(from: template)
+        #expect(settings.activeWorkflow.input == .voice)
+        #expect(settings.activeWorkflow.includeSelectionContext)
+        #expect(settings.activeWorkflow.deliveryOverride == .inherit)
+
+        let passage = "Private paragraph to rewrite."
+        let transformer = FakeTextTransformer(.success("Rewritten paragraph."))
+        let pasteboard = SpyPasteboard()
+        let history = HistoryStore()
+        let state = makeState(
+            settings: settings,
+            transcriber: FakeTranscriber(.success("make this shorter")),
+            transformer: transformer,
+            pasteboard: pasteboard,
+            history: history,
+            selectionReader: FakeSelectionReader(.text(passage))
+        )
+
+        state.triggerPressed()
+        state.triggerReleased()
+
+        await expectPasteboardWrites(pasteboard, ["Rewritten paragraph."])
+        await expectHistoryCount(history, 1)
+        #expect(await transformer.receivedText == "make this shorter")
+        let instruction = try #require(await transformer.receivedInstruction)
+        #expect(instruction.contains(passage))
+        #expect(instruction.contains("The selected context is the passage to edit."))
+
+        let record = try #require(history.records.first)
+        #expect(record.canRetry == false)
+        #expect(record.canUseTranscriptFallback == false)
+        switch record.transformation {
+        case .contextual(let workflowName, let snapshotInstruction):
+            #expect(workflowName == "Edit Selection by Voice")
+            #expect(snapshotInstruction.contains(passage) == false)
+        case .translation, .polish, .custom, .revision:
+            Issue.record("Expected a contextual history snapshot")
+        }
+    }
+
+    @Test(arguments: ["summarize-selection", "translate-selection"])
+    func selectionTemplatesCopyOnlyByDefaultEvenWhenGlobalPasteAndStreamingAreOn(templateID: String) async throws {
+        let settings = makeTestSettings()
+        settings.autoPasteEnabled = true
+        settings.streamingDeliveryEnabled = true
+        settings.smartSpacingEnabled = true
+        settings.pinDeliveryTarget = true
+
+        let template = try #require(WorkflowTemplate.templates().first { $0.id == templateID })
+        settings.addWorkflow(from: template)
+        #expect(settings.activeWorkflow.deliveryOverride == .copyOnly)
+
+        let pasteboard = SpyPasteboard()
+        let autoPaster = SpyAutoPaster(isTrusted: true)
+        let typist = SpyStreamingTypist()
+        var captureCount = 0
+        let state = makeState(
+            settings: settings,
+            transformer: FakeStreamingTextTransformer(atomicOutput: "Safe copy", deltas: ["Safe ", "copy"]),
+            pasteboard: pasteboard,
+            autoPaster: autoPaster,
+            streamingTypistFactory: { typist },
+            selectionReader: FakeSelectionReader(.text("Highlighted source text")),
+            captureDeliveryTarget: { _ in
+                captureCount += 1
+                return DeliveryTarget(checkCurrent: { true })
+            }
+        )
+
+        state.triggerPressed()
+        await expectPasteboardWrites(pasteboard, ["Safe copy"])
+        await expectState(state, .idle)
+
+        #expect(captureCount == 0)
+        #expect(autoPaster.pasteCount == 0)
+        #expect(typist.startCount == 0)
+    }
+
+    @Test
+    func polishVoiceRunRecordsNativeSnapshotAndSelectionOrContextRecordsContextual() async throws {
+        // 1. Voice Polish without selection context records native .polish snapshot.
+        let settings = makeTestSettings()
+        settings.translationProvider = .openAICompatible
+        settings.handlesSelfCorrections = true
+        settings.handlesSpokenFormatting = true
+        let polishTemplate = try #require(WorkflowTemplate.templates().first { $0.id == "polish" })
+        settings.addWorkflow(from: polishTemplate)
+        let polishID = settings.activeWorkflow.id
+        settings.updateWorkflow(id: polishID) {
+            $0.name = "My Polish"
+            $0.kind = .polish(intensity: .heavy, tonePreset: .concise, customToneText: "")
+        }
+
+        let pasteboard = SpyPasteboard()
+        let history = HistoryStore()
+        let transformer = FakeTextTransformer(.success("Clean prose."))
+        let state = makeState(
+            settings: settings,
+            transcriber: FakeTranscriber(.success("uh raw prose")),
+            transformer: transformer,
+            pasteboard: pasteboard,
+            history: history
+        )
+
+        state.triggerPressed()
+        state.triggerReleased()
+        await expectPasteboardWrites(pasteboard, ["Clean prose."])
+        await expectHistoryCount(history, 1)
+
+        let voiceRecord = try #require(history.records.first)
+        #expect(voiceRecord.transformation == .polish(
+            workflowName: "My Polish",
+            intensity: .heavy,
+            toneInstruction: TonePreset.concise.instruction()
+        ))
+        let voiceInstruction = try #require(await transformer.receivedInstruction)
+        #expect(voiceInstruction == PromptBuilder.polishPrompt(
+            intensity: .heavy,
+            toneInstruction: TonePreset.concise.instruction(),
+            dictation: .all
+        ))
+
+        // 2. Voice Polish with selection context includes context in prompt but excludes it from contextual snapshot.
+        settings.updateWorkflow(id: polishID) { $0.includeSelectionContext = true }
+        let contextTransformer = FakeTextTransformer(.success("Polished with context."))
+        let contextHistory = HistoryStore()
+        let contextPasteboard = SpyPasteboard()
+        let contextState = makeState(
+            settings: settings,
+            transcriber: FakeTranscriber(.success("uh tighten this")),
+            transformer: contextTransformer,
+            pasteboard: contextPasteboard,
+            history: contextHistory,
+            selectionReader: FakeSelectionReader(.text("Secret selected context"))
+        )
+
+        contextState.triggerPressed()
+        contextState.triggerReleased()
+        await expectPasteboardWrites(contextPasteboard, ["Polished with context."])
+        await expectHistoryCount(contextHistory, 1)
+
+        let contextInstruction = try #require(await contextTransformer.receivedInstruction)
+        #expect(contextInstruction.contains("Secret selected context"))
+        #expect(contextInstruction.contains(PromptBuilder.polishSpokenFormattingInstruction))
+        let contextRecord = try #require(contextHistory.records.first)
+        switch contextRecord.transformation {
+        case .contextual(let workflowName, let snapshotInstruction):
+            #expect(workflowName == "My Polish")
+            #expect(snapshotInstruction.contains("Secret selected context") == false)
+        case .translation, .polish, .custom, .revision:
+            Issue.record("Expected contextual snapshot for voice Polish with selection context")
+        }
+
+        // 3. Selected-text Polish skips microphone, omits spoken edits, and excludes selection from snapshot.
+        settings.updateWorkflow(id: polishID) {
+            $0.input = .selection
+            $0.includeSelectionContext = false
+        }
+        let recorder = FakeRecorder()
+        let selectionTransformer = FakeTextTransformer(.success("Polished selection."))
+        let selectionHistory = HistoryStore()
+        let selectionPasteboard = SpyPasteboard()
+        let selectionState = makeState(
+            settings: settings,
+            recorder: recorder,
+            transformer: selectionTransformer,
+            pasteboard: selectionPasteboard,
+            history: selectionHistory,
+            selectionReader: FakeSelectionReader(.text("Private highlighted draft"))
+        )
+
+        selectionState.triggerPressed()
+        await expectPasteboardWrites(selectionPasteboard, ["Polished selection."])
+        await expectHistoryCount(selectionHistory, 1)
+
+        #expect(recorder.startCallCount == 0)
+        #expect(await selectionTransformer.receivedText == "Private highlighted draft")
+        let selectionInstruction = try #require(await selectionTransformer.receivedInstruction)
+        #expect(selectionInstruction.contains(PromptBuilder.selfCorrectionInstruction) == false)
+        #expect(selectionInstruction.contains(PromptBuilder.polishSpokenFormattingInstruction) == false)
+        let selectionRecord = try #require(selectionHistory.records.first)
+        switch selectionRecord.transformation {
+        case .contextual(let workflowName, let snapshotInstruction):
+            #expect(workflowName == "My Polish")
+            #expect(snapshotInstruction.contains("Private highlighted draft") == false)
+        case .translation, .polish, .custom, .revision:
+            Issue.record("Expected contextual snapshot for selection Polish")
+        }
     }
 }

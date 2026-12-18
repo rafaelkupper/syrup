@@ -136,6 +136,94 @@ struct EarlyTransformationNoteTests {
         #expect(note(.appleOnDevice, "https://api.example.com/v1", pick)
             == EarlyTransformationNote(isAvailable: false, message: cue, detail: nil))
     }
+
+    @Test
+    func namedProfilesUseTheirOwnEndpointAndFailClosedWhenMissing() {
+        let localProfile = ProviderProfile(
+            name: "Local Ollama",
+            baseURL: "http://127.0.0.1:11434/v1",
+            modelName: "llama3.2"
+        )
+        let remoteProfile = ProviderProfile(
+            name: "Groq Cloud",
+            baseURL: "https://api.groq.com/openai/v1",
+            modelName: "llama-3.3-70b-versatile"
+        )
+        let profiles = ProviderProfileList(profiles: [localProfile, remoteProfile])
+
+        let localWorkflow = Workflow(
+            id: UUID(), name: "Local Flow", kind: translate, dictationLocaleID: "pt-BR",
+            translationProvider: .openAICompatible, openAIProfileID: localProfile.id
+        )
+        let remoteWorkflow = Workflow(
+            id: UUID(), name: "Cloud Flow", kind: translate, dictationLocaleID: "pt-BR",
+            translationProvider: .openAICompatible, openAIProfileID: remoteProfile.id
+        )
+        let missingWorkflow = Workflow(
+            id: UUID(), name: "Missing Flow", kind: translate, dictationLocaleID: "pt-BR",
+            translationProvider: .openAICompatible, openAIProfileID: UUID()
+        )
+
+        // Local profile enables early transformation even when the default endpoint is cloud.
+        let mixedFromCloud = EarlyTransformationNote.make(
+            provider: .openAICompatible,
+            baseURL: cloudURL,
+            workflows: [workflow("Default"), localWorkflow],
+            providerProfiles: profiles
+        )
+        #expect(mixedFromCloud == EarlyTransformationNote(
+            isAvailable: true,
+            message: "Works for Local Flow.",
+            detail: "Not for Default, which uses a provider that isn't on this Mac."
+        ))
+
+        // Remote profile is skipped even when the default endpoint is loopback.
+        let mixedFromLocal = EarlyTransformationNote.make(
+            provider: .openAICompatible,
+            baseURL: "http://localhost:11434/v1",
+            workflows: [workflow("Default"), remoteWorkflow],
+            providerProfiles: profiles
+        )
+        #expect(mixedFromLocal == EarlyTransformationNote(
+            isAvailable: true,
+            message: "Works for Default.",
+            detail: "Not for Cloud Flow, which uses a provider that isn't on this Mac."
+        ))
+
+        // Dangling/missing profile fails closed as unavailable even when default endpoint is loopback.
+        let missingResult = EarlyTransformationNote.make(
+            provider: .openAICompatible,
+            baseURL: "http://localhost:11434/v1",
+            workflows: [missingWorkflow],
+            providerProfiles: profiles
+        )
+        #expect(missingResult == EarlyTransformationNote(isAvailable: false, message: cue, detail: nil))
+
+        // Two skipped workflows using local providers and downloaded speech models report only the speech model reason.
+        let speechOnlySkipped = EarlyTransformationNote.make(
+            provider: .openAICompatible,
+            baseURL: cloudURL,
+            workflows: [
+                localWorkflow,
+                Workflow(
+                    id: UUID(), name: "Local Speech A", kind: translate, dictationLocaleID: "pt-BR",
+                    translationProvider: .openAICompatible, openAIProfileID: localProfile.id,
+                    speechEngine: .parakeetUltra
+                ),
+                Workflow(
+                    id: UUID(), name: "Local Speech B", kind: translate, dictationLocaleID: "pt-BR",
+                    translationProvider: .openAICompatible, openAIProfileID: localProfile.id,
+                    speechEngine: .nemotronStreaming
+                ),
+            ],
+            providerProfiles: profiles
+        )
+        #expect(speechOnlySkipped == EarlyTransformationNote(
+            isAvailable: true,
+            message: "Works for Local Flow.",
+            detail: "Not for the other 2, which use a downloaded speech model."
+        ))
+    }
 }
 
 @MainActor
@@ -270,6 +358,65 @@ struct MishearingCheckCopyTests {
         let copy = MishearingCheckCopy.everydayConfirmation(form: "those", term: "OAuth")
         #expect(copy.message == "Add “those” as a sounds-like for OAuth?")
         #expect(copy.detail.contains("ordinary sentences"))
+        #expect(copy.detail.contains("Transcribe and downloaded speech models"))
+        #expect(MishearingCheckCopy.everydayHelp().contains("Transcribe and downloaded speech models"))
+    }
+}
+
+struct GlossaryImportCopyTests {
+    @Test func summaryCoversSingularPluralExtrasAndNoOpStates() {
+        #expect(
+            GlossaryImportCopy.alert(for: GlossaryImportResult(addedTerms: 1))
+                == .init(title: "Glossary imported", message: "1 term added.")
+        )
+        #expect(
+            GlossaryImportCopy.alert(for: GlossaryImportResult(
+                addedTerms: 2, updatedTerms: 1, addedReplacements: 3
+            )) == .init(
+                title: "Glossary imported",
+                message: "2 terms added, 1 term updated, 3 replacements added."
+            )
+        )
+        #expect(
+            GlossaryImportCopy.alert(for: GlossaryImportResult(
+                updatedTerms: 2, existingTerms: 1, addedReplacements: 1, existingReplacements: 2, skippedRows: 1
+            )) == .init(
+                title: "Glossary imported",
+                message: "2 terms updated, 1 replacement added (3 already present, 1 unusable row skipped)."
+            )
+        )
+        #expect(
+            GlossaryImportCopy.alert(for: GlossaryImportResult(existingTerms: 2, skippedRows: 3))
+                == .init(
+                    title: "Nothing new to import",
+                    message: "Nothing new was added (2 already present, 3 unusable rows skipped)."
+                )
+        )
+        #expect(
+            GlossaryImportCopy.alert(for: GlossaryImportResult())
+                == .init(
+                    title: "Nothing new to import",
+                    message: "Everything in this file is already in your glossary."
+                )
+        )
+    }
+
+    @Test func everyImportErrorMapsToAClearMessage() {
+        let expected: [(GlossaryImportError, String)] = [
+            (.unreadableFile, "The file couldn't be read."),
+            (.tooLarge, "The file is larger than 1 MB."),
+            (.notUTF8, "The file isn't UTF-8 text."),
+            (.malformedCSV, "The CSV file has malformed quotes."),
+            (.unusableHeader, "The CSV header has duplicate or incomplete columns. Use Term/Sounds like, Heard/Replace with, or no header."),
+            (.tooManyRows, "The file has more than 5,000 entries."),
+            (.unreadableJSON, "The JSON file isn't a valid glossary export."),
+            (.newerVersion, "This file was exported by a newer version of Syrup."),
+            (.nothingToImport, "The file has no usable terms or replacements to import."),
+            (.protectedByNewerVersion, "Your saved glossary data was written by a newer version of Syrup and can't be modified by this build."),
+        ]
+        for (error, message) in expected {
+            #expect(GlossaryImportCopy.alert(for: error) == .init(title: "Couldn't import glossary", message: message))
+        }
     }
 }
 
@@ -284,5 +431,310 @@ struct RetiredLearningCopyTests {
             == "Recordings from an earlier version may still be on this Mac. Syrup could not delete them yet and tries again at each launch.")
         #expect(RetiredGlossaryLearning.leftoverDescription(for: [model])
             == "A comparison model from an earlier version may still be on this Mac. Syrup could not delete it yet and tries again at each launch.")
+    }
+}
+
+@MainActor
+struct WorkflowDeliveryUITests {
+    @Test func workflowDeliveryRowLabelsChoicesTitlesCaptionsAndAccessibility() {
+        #expect(WorkflowDeliveryRow.accessibilityCue == "Needs Accessibility. Until it's allowed, results are only copied.")
+        #expect(WorkflowDeliveryRow.selectionReplaceNote == "Pasting can replace highlighted text.")
+
+        // Sentence labels across all 6 combinations
+        #expect(WorkflowDeliveryRow.sentenceLabel(.inherit, globalPastes: false) == "copy it")
+        #expect(WorkflowDeliveryRow.sentenceLabel(.inherit, globalPastes: true) == "paste it")
+        #expect(WorkflowDeliveryRow.sentenceLabel(.paste, globalPastes: false) == "always paste it")
+        #expect(WorkflowDeliveryRow.sentenceLabel(.paste, globalPastes: true) == "always paste it")
+        #expect(WorkflowDeliveryRow.sentenceLabel(.copyOnly, globalPastes: false) == "only copy it")
+        #expect(WorkflowDeliveryRow.sentenceLabel(.copyOnly, globalPastes: true) == "only copy it")
+
+        // Sentence choices including startsGroup divider before explicit overrides
+        let offChoices = WorkflowDeliveryRow.sentenceChoices(globalPastes: false)
+        #expect(offChoices.map(\.value) == [.inherit, .paste, .copyOnly])
+        #expect(offChoices.map(\.title) == ["Default (copy it)", "always paste it", "only copy it"])
+        #expect(offChoices.map(\.startsGroup) == [false, true, false])
+
+        let onChoices = WorkflowDeliveryRow.sentenceChoices(globalPastes: true)
+        #expect(onChoices.map(\.value) == [.inherit, .paste, .copyOnly])
+        #expect(onChoices.map(\.title) == ["Default (paste it)", "always paste it", "only copy it"])
+        #expect(onChoices.map(\.startsGroup) == [false, true, false])
+
+        // Picker Default title
+        #expect(WorkflowDeliveryRow.defaultTitle(globalPastes: false) == "Default (Copy only)")
+        #expect(WorkflowDeliveryRow.defaultTitle(globalPastes: true) == "Default (Paste)")
+
+        // Captions with and without selection-replace warning
+        #expect(WorkflowDeliveryRow.caption(.inherit, replacesSelection: false, pastes: false) == "Follows the Delivery tab")
+        #expect(WorkflowDeliveryRow.caption(.inherit, replacesSelection: false, pastes: true) == "Follows the Delivery tab")
+        #expect(WorkflowDeliveryRow.caption(.inherit, replacesSelection: true, pastes: false) == "Follows the Delivery tab")
+        #expect(WorkflowDeliveryRow.caption(.inherit, replacesSelection: true, pastes: true)
+            == "Follows the Delivery tab. Pasting can replace highlighted text.")
+
+        #expect(WorkflowDeliveryRow.caption(.paste, replacesSelection: false, pastes: true)
+            == "Pastes even when the Delivery tab only copies")
+        #expect(WorkflowDeliveryRow.caption(.paste, replacesSelection: true, pastes: false)
+            == "Pastes even when the Delivery tab only copies")
+        #expect(WorkflowDeliveryRow.caption(.paste, replacesSelection: true, pastes: true)
+            == "Pastes even when the Delivery tab only copies. Pasting can replace highlighted text.")
+
+        #expect(WorkflowDeliveryRow.caption(.copyOnly, replacesSelection: false, pastes: false)
+            == "Only copied, even when the Delivery tab pastes")
+        #expect(WorkflowDeliveryRow.caption(.copyOnly, replacesSelection: true, pastes: false)
+            == "Only copied, even when the Delivery tab pastes")
+
+        // Accessibility matrix
+        #expect(WorkflowDeliveryRow.needsAccessibility(pastes: true, accessibility: .granted) == false)
+        #expect(WorkflowDeliveryRow.needsAccessibility(pastes: false, accessibility: .granted) == false)
+        for status in [PermissionStatusModel.Status.notRequested, .denied, .restricted, .unknown] {
+            #expect(WorkflowDeliveryRow.needsAccessibility(pastes: true, accessibility: status))
+            #expect(WorkflowDeliveryRow.needsAccessibility(pastes: false, accessibility: status) == false)
+        }
+    }
+
+    @Test func workflowBindingsDeliveryOverrideMutatesOnlyTargetAndFiresCallbackAccurately() throws {
+        let suite = testDomainName("WorkflowDeliveryBindings")
+        let defaults = try #require(TestDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+        let active = Workflow(
+            id: UUID(), name: "Active", kind: .custom(instruction: "A", enforceOutputContract: true),
+            dictationLocaleID: "en-US", translationProvider: nil, deliveryOverride: .inherit
+        )
+        let target = Workflow(
+            id: UUID(), name: "Target", kind: .custom(instruction: "T", enforceOutputContract: true),
+            dictationLocaleID: "en-US", translationProvider: nil, deliveryOverride: .inherit
+        )
+        settings.workflowList = WorkflowList(workflows: [active, target], activeWorkflowID: active.id)
+        settings.autoPasteEnabled = false
+
+        let assetManager = TranscriberAssetManager(prepare: { .installed($0) })
+        let catalog = SpeechModelCatalog(managers: [:], transcribers: [:])
+        let bindings = WorkflowBindings(settings: settings, workflowID: target.id, assetManager: assetManager, speechModels: catalog)
+
+        var pastePrompts = 0
+        let binding = bindings.deliveryOverride { pastePrompts += 1 }
+
+        #expect(binding.wrappedValue == .inherit)
+        #expect(bindings.pastesResult == false)
+
+        // Setting .paste with global off updates only target, leaves active and global untouched, prompts once
+        binding.wrappedValue = .paste
+        #expect(settings.workflow(id: target.id).deliveryOverride == .paste)
+        #expect(settings.workflow(id: active.id).deliveryOverride == .inherit)
+        #expect(settings.autoPasteEnabled == false)
+        #expect(bindings.pastesResult)
+        #expect(pastePrompts == 1)
+
+        // Re-selecting same override (.paste -> .paste) does not prompt again
+        binding.wrappedValue = .paste
+        #expect(pastePrompts == 1)
+
+        // Switching .paste -> .copyOnly updates without prompting
+        binding.wrappedValue = .copyOnly
+        #expect(settings.workflow(id: target.id).deliveryOverride == .copyOnly)
+        #expect(bindings.pastesResult == false)
+        #expect(pastePrompts == 1)
+
+        // Switching .copyOnly -> .inherit while global is off does NOT prompt
+        binding.wrappedValue = .inherit
+        #expect(settings.workflow(id: target.id).deliveryOverride == .inherit)
+        #expect(pastePrompts == 1)
+
+        // Switching .inherit -> .copyOnly while global is on does NOT prompt
+        settings.autoPasteEnabled = true
+        binding.wrappedValue = .copyOnly
+        #expect(settings.workflow(id: target.id).deliveryOverride == .copyOnly)
+        #expect(bindings.pastesResult == false)
+        #expect(pastePrompts == 1)
+
+        // Switching .copyOnly -> .inherit while global is on DOES prompt once
+        binding.wrappedValue = .inherit
+        #expect(settings.workflow(id: target.id).deliveryOverride == .inherit)
+        #expect(bindings.pastesResult)
+        #expect(pastePrompts == 2)
+
+        // Switching .inherit -> .paste while global is on DOES prompt once
+        binding.wrappedValue = .paste
+        #expect(settings.workflow(id: target.id).deliveryOverride == .paste)
+        #expect(pastePrompts == 3)
+
+        // Switching .paste -> .inherit while global is on does NOT prompt (was already resolving to paste)
+        binding.wrappedValue = .inherit
+        #expect(settings.workflow(id: target.id).deliveryOverride == .inherit)
+        #expect(pastePrompts == 3)
+
+        // Stale / deleted workflowID never mutates active workflow and never prompts
+        settings.deleteWorkflow(id: target.id)
+        settings.autoPasteEnabled = false
+        binding.wrappedValue = .paste
+        #expect(settings.workflow(id: active.id).deliveryOverride == .inherit)
+        #expect(pastePrompts == 3)
+    }
+
+    @Test func deliveryRouteCopyCoversGlobalOverridesPinningAndAccessibility() {
+        #expect(DeliveryRouteCopy.summary(
+            globalPastes: true, anyWorkflowPastes: true, pinDeliveryTarget: true, accessibility: .granted
+        ) == .init(text: "Pasted into the editor you started in", isPrimary: true))
+
+        #expect(DeliveryRouteCopy.summary(
+            globalPastes: true, anyWorkflowPastes: true, pinDeliveryTarget: false, accessibility: .granted
+        ) == .init(text: "Pasted into the app in front", isPrimary: true))
+
+        #expect(DeliveryRouteCopy.summary(
+            globalPastes: true, anyWorkflowPastes: true, pinDeliveryTarget: true, accessibility: .notRequested
+        ) == .init(text: "Not pasted until Accessibility is allowed", isPrimary: false))
+
+        #expect(DeliveryRouteCopy.summary(
+            globalPastes: false, anyWorkflowPastes: true, pinDeliveryTarget: true, accessibility: .denied
+        ) == .init(text: "Not pasted until Accessibility is allowed", isPrimary: false))
+
+        #expect(DeliveryRouteCopy.summary(
+            globalPastes: false, anyWorkflowPastes: true, pinDeliveryTarget: true, accessibility: .granted
+        ) == .init(text: "Pasted only by workflows set to Paste", isPrimary: true))
+
+        #expect(DeliveryRouteCopy.summary(
+            globalPastes: false, anyWorkflowPastes: false, pinDeliveryTarget: true, accessibility: .granted
+        ) == .init(text: "Not pasted. Press ⌘V yourself.", isPrimary: false))
+
+        #expect(DeliveryRouteCopy.summary(
+            globalPastes: false, anyWorkflowPastes: false, pinDeliveryTarget: true, accessibility: .denied
+        ) == .init(text: "Not pasted. Press ⌘V yourself.", isPrimary: false))
+
+        #expect(DeliveryRouteCopy.summary(
+            globalPastes: true, anyWorkflowPastes: false, pinDeliveryTarget: true, accessibility: .denied
+        ) == .init(text: "Not pasted. Press ⌘V yourself.", isPrimary: false))
+    }
+
+    @Test func workflowBindingsPolishKindOptionTransitionsToneSharingAndStaleIDGuard() throws {
+        let suite = testDomainName("PolishBindings")
+        let defaults = try #require(TestDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        #expect(WorkflowBindings.KindOption.allCases == [.translation, .polish, .custom, .transcribeOnly])
+        #expect(WorkflowBindings.KindOption.allCases.map(\.id) == ["translation", "polish", "custom", "transcribeOnly"])
+        #expect(WorkflowBindings.KindOption.allCases.map(\.displayName) == [
+            "Translate", "Polish", "Custom instruction", "Transcribe",
+        ])
+        #expect(PolishIntensity.light.caption == "Fix punctuation, typos, and fillers while keeping your words.")
+        #expect(PolishIntensity.standard.caption == "Smooth grammar and phrasing while keeping your voice.")
+        #expect(PolishIntensity.heavy.caption == "Restructure sentences and paragraphs for clarity.")
+
+        // WorkflowKind tone helpers across all 4 kinds
+        let translateKind = WorkflowKind.translation(targetLanguage: "French", tonePreset: .friendly, customToneText: "draft")
+        #expect(translateKind.tone?.preset == .friendly)
+        #expect(translateKind.tone?.customText == "draft")
+        #expect(translateKind.replacingTone(preset: .concise) == .translation(targetLanguage: "French", tonePreset: .concise, customToneText: "draft"))
+        #expect(translateKind.replacingTone(customText: "new") == .translation(targetLanguage: "French", tonePreset: .friendly, customToneText: "new"))
+
+        let polishKind = WorkflowKind.polish(intensity: .heavy, tonePreset: .casual, customToneText: "keep")
+        #expect(polishKind.tone?.preset == .casual)
+        #expect(polishKind.tone?.customText == "keep")
+        #expect(polishKind.replacingTone(preset: .professional) == .polish(intensity: .heavy, tonePreset: .professional, customToneText: "keep"))
+        #expect(polishKind.replacingTone(customText: "edited") == .polish(intensity: .heavy, tonePreset: .casual, customToneText: "edited"))
+
+        let customKind = WorkflowKind.custom(instruction: "Do X", enforceOutputContract: false)
+        #expect(customKind.tone == nil)
+        #expect(customKind.replacingTone(preset: .concise, customText: "x") == customKind)
+
+        let transcribeKind = WorkflowKind.transcribeOnly(cleanup: false, spokenSymbols: true)
+        #expect(transcribeKind.tone == nil)
+        #expect(transcribeKind.replacingTone(preset: .concise, customText: "x") == transcribeKind)
+
+        // Bindings behavior
+        let settings = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+        settings.targetLanguage = "German"
+        settings.tonePreset = .professional
+        settings.customToneText = "Global draft"
+
+        let active = Workflow(
+            id: UUID(), name: "Active", kind: translateKind, dictationLocaleID: "en-US", translationProvider: nil
+        )
+        let target = Workflow(
+            id: UUID(), name: "Target", kind: translateKind, dictationLocaleID: "en-US", translationProvider: nil
+        )
+        settings.workflowList = WorkflowList(workflows: [active, target], activeWorkflowID: active.id)
+
+        let assetManager = TranscriberAssetManager(prepare: { .installed($0) })
+        let catalog = SpeechModelCatalog(managers: [:], transcribers: [:])
+        let bindings = WorkflowBindings(settings: settings, workflowID: target.id, assetManager: assetManager, speechModels: catalog)
+
+        // Same-option re-selection on Translate is a no-op
+        #expect(bindings.kind.wrappedValue == .translation)
+        #expect(bindings.intensity.wrappedValue == .standard)
+        bindings.intensity.wrappedValue = .heavy
+        #expect(settings.workflow(id: target.id).kind == translateKind)
+        bindings.kind.wrappedValue = .translation
+        #expect(settings.workflow(id: target.id).kind == translateKind)
+
+        // Translate -> Polish preserves (tonePreset, customToneText) and starts at .standard
+        bindings.kind.wrappedValue = .polish
+        #expect(settings.workflow(id: target.id).kind == .polish(intensity: .standard, tonePreset: .friendly, customToneText: "draft"))
+        #expect(bindings.kind.wrappedValue == .polish)
+        #expect(bindings.showsSpokenEdits == true)
+
+        // Intensity, tonePreset, customToneText mutate Polish while preserving sibling fields
+        bindings.intensity.wrappedValue = .heavy
+        #expect(bindings.intensity.wrappedValue == .heavy)
+        bindings.tonePreset.wrappedValue = .custom
+        bindings.customToneText.wrappedValue = "Crisp memo"
+        #expect(settings.workflow(id: target.id).kind == .polish(intensity: .heavy, tonePreset: .custom, customToneText: "Crisp memo"))
+
+        // Same-option re-selection on Polish is a no-op (keeps .heavy + custom tone)
+        bindings.kind.wrappedValue = .polish
+        #expect(settings.workflow(id: target.id).kind == .polish(intensity: .heavy, tonePreset: .custom, customToneText: "Crisp memo"))
+
+        // showsSpokenEdits is false for selection Polish and true for voice Polish
+        bindings.input.wrappedValue = .selection
+        #expect(bindings.showsSpokenEdits == false)
+        bindings.input.wrappedValue = .voice
+        #expect(bindings.showsSpokenEdits == true)
+
+        // Polish -> Translate preserves (tonePreset, customToneText) and uses settings.targetLanguage
+        bindings.kind.wrappedValue = .translation
+        #expect(settings.workflow(id: target.id).kind == .translation(targetLanguage: "German", tonePreset: .custom, customToneText: "Crisp memo"))
+        bindings.tonePreset.wrappedValue = .concise
+        bindings.customToneText.wrappedValue = "Edited draft"
+        #expect(settings.workflow(id: target.id).kind == .translation(targetLanguage: "German", tonePreset: .concise, customToneText: "Edited draft"))
+
+        // Switching to Custom defaults enforceOutputContract: true; re-selecting Custom is a no-op
+        bindings.kind.wrappedValue = .custom
+        #expect(settings.workflow(id: target.id).kind == .custom(instruction: "", enforceOutputContract: true))
+        #expect(bindings.showsSpokenEdits == false)
+        #expect(bindings.tonePreset.wrappedValue == .neutral)
+        #expect(bindings.customToneText.wrappedValue == "")
+        bindings.tonePreset.wrappedValue = .casual
+        bindings.customToneText.wrappedValue = "ignored"
+        settings.updateWorkflow(id: target.id) {
+            $0.kind = .custom(instruction: "Keep me", enforceOutputContract: false)
+        }
+        bindings.kind.wrappedValue = .custom
+        #expect(settings.workflow(id: target.id).kind == .custom(instruction: "Keep me", enforceOutputContract: false))
+
+        // Custom -> Polish defaults to (.standard, .neutral, ""), ignoring global settings.tonePreset/customToneText
+        bindings.kind.wrappedValue = .polish
+        #expect(settings.workflow(id: target.id).kind == .polish(intensity: .standard, tonePreset: .neutral, customToneText: ""))
+
+        // Switching to Transcribe defaults cleanup: true; re-selecting Transcribe is a no-op
+        bindings.kind.wrappedValue = .transcribeOnly
+        #expect(settings.workflow(id: target.id).kind == .transcribeOnly(cleanup: true, spokenSymbols: false))
+        #expect(bindings.showsSpokenEdits == false)
+        settings.updateWorkflow(id: target.id) {
+            $0.kind = .transcribeOnly(cleanup: false, spokenSymbols: true)
+        }
+        bindings.kind.wrappedValue = .transcribeOnly
+        #expect(settings.workflow(id: target.id).kind == .transcribeOnly(cleanup: false, spokenSymbols: true))
+
+        // Transcribe -> Polish also defaults to (.standard, .neutral, "")
+        bindings.kind.wrappedValue = .polish
+        #expect(settings.workflow(id: target.id).kind == .polish(intensity: .standard, tonePreset: .neutral, customToneText: ""))
+
+        // Stale-ID guard: deleting target prevents bindings.update from mutating activeWorkflow
+        settings.deleteWorkflow(id: target.id)
+        bindings.kind.wrappedValue = .custom
+        bindings.intensity.wrappedValue = .light
+        bindings.tonePreset.wrappedValue = .concise
+        bindings.customToneText.wrappedValue = "Corrupted"
+        #expect(settings.workflow(id: active.id).kind == translateKind)
     }
 }

@@ -628,8 +628,14 @@ final class SpyStreamingTypist: StreamingTyping {
 
 @MainActor
 final class SpyFeedback: AppFeedbackProviding {
-    private(set) var successSoundCount = 0
-    private(set) var successSounds: [SuccessSound] = []
+    private(set) var sounds: [(sound: FeedbackSound, volume: Double)] = []
+    var onSound: ((FeedbackSound) -> Void)?
+    var successSounds: [SuccessSound] {
+        sounds.compactMap { entry in
+            if case .success(let sound) = entry.sound { sound } else { nil }
+        }
+    }
+    var successSoundCount: Int { successSounds.count }
     private(set) var errorMessages: [String] = []
     private(set) var autoStoppedDurations: [Int] = []
     private(set) var autoPasteNotTrustedCount = 0
@@ -643,9 +649,9 @@ final class SpyFeedback: AppFeedbackProviding {
         allowsRetry: Bool
     )] = []
 
-    func playSuccessSound(_ sound: SuccessSound) {
-        successSoundCount += 1
-        successSounds.append(sound)
+    func playSound(_ sound: FeedbackSound, volume: Double) {
+        sounds.append((sound, volume))
+        onSound?(sound)
     }
 
     func notifyError(message: String) {

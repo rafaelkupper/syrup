@@ -25,6 +25,7 @@ final class RecordingCueModel {
     var transcript: String = ""
     var isOutputPreview = false
     var recordingStartedAt: Date?
+    var confirmsCancel = false
 }
 
 /// The floating cue at the bottom of the screen: a dark capsule that shows a
@@ -32,8 +33,6 @@ final class RecordingCueModel {
 /// line while the pipeline processes, and a success or error flash at the end.
 struct RecordingCueView: View {
     let model: RecordingCueModel
-
-    private static let escHintDelay: TimeInterval = 5
 
     // Per-frame interpolation state. A reference type so the Canvas closure
     // can advance it without triggering SwiftUI invalidation.
@@ -111,14 +110,13 @@ struct RecordingCueView: View {
     }
 
     private func captionText(at date: Date) -> String? {
-        if model.phase == .processing, model.isOutputPreview { return "Writing result" }
-        guard case .recording(let caption) = model.phase else { return nil }
-
-        if let startedAt = model.recordingStartedAt,
-           date.timeIntervalSince(startedAt) > Self.escHintDelay {
-            return "esc to cancel"
-        }
-        return caption
+        let elapsed = model.recordingStartedAt.map { date.timeIntervalSince($0) }
+        return RecordingCueCaption.text(
+            phase: model.phase,
+            isOutputPreview: model.isOutputPreview,
+            confirmsCancel: model.confirmsCancel,
+            recordingFor: elapsed
+        )
     }
 
     // MARK: - Pill
@@ -235,7 +233,9 @@ struct RecordingCueView: View {
         case .hidden:
             ""
         case .recording:
-            "Syrup is recording"
+            model.confirmsCancel
+                ? "Syrup is recording. Press Escape again to cancel"
+                : "Syrup is recording"
         case .processing:
             "Syrup is processing your dictation"
         case .success:

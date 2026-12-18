@@ -4,6 +4,7 @@ import Foundation
 /// instruction even after the workflow is edited or deleted.
 enum TransformationSnapshot: Equatable, Sendable, Codable {
     case translation(targetLanguage: String, toneInstruction: String)
+    case polish(workflowName: String, intensity: PolishIntensity, toneInstruction: String)
     /// `instruction` is the rendered prompt the run sent. `prompt` keeps the workflow's own parts, so
     /// Retry composes them again with the current glossary; records from older builds lack it.
     case custom(workflowName: String, instruction: String, prompt: CustomPrompt? = nil)
@@ -21,6 +22,8 @@ enum TransformationSnapshot: Equatable, Sendable, Codable {
         switch self {
         case .translation:
             "Translate"
+        case .polish(let workflowName, _, _):
+            workflowName
         case .custom(let workflowName, _, _):
             workflowName
         case .revision:

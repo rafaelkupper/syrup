@@ -7,6 +7,7 @@ struct SettingsView: View {
     let state: AppState
     @Bindable var settings: AppSettings
     let updates: UpdateController
+    let microphones: MicrophoneList
     @Bindable var assetManager: TranscriberAssetManager
     let speechModels: SpeechModelCatalog
     @Bindable var history: HistoryStore
@@ -31,18 +32,29 @@ struct SettingsView: View {
                     onPasteEnabled: requestPasteTrustIfNeeded
                 )
             }
+            tab(.history) {
+                HistorySettingsPane(
+                    state: state,
+                    navigation: navigation
+                )
+            }
             tab(.workflows, size: Self.workflowsSize) {
                 WorkflowsSettingsPane(
                     settings: settings,
                     assetManager: assetManager,
                     speechModels: speechModels,
+                    permissions: permissions,
                     navigation: navigation,
                     onPasteEnabled: requestPasteTrustIfNeeded,
                     shortcutChangeHandler: workflowChangeHandler
                 )
             }
             tab(.dictation) {
-                DictationSettingsPane(settings: settings, shortcutChangeHandler: workflowChangeHandler)
+                DictationSettingsPane(
+                    settings: settings,
+                    microphones: microphones,
+                    shortcutChangeHandler: workflowChangeHandler
+                )
             }
             tab(.delivery) {
                 DeliverySettingsPane(
@@ -50,6 +62,8 @@ struct SettingsView: View {
                     autoPaster: autoPaster,
                     permissions: permissions,
                     navigation: navigation,
+                    isRecording: state.pipelineState == .recording,
+                    onPreviewSound: { state.previewSound($0) },
                     onPermissionAction: completePermissionAction
                 )
             }
@@ -58,6 +72,7 @@ struct SettingsView: View {
             }
             tab(.glossary) {
                 GlossarySettingsView(settings: settings, navigation: navigation)
+                    .id(settings.configurationImportGeneration)
             }
             // Toolbar tabs don't draw badges, so the icon carries the warning.
             Tab(
@@ -77,7 +92,16 @@ struct SettingsView: View {
                 .frame(width: Self.standardSize.width, height: Self.standardSize.height)
             }
             tab(.general) {
-                GeneralSettingsPane(updates: updates)
+                GeneralSettingsPane(
+                    updates: updates,
+                    settings: settings,
+                    keychainStore: keychainStore,
+                    canImportConfiguration: { state.pipelineState.acceptsNewRun },
+                    onConfigurationImported: {
+                        navigation.selectedWorkflowID = nil
+                        workflowChangeHandler()
+                    }
+                )
             }
         }
         .toggleStyle(.switch)

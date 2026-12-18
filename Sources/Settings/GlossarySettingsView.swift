@@ -7,26 +7,40 @@ struct GlossaryExportDocument: FileDocument {
     static let writableContentTypes: [UTType] = [.json]
 
     let glossary: GlossaryList
+    let replacements: [Correction]
 
-    init(glossary: GlossaryList) {
+    init(glossary: GlossaryList, replacements: [Correction] = []) {
         self.glossary = glossary
+        self.replacements = replacements
     }
 
     init(configuration: ReadConfiguration) throws {
         guard let data = configuration.file.regularFileContents else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        glossary = try JSONDecoder().decode(GlossaryList.self, from: data)
+        let decoded = try JSONDecoder().decode(Payload.self, from: data)
+        glossary = GlossaryList(version: decoded.version, terms: decoded.terms)
+        replacements = decoded.replacements ?? []
     }
 
     func encodedData() throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return try encoder.encode(glossary)
+        return try encoder.encode(Payload(
+            version: glossary.version,
+            terms: glossary.terms,
+            replacements: replacements
+        ))
     }
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
         FileWrapper(regularFileWithContents: try encodedData())
+    }
+
+    private struct Payload: Codable {
+        let version: Int
+        let terms: [GlossaryTerm]
+        let replacements: [Correction]?
     }
 }
 
@@ -39,6 +53,8 @@ struct GlossarySettingsView: View {
     @State private var mishearingDrafts: [UUID: String] = [:]
     @State private var newMishearingsDraft = ""
     @State private var isExportingGlossary = false
+    @State private var isImportingGlossary = false
+    @State private var importAlert: GlossaryImportCopy.Alert?
     @State private var searchText = ""
     @FocusState private var isNewTermFocused: Bool
 
@@ -56,6 +72,8 @@ struct GlossarySettingsView: View {
                 )
             }
 
+            replacementsSection
+
             if settings.glossaryProposals.proposals.isEmpty == false {
                 suggestionsSection
             }
@@ -65,15 +83,47 @@ struct GlossarySettingsView: View {
         .formStyle(.grouped)
         .fileExporter(
             isPresented: $isExportingGlossary,
-            document: GlossaryExportDocument(glossary: settings.glossaryList),
+            document: GlossaryExportDocument(
+                glossary: settings.glossaryList,
+                replacements: settings.replacementList.replacements
+            ),
             contentType: .json,
             defaultFilename: "syrup-glossary",
             onCompletion: { _ in }
         )
+        .background {
+            Color.clear
+                .fileImporter(
+                    isPresented: $isImportingGlossary,
+                    allowedContentTypes: [.json, .commaSeparatedText, .tabSeparatedText, .plainText],
+                    onCompletion: handleImportCompletion
+                )
+        }
+        .alert(
+            importAlert?.title ?? "",
+            isPresented: Binding(
+                get: { importAlert != nil },
+                set: { if $0 == false { importAlert = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {
+                importAlert = nil
+            }
+        } message: {
+            Text(importAlert?.message ?? "")
+        }
         .onAppear {
             synchronizeDrafts()
         }
         .onChange(of: settings.glossaryList) { _, _ in
+            synchronizeDrafts()
+        }
+        .onChange(of: settings.configurationImportGeneration) { _, _ in
+            selectedTermID = nil
+            termDrafts.removeAll()
+            mishearingDrafts.removeAll()
+            newMishearingsDraft = ""
+            searchText = ""
             synchronizeDrafts()
         }
         .task(id: navigation.glossaryFocusRequest) {
@@ -96,10 +146,17 @@ struct GlossarySettingsView: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 380)
-                Button("Add Your First Term") {
-                    isNewTermFocused = true
+                HStack(spacing: 8) {
+                    Button("Add Your First Term") {
+                        isNewTermFocused = true
+                    }
+                    .buttonStyle(.borderedProminent)
+
+                    Button("Import Glossary…") {
+                        isImportingGlossary = true
+                    }
+                    .buttonStyle(.bordered)
                 }
-                .buttonStyle(.borderedProminent)
                 .padding(.top, 10)
             }
             .frame(maxWidth: .infinity)
@@ -168,27 +225,107 @@ struct GlossarySettingsView: View {
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 180)
                     .accessibilityLabel("Search terms")
-                Menu {
-                    Button("Export Glossary…") {
-                        isExportingGlossary = true
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                }
-                .menuStyle(.button)
-                .buttonStyle(.borderless)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("More")
-                .accessibilityLabel("More")
+                glossaryImportExportMenu
             }
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Exact spellings go to speech recognition and to your AI provider with each run. To fix one word in one workflow, use that workflow's Corrections.")
+                Text("Exact spellings go to speech recognition and your AI provider. Transcribe and downloaded speech models also replace non-everyday Sounds like forms directly.")
 
                 if settings.glossaryList.terms.count > GlossaryList.maximumUsedTerms {
                     Label(
                         "Only the first \(GlossaryList.maximumUsedTerms) terms are sent — trim the list.",
+                        systemImage: "exclamationmark.triangle"
+                    )
+                    .foregroundStyle(.orange)
+                }
+            }
+        }
+    }
+
+    private var glossaryImportExportMenu: some View {
+        Menu {
+            Button("Import Glossary…") {
+                isImportingGlossary = true
+            }
+            Button("Export Glossary…") {
+                isExportingGlossary = true
+            }
+            .disabled(settings.glossaryList.terms.isEmpty && settings.replacementList.replacements.isEmpty)
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .menuStyle(.button)
+        .buttonStyle(.borderless)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("More")
+        .accessibilityLabel("More")
+    }
+
+    private var replacementsSection: some View {
+        Section {
+            if settings.replacementList.replacements.isEmpty == false {
+                Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
+                    GridRow {
+                        Text("Heard")
+                        Color.clear.frame(width: 12, height: 1)
+                        Text("Replace with")
+                        Color.clear.frame(width: 20, height: 1)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                    ForEach(settings.replacementList.replacements.indices, id: \.self) { index in
+                        GridRow {
+                            TextField("Heard", text: replacementBinding(index, \.heard))
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                            Image(systemName: "arrow.right")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
+                            TextField("Replace with", text: replacementBinding(index, \.replacement))
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                            Button {
+                                if settings.replacementList.replacements.indices.contains(index) {
+                                    settings.replacementList.replacements.remove(at: index)
+                                }
+                            } label: {
+                                Image(systemName: "minus.circle")
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Remove replacement")
+                            .accessibilityLabel("Remove replacement")
+                        }
+                    }
+                }
+            }
+
+            Button("Add Replacement") {
+                settings.replacementList.replacements.append(Correction(heard: "", replacement: ""))
+            }
+            .buttonStyle(.link)
+        } header: {
+            HStack(spacing: 8) {
+                Text("Replacements")
+                if settings.replacementList.replacements.isEmpty == false {
+                    Text(replacementCountCaption)
+                        .foregroundStyle(.secondary)
+                        .font(.callout)
+                }
+                Spacer()
+                if settings.glossaryList.terms.isEmpty {
+                    glossaryImportExportMenu
+                }
+            }
+        } footer: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Always replaces these words across every voice workflow, after each workflow's own Corrections.")
+
+                if settings.replacementList.replacements.count > ReplacementList.maximumUsed {
+                    Label(
+                        "Only the first \(ReplacementList.maximumUsed) replacements are applied — trim the list.",
                         systemImage: "exclamationmark.triangle"
                     )
                     .foregroundStyle(.orange)
@@ -308,6 +445,53 @@ struct GlossarySettingsView: View {
     private var termCountCaption: String {
         let count = settings.glossaryList.terms.count
         return count == 1 ? "1 term" : "\(count) terms"
+    }
+
+    private var replacementCountCaption: String {
+        let count = settings.replacementList.replacements.count
+        return count == 1 ? "1 replacement" : "\(count) replacements"
+    }
+
+    private func replacementBinding(
+        _ index: Int,
+        _ keyPath: WritableKeyPath<Correction, String>
+    ) -> Binding<String> {
+        Binding {
+            settings.replacementList.replacements.indices.contains(index)
+                ? settings.replacementList.replacements[index][keyPath: keyPath]
+                : ""
+        } set: { value in
+            guard settings.replacementList.replacements.indices.contains(index) else { return }
+            settings.replacementList.replacements[index][keyPath: keyPath] = value
+        }
+    }
+
+    private func handleImportCompletion(_ result: Result<URL, any Error>) {
+        switch result {
+        case .failure(let error):
+            if (error as? CocoaError)?.code == .userCancelled {
+                return
+            }
+            importAlert = GlossaryImportCopy.alert(for: .unreadableFile)
+        case .success(let url):
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer {
+                if accessed {
+                    url.stopAccessingSecurityScopedResource()
+                }
+            }
+            do {
+                let summary = try settings.importGlossary(from: url)
+                termDrafts.removeAll()
+                mishearingDrafts.removeAll()
+                synchronizeDrafts()
+                importAlert = GlossaryImportCopy.alert(for: summary)
+            } catch let error as GlossaryImportError {
+                importAlert = GlossaryImportCopy.alert(for: error)
+            } catch {
+                importAlert = GlossaryImportCopy.alert(for: .unreadableFile)
+            }
+        }
     }
 
     private func termBinding(for term: GlossaryTerm) -> Binding<String> {

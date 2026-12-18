@@ -77,6 +77,8 @@ func userMessage(for error: Error) -> String {
         switch translationError {
         case .missingConfiguration:
             return "Translation endpoint is not configured"
+        case .missingProviderProfile:
+            return "This workflow's provider profile is missing. Choose another in Settings."
         case .invalidBaseURL:
             return "Translation endpoint URL is invalid"
         case .invalidResponse:

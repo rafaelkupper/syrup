@@ -58,6 +58,127 @@ struct HotkeyPauseTests {
         #expect(registration.enabled.contains(.dictateWorkflow(newID)))
         #expect(!registration.enabled.contains(.cancelDictation))
     }
+
+    @Test func reorderingWorkflowsKeepsEnabledShortcutsAndEnableCountUnchanged() {
+        let suite = testDomainName("SyrupHotkeyReorder")
+        let defaults = TestDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+        let a = Workflow(id: UUID(), name: "A", kind: .custom(instruction: "A", enforceOutputContract: true),
+                         dictationLocaleID: "en-US", translationProvider: nil)
+        let b = Workflow(id: UUID(), name: "B", kind: .custom(instruction: "B", enforceOutputContract: true),
+                         dictationLocaleID: "en-US", translationProvider: nil)
+        let c = Workflow(id: UUID(), name: "C", kind: .custom(instruction: "C", enforceOutputContract: true),
+                         dictationLocaleID: "en-US", translationProvider: nil)
+        settings.workflowList = WorkflowList(workflows: [a, b, c], activeWorkflowID: b.id)
+
+        let state = AppState.fixture(
+            settings: settings,
+            transcriberAssetManager: TranscriberAssetManager(prepare: { _ in .installed("en-US") }),
+            audioRecorder: FakeRecorder(),
+            transcriber: FakeTranscriber(.success("fixture")),
+            transformer: FakeTextTransformer(.success("fixture")),
+            pasteboard: SpyPasteboard(),
+            feedback: SpyFeedback(),
+            autoPaster: SpyAutoPaster()
+        )
+        let registration = CorrectionHotkeyRegistration()
+        let controller = HotkeyController(appState: state, registration: registration)
+        controller.rebuildWorkflowShortcuts(workflowIDs: settings.workflowList.workflows.map(\.id))
+
+        let enabledBefore = registration.enabled
+        let enableCountBefore = registration.enableCount
+        #expect(enabledBefore == [
+            .dictate, .revise, .pasteLast,
+            .dictateWorkflow(a.id), .dictateWorkflow(b.id), .dictateWorkflow(c.id),
+        ])
+
+        settings.moveWorkflows(fromOffsets: IndexSet(integer: 2), toOffset: 0)
+        #expect(settings.workflowList.workflows.map(\.id) == [c.id, a.id, b.id])
+        controller.rebuildWorkflowShortcuts(workflowIDs: settings.workflowList.workflows.map(\.id))
+
+        #expect(registration.enabled == enabledBefore)
+        #expect(registration.enableCount == enableCountBefore)
+    }
+
+    @Test func configurationImportRefreshRebuildsWorkflowShortcutsAndFnStateEvenWhenWorkflowListIsUnchanged() async throws {
+        let suite = testDomainName("SyrupHotkeyConfigImport")
+        let defaults = try #require(TestDefaults(suiteName: suite))
+        let secretDir = FileManager.default.temporaryDirectory
+            .appending(path: testDomainName("SyrupHotkeyConfigImportSecrets"), directoryHint: .isDirectory)
+        let keychain = KeychainStore(service: "org.syrup.SyrupTests", storageDirectory: secretDir)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: secretDir)
+        }
+
+        let settings = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+        let originalWorkflow = settings.activeWorkflow
+        let preparedLocales = Mutex<[String]>([])
+        let state = AppState.fixture(
+            settings: settings,
+            transcriberAssetManager: TranscriberAssetManager(prepare: { localeID in
+                preparedLocales.withLock { $0.append(localeID) }
+                return .installed(localeID)
+            }),
+            audioRecorder: FakeRecorder(),
+            transcriber: FakeTranscriber(.success("fixture")),
+            transformer: FakeTextTransformer(.success("fixture")),
+            pasteboard: SpyPasteboard(),
+            feedback: SpyFeedback(),
+            autoPaster: SpyAutoPaster()
+        )
+        let registration = CorrectionHotkeyRegistration()
+        let fnMonitor = FnKeyMonitor(sample: {
+            FnKeySample(isFnDown: false, hasOtherModifiers: false, secondsSinceKeyDown: 100, time: 0)
+        })
+        defer { fnMonitor.stop() }
+        let controller = HotkeyController(appState: state, registration: registration, fnKeyMonitor: fnMonitor)
+        state.install(controller)
+
+        #expect(registration.enabled.contains(.dictateWorkflow(originalWorkflow.id)))
+        #expect(fnMonitor.isRunning == false)
+
+        // 1. Equal-workflowList import that toggles dictateWithFnKey requires unconditional refreshWorkflowHotkeys().
+        var sameListConfig = try settings.portableConfiguration()
+        var prefs = sameListConfig.preferences
+        prefs.dictateWithFnKey = true
+        sameListConfig = PortableConfiguration(
+            workflowList: sameListConfig.workflowList,
+            glossaryList: sameListConfig.glossaryList,
+            replacementList: sameListConfig.replacementList,
+            providerProfiles: sameListConfig.providerProfiles,
+            preferences: prefs
+        )
+        _ = try settings.applyConfiguration(sameListConfig, keychainStore: keychain)
+        state.refreshWorkflowHotkeys()
+        #expect(fnMonitor.isRunning)
+
+        // 2. Different-workflowList import replaces shortcuts and prepares the new active locale.
+        let importedWorkflow = Workflow(
+            id: UUID(),
+            name: "Imported",
+            kind: .transcribeOnly(cleanup: true),
+            dictationLocaleID: "en-US",
+            translationProvider: nil
+        )
+        prefs.dictateWithFnKey = false
+        let replacedConfig = PortableConfiguration(
+            workflowList: WorkflowList(workflows: [importedWorkflow]),
+            glossaryList: GlossaryList(),
+            replacementList: ReplacementList(),
+            providerProfiles: ProviderProfileList(),
+            preferences: prefs
+        )
+        preparedLocales.withLock { $0.removeAll() }
+        _ = try settings.applyConfiguration(replacedConfig, keychainStore: keychain)
+        state.refreshWorkflowHotkeys()
+
+        #expect(fnMonitor.isRunning == false)
+        #expect(registration.enabled.contains(.dictateWorkflow(importedWorkflow.id)))
+        #expect(registration.enabled.contains(.dictateWorkflow(originalWorkflow.id)) == false)
+        #expect(await eventually { preparedLocales.withLock { $0.contains("en-US") } })
+    }
 }
 
 @MainActor private final class CorrectionHotkeyRegistration: HotkeyRegistering {

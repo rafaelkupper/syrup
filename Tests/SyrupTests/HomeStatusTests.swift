@@ -21,6 +21,68 @@ struct HomeStatusTests {
         let translate = WorkflowKind.translation(targetLanguage: "English", tonePreset: .neutral, customToneText: "")
         #expect(HomeStatus.outcome(kind: translate, pastes: true) == "Syrup translates it and pastes it where your cursor is.")
         #expect(HomeStatus.outcome(kind: translate, pastes: false) == "Syrup translates it and copies it to the clipboard.")
+
+        let polish = WorkflowKind.polish(intensity: .standard, tonePreset: .neutral, customToneText: "")
+        #expect(HomeStatus.outcome(kind: polish, pastes: true) == "Syrup polishes it in the original language and pastes it where your cursor is.")
+        #expect(HomeStatus.outcome(kind: polish, pastes: false) == "Syrup polishes it in the original language and copies it to the clipboard.")
+    }
+
+    @Test
+    func processingLabelDistinguishesPolishFromOtherRuns() {
+        #expect(HomeStatus.processingLabel(for: .polish(workflowName: "Polish", intensity: .standard, toneInstruction: "")) == "Polishing")
+        #expect(HomeStatus.processingLabel(for: .translation(targetLanguage: "English", toneInstruction: "")) == "Translating")
+        #expect(HomeStatus.processingLabel(for: .custom(workflowName: "Mail", instruction: "Draft")) == "Translating")
+        #expect(HomeStatus.processingLabel(for: .revision(adjustment: "shorter", instruction: "Revise")) == "Translating")
+        #expect(HomeStatus.processingLabel(for: .contextual(workflowName: "Polish", instruction: "Polish")) == "Translating")
+        #expect(HomeStatus.processingLabel(for: nil) == "Translating")
+    }
+
+    @Test
+    func polishWorkflowSummaryAndStyleMatchInputMode() {
+        let localeName = TranscriberAssetManager.displayName(for: Locale(identifier: "en-US"))
+        let voice = Workflow(
+            id: UUID(), name: "Polish",
+            kind: .polish(intensity: .standard, tonePreset: .neutral, customToneText: ""),
+            dictationLocaleID: "en-US", translationProvider: nil
+        )
+        let voiceWithContext = Workflow(
+            id: UUID(), name: "Polish Context",
+            kind: .polish(intensity: .heavy, tonePreset: .concise, customToneText: ""),
+            dictationLocaleID: "en-US", translationProvider: nil,
+            input: .voice, includeSelectionContext: true
+        )
+        let selection = Workflow(
+            id: UUID(), name: "Polish Selection",
+            kind: .polish(intensity: .light, tonePreset: .friendly, customToneText: ""),
+            dictationLocaleID: "en-US", translationProvider: nil,
+            input: .selection
+        )
+
+        #expect(voice.summary == "Voice · \(localeName) · Polish · Standard · Neutral")
+        #expect(voiceWithContext.summary == "Voice + selected text · Polish · Heavy · Concise")
+        #expect(selection.summary == "Selected text · Polish · Light · Friendly")
+        #expect(WorkflowStyle(voice.kind) == .polish)
+
+        let translateVoice = Workflow(
+            id: UUID(), name: "Translate",
+            kind: .translation(targetLanguage: "English", tonePreset: .neutral, customToneText: ""),
+            dictationLocaleID: "en-US", translationProvider: nil
+        )
+        let translateContext = Workflow(
+            id: UUID(), name: "Translate Context",
+            kind: .translation(targetLanguage: "English", tonePreset: .neutral, customToneText: ""),
+            dictationLocaleID: "en-US", translationProvider: nil,
+            input: .voice, includeSelectionContext: true
+        )
+        let translateSelection = Workflow(
+            id: UUID(), name: "Translate Selection",
+            kind: .translation(targetLanguage: "English", tonePreset: .neutral, customToneText: ""),
+            dictationLocaleID: "en-US", translationProvider: nil,
+            input: .selection
+        )
+        #expect(translateVoice.summary == "Voice · \(localeName) → English")
+        #expect(translateContext.summary == "Voice + selected text → English")
+        #expect(translateSelection.summary == "Selected text → English")
     }
 
     @Test
@@ -29,6 +91,57 @@ struct HomeStatusTests {
         #expect(HomeStatus.attentionItems(inputs).isEmpty)
         inputs.autoPasteEnabled = true
         #expect(HomeStatus.attentionItems(inputs).map(\.action) == [.open(.privacy)])
+    }
+
+    @Test
+    func missingAccessibilityFollowsPastesForAnyWorkflowAcrossCombinations() throws {
+        let suite = testDomainName("HomePastesForAnyWorkflow")
+        let defaults = try #require(TestDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+        let defaultFlow = Workflow(
+            id: UUID(), name: "Default", kind: .custom(instruction: "D", enforceOutputContract: true),
+            dictationLocaleID: "en-US", translationProvider: nil, deliveryOverride: .inherit
+        )
+        let pasteFlow = Workflow(
+            id: UUID(), name: "Paste", kind: .custom(instruction: "P", enforceOutputContract: true),
+            dictationLocaleID: "en-US", translationProvider: nil, deliveryOverride: .paste
+        )
+        let copyFlow = Workflow(
+            id: UUID(), name: "Copy", kind: .custom(instruction: "C", enforceOutputContract: true),
+            dictationLocaleID: "en-US", translationProvider: nil, deliveryOverride: .copyOnly
+        )
+
+        func items(accessibility: PermissionStatusModel.Status = .notRequested) -> [HomeStatus.AttentionItem] {
+            HomeStatus.attentionItems(HomeStatus.Inputs(
+                accessibility: accessibility,
+                autoPasteEnabled: settings.pastesForAnyWorkflow
+            ))
+        }
+
+        // Global off, all Default -> no warning
+        settings.autoPasteEnabled = false
+        settings.workflowList = WorkflowList(workflows: [defaultFlow])
+        #expect(items().isEmpty)
+
+        // Global off, inactive Paste -> warning appears
+        settings.workflowList = WorkflowList(workflows: [defaultFlow, pasteFlow], activeWorkflowID: defaultFlow.id)
+        #expect(items() == [HomeStatus.AttentionItem(
+            message: "Pasting is off until Accessibility is allowed",
+            severity: .warning,
+            action: .open(.privacy)
+        )])
+        #expect(items(accessibility: .granted).isEmpty)
+
+        // Global on, all Copy only -> no warning
+        settings.autoPasteEnabled = true
+        settings.workflowList = WorkflowList(workflows: [copyFlow])
+        #expect(items().isEmpty)
+
+        // Global on, active Copy only + inactive Default -> warning appears
+        settings.workflowList = WorkflowList(workflows: [copyFlow, defaultFlow], activeWorkflowID: copyFlow.id)
+        #expect(items().map(\.action) == [.open(.privacy)])
     }
 
     @Test
@@ -84,6 +197,59 @@ struct HomeStatusTests {
     }
 
     @Test
+    func destinationFootnoteComparesFullRouteAndShowsOnlyHostsForNamedProfiles() {
+        let groq = ProviderProfile(
+            name: "Groq Fast",
+            baseURL: "https://api.groq.com:8443/openai/v1/secret-path",
+            modelName: "llama-3.3-70b-versatile"
+        )
+        let profiles = ProviderProfileList(profiles: [groq])
+        let translate = WorkflowKind.translation(targetLanguage: "English", tonePreset: .neutral, customToneText: "")
+
+        let inheritWorkflow = Workflow(
+            id: UUID(), name: "Inherit", kind: translate, dictationLocaleID: "en-US", translationProvider: nil
+        )
+        let sameDefaultWorkflow = Workflow(
+            id: UUID(), name: "Same Default", kind: translate, dictationLocaleID: "en-US",
+            translationProvider: .openAICompatible, openAIProfileID: nil
+        )
+        let transcribeWorkflow = Workflow(
+            id: UUID(), name: "Transcribe", kind: .transcribeOnly(cleanup: true),
+            dictationLocaleID: "en-US", translationProvider: nil
+        )
+        #expect(
+            HomeStatus.destinationFootnote(
+                defaultProvider: .openAICompatible,
+                workflows: [inheritWorkflow, sameDefaultWorkflow, transcribeWorkflow],
+                providerProfiles: profiles
+            ) == "Shows your default provider, which every workflow uses."
+        )
+
+        let profiledWorkflow = Workflow(
+            id: UUID(), name: "Fast", kind: translate, dictationLocaleID: "en-US",
+            translationProvider: .openAICompatible, openAIProfileID: groq.id
+        )
+        let appleWorkflow = Workflow(
+            id: UUID(), name: "Private", kind: translate, dictationLocaleID: "en-US",
+            translationProvider: .appleOnDevice
+        )
+        let missingWorkflow = Workflow(
+            id: UUID(), name: "Broken", kind: translate, dictationLocaleID: "en-US",
+            translationProvider: .openAICompatible, openAIProfileID: UUID()
+        )
+        let footnote = HomeStatus.destinationFootnote(
+            defaultProvider: .openAICompatible,
+            workflows: [inheritWorkflow, profiledWorkflow, appleWorkflow, missingWorkflow],
+            providerProfiles: profiles
+        )
+        #expect(footnote.contains("Fast uses Groq Fast (api.groq.com)"))
+        #expect(footnote.contains("Private uses Apple On-Device"))
+        #expect(footnote.contains("Broken uses an unavailable provider profile"))
+        #expect(footnote.contains("secret-path") == false)
+        #expect(footnote.contains("https://") == false)
+    }
+
+    @Test
     func navigationOpensAWorkflowAndKeepsItAcrossTabs() {
         let navigation = SettingsNavigation()
         #expect(navigation.selectedTab == .home)
@@ -112,9 +278,17 @@ struct HomeStatusTests {
             )
         }
         #expect(WorkflowStyle(record(.translation(targetLanguage: "English", toneInstruction: ""))) == .translate)
+        #expect(WorkflowStyle(record(.polish(workflowName: "Polish", intensity: .standard, toneInstruction: ""))) == .polish)
+        #expect(WorkflowStyle.polish.color == .pink)
+        #expect(WorkflowStyle.polish.systemImage == "pencil.line")
         #expect(WorkflowStyle(record(.custom(workflowName: "Polish", instruction: "Fix it"))) == .custom)
         #expect(WorkflowStyle(record(.contextual(workflowName: "Summarize", instruction: "Summarize"))) == .custom)
         #expect(WorkflowStyle(record(.contextual(workflowName: "Transcribe", instruction: ""), provider: nil)) == .transcribe)
+        #expect(WorkflowStyle(DictationRecord(
+            id: UUID(), finishedAt: .now, transcript: "oi", output: "hi",
+            transformation: .contextual(workflowName: "Future", instruction: ""),
+            outcome: .success, provider: nil, isTranscribeOnly: false
+        )) == .custom)
         #expect(WorkflowStyle(record(.revision(adjustment: "shorter", instruction: "Make it shorter"))) == .revise)
     }
 
@@ -127,6 +301,13 @@ struct HomeStatusTests {
         )
         #expect(HomeSettingsPane.recentDetail(transcribed).contains("on this Mac"))
         #expect(HomeSettingsPane.recentDetail(transcribed).hasSuffix(HomeStatus.durationLabel(0.6)))
+
+        let unknownProvider = DictationRecord(
+            id: UUID(), finishedAt: .now, transcript: "oi", output: "hi",
+            transformation: .translation(targetLanguage: "English", toneInstruction: ""),
+            outcome: .success, provider: nil, duration: 0.6
+        )
+        #expect(HomeSettingsPane.recentDetail(unknownProvider).contains("on this Mac") == false)
     }
 
     @Test
@@ -230,6 +411,9 @@ struct OnboardingLogicTests {
     @Test
     func customWorkflowsHaveNoTargetToChange() {
         #expect(OnboardingRecipe.target(of: .custom(instruction: "x", enforceOutputContract: true)) == nil)
+        let polish = WorkflowKind.polish(intensity: .standard, tonePreset: .neutral, customToneText: "")
+        #expect(OnboardingRecipe.target(of: polish) == nil)
+        #expect(OnboardingStep.steps(for: polish).contains(.flavor))
     }
 
     @Test

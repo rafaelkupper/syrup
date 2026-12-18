@@ -13,6 +13,115 @@ struct ClipboardWriterTests {
         try writer.write("Good morning")
 
         #expect(pasteboard.string(forType: .string) == "Good morning")
+        #expect(pasteboard.data(forType: ClipboardWriter.transientType) == nil)
+    }
+
+    @Test
+    func transientWriteAtomicallyStoresStringAndTransientMarkerOnRealPasteboard() throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+
+        var isTransient = true
+        let writer = ClipboardWriter(pasteboard: pasteboard, marksTransient: { isTransient })
+        try writer.write("Private dictation")
+
+        #expect(pasteboard.pasteboardItems?.count == 1)
+        #expect(pasteboard.string(forType: .string) == "Private dictation")
+        #expect(pasteboard.data(forType: ClipboardWriter.transientType) == Data())
+
+        isTransient = false
+        try writer.write("Regular dictation")
+
+        #expect(pasteboard.string(forType: .string) == "Regular dictation")
+        #expect(pasteboard.data(forType: ClipboardWriter.transientType) == nil)
+    }
+
+    @Test
+    func transientPreflightFailureLeavesExistingPasteboardUntouched() {
+        for failureMode in [PreflightFailureMode.string, .transientMarker] {
+            let pasteboard = FakeClipboardPasteboard(
+                storedString: "Existing clipboard",
+                setResults: [true]
+            )
+            let writer = ClipboardWriter(
+                pasteboard: pasteboard,
+                makeItem: { FailingPasteboardItem(failureMode: failureMode) },
+                marksTransient: { true }
+            )
+
+            #expect(throws: ClipboardError.writeFailed) {
+                try writer.write("New clipboard")
+            }
+
+            #expect(pasteboard.clearContentsCount == 0)
+            #expect(pasteboard.writeObjectCallCount == 0)
+            #expect(pasteboard.storedString == "Existing clipboard")
+        }
+    }
+
+    @Test
+    func failedTransientWriteRestoresPreviousTextAndMarkers() {
+        let existing = NSPasteboardItem()
+        _ = existing.setString("Secret password", forType: .string)
+        _ = existing.setData(Data(), forType: ClipboardWriter.transientType)
+        _ = existing.setData(Data(), forType: ClipboardWriter.concealedType)
+
+        let pasteboard = FakeClipboardPasteboard(items: [existing], setResults: [true])
+        pasteboard.writeObjectsResults = [false, true]
+        let writer = ClipboardWriter(pasteboard: pasteboard, marksTransient: { true })
+
+        #expect(throws: ClipboardError.writeFailed) {
+            try writer.write("New clipboard")
+        }
+
+        #expect(pasteboard.setStrings.isEmpty)
+        #expect(pasteboard.writeObjectCallCount == 2)
+        #expect(pasteboard.storedString == "Secret password")
+        #expect(pasteboard.firstItemData(for: ClipboardWriter.transientType) == Data())
+        #expect(pasteboard.firstItemData(for: ClipboardWriter.concealedType) == Data())
+    }
+
+    @Test
+    func rollbackPreservesConcealedAndTransientMarkersWithoutCountingAgainstByteLimitOrDidSkipData() {
+        let existing = NSPasteboardItem()
+        _ = existing.setString("12345678", forType: .string)
+        _ = existing.setData(Data(), forType: ClipboardWriter.transientType)
+        _ = existing.setData(Data(), forType: ClipboardWriter.concealedType)
+
+        // Exact 8-byte limit: markers must not count against byteCount or trigger didSkipData.
+        let snapshot = PasteboardItemSnapshot(existing, remainingByteLimit: 8)
+        #expect(snapshot.byteCount == 8)
+        #expect(snapshot.didSkipData == false)
+        #expect(snapshot.values.map(\.type) == [.string, ClipboardWriter.transientType, ClipboardWriter.concealedType])
+
+        // Adding an unknown custom type still reports didSkipData == true.
+        let rich = NSPasteboardItem()
+        let customType = NSPasteboard.PasteboardType("org.syrup.Syrup.custom")
+        _ = rich.setString("hi", forType: .string)
+        _ = rich.setData(Data(), forType: ClipboardWriter.transientType)
+        _ = rich.setData(Data([1]), forType: customType)
+        let richSnapshot = PasteboardItemSnapshot(rich, remainingByteLimit: 64)
+        #expect(richSnapshot.didSkipData == true)
+        #expect(richSnapshot.values.map(\.type) == [.string, ClipboardWriter.transientType])
+
+        // Marker-only item without .string is never restorable and reports lost content on failure.
+        let markerOnly = NSPasteboardItem()
+        _ = markerOnly.setData(Data(), forType: ClipboardWriter.transientType)
+        let markerOnlySnapshot = PasteboardItemSnapshot(markerOnly, remainingByteLimit: 64)
+        #expect(markerOnlySnapshot.values.isEmpty)
+        #expect(markerOnlySnapshot.didSkipData == false)
+
+        let pasteboard = FakeClipboardPasteboard(items: [markerOnly], setResults: [false])
+        let writer = ClipboardWriter(pasteboard: pasteboard, snapshotByteLimit: 64)
+        #expect(throws: ClipboardError.writeFailedPreviousContentLost) {
+            try writer.write("New clipboard")
+        }
+        #expect(pasteboard.writeObjectCallCount == 0)
+
+        // Plain-text item with markers exceeding the byte limit does not restore orphaned markers.
+        let oversized = PasteboardItemSnapshot(existing, remainingByteLimit: 4)
+        #expect(oversized.values.isEmpty)
+        #expect(oversized.didSkipData == true)
     }
 
     @Test
@@ -179,9 +288,11 @@ struct ClipboardWriterTests {
 @MainActor
 private final class FakeClipboardPasteboard: ClipboardPasteboard {
     var pasteboardItems: [NSPasteboardItem]?
+    private(set) var clearContentsCount = 0
     private(set) var setStrings: [String] = []
     private(set) var writeObjectCallCount = 0
     var writeObjectsResult = true
+    var writeObjectsResults: [Bool] = []
     private var setResults: [Bool]
 
     init(storedString: String?, setResults: [Bool]) {
@@ -205,6 +316,7 @@ private final class FakeClipboardPasteboard: ClipboardPasteboard {
     }
 
     func clearContents() -> Int {
+        clearContentsCount += 1
         pasteboardItems = []
         return 1
     }
@@ -222,7 +334,8 @@ private final class FakeClipboardPasteboard: ClipboardPasteboard {
 
     func writeObjects(_ objects: [any NSPasteboardWriting]) -> Bool {
         writeObjectCallCount += 1
-        guard writeObjectsResult else { return false }
+        let result = writeObjectsResults.isEmpty ? writeObjectsResult : writeObjectsResults.removeFirst()
+        guard result else { return false }
         pasteboardItems = objects.compactMap { object in
             guard let item = object as? NSPasteboardItem else { return nil }
             return Self.copy(item)
@@ -268,5 +381,34 @@ private final class CountingPasteboardItemDataProvider: NSObject, NSPasteboardIt
             count += 1
         }
         item.setData(data, forType: type)
+    }
+}
+
+private enum PreflightFailureMode {
+    case string
+    case transientMarker
+}
+
+private final class FailingPasteboardItem: NSPasteboardItem {
+    private let failureMode: PreflightFailureMode
+
+    init(failureMode: PreflightFailureMode) {
+        self.failureMode = failureMode
+        super.init()
+    }
+
+    required init?(pasteboardPropertyList propertyList: Any, ofType type: NSPasteboard.PasteboardType) {
+        self.failureMode = .string
+        super.init(pasteboardPropertyList: propertyList, ofType: type)
+    }
+
+    override func setString(_ string: String, forType type: NSPasteboard.PasteboardType) -> Bool {
+        if failureMode == .string { return false }
+        return super.setString(string, forType: type)
+    }
+
+    override func setData(_ data: Data, forType type: NSPasteboard.PasteboardType) -> Bool {
+        if failureMode == .transientMarker, type == ClipboardWriter.transientType { return false }
+        return super.setData(data, forType: type)
     }
 }

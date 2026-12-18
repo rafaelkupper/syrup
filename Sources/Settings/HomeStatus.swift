@@ -49,6 +49,7 @@ enum HomeStatus {
         var microphone = PermissionStatusModel.Status.unknown
         var speech = PermissionStatusModel.Status.unknown
         var accessibility = PermissionStatusModel.Status.unknown
+        /// Whether any workflow pastes its result (globally or via a per-workflow Paste override).
         var autoPasteEnabled = false
         var usesVoice = true
         var localeState = TranscriberAssetManager.AssetState.unknown
@@ -114,10 +115,20 @@ enum HomeStatus {
         return switch kind {
         case .translation:
             "Syrup translates it and \(delivery)"
+        case .polish:
+            "Syrup polishes it in the original language and \(delivery)"
         case .custom:
             "Syrup follows this workflow’s instruction and \(delivery)"
         case .transcribeOnly:
             "Syrup writes down what you said and \(delivery)"
+        }
+    }
+
+    static func processingLabel(for transformation: TransformationSnapshot?) -> String {
+        if case .polish = transformation {
+            "Polishing"
+        } else {
+            "Translating"
         }
     }
 
@@ -192,6 +203,50 @@ enum HomeStatus {
         }
     }
 
+    /// Describes per-workflow provider overrides for Privacy > What leaves this Mac.
+    /// Compares the full `(provider, openAIProfileID)` route against the global default `(defaultProvider, nil)`,
+    /// showing only provider display names or destination hosts (never full URLs, credentials, or prompts).
+    static func destinationFootnote(
+        defaultProvider: TranslationProvider,
+        workflows: [Workflow],
+        providerProfiles: ProviderProfileList
+    ) -> String {
+        let descriptions: [String] = workflows.compactMap { workflow in
+            guard workflow.kind.isTranscribeOnly == false,
+                  let provider = workflow.translationProvider,
+                  provider != defaultProvider || workflow.openAIProfileID != nil
+            else {
+                return nil
+            }
+            let target = overrideDestinationLabel(
+                provider: provider,
+                openAIProfileID: workflow.openAIProfileID,
+                providerProfiles: providerProfiles
+            )
+            return "\(workflow.name) uses \(target)"
+        }
+        guard descriptions.isEmpty == false else {
+            return "Shows your default provider, which every workflow uses."
+        }
+        return "Shows your default provider. " + descriptions.formatted(.list(type: .and)) + "."
+    }
+
+    private static func overrideDestinationLabel(
+        provider: TranslationProvider,
+        openAIProfileID: UUID?,
+        providerProfiles: ProviderProfileList
+    ) -> String {
+        guard let profileID = openAIProfileID else {
+            return provider.displayName
+        }
+        guard let profile = providerProfiles.profile(id: profileID) else {
+            return "an unavailable provider profile"
+        }
+        let host = destination(provider: .openAICompatible, baseURL: profile.baseURL)
+            ?? provider.displayName
+        return "\(profile.displayName) (\(host))"
+    }
+
     static func durationLabel(_ seconds: TimeInterval) -> String {
         "\(seconds.formatted(.number.precision(.fractionLength(1)))) s"
     }
@@ -207,15 +262,21 @@ extension Workflow {
         case .selection:
             "Selected text"
         }
-        return switch kind {
+        switch kind {
         case .translation(let targetLanguage, _, _):
-            input == .voice && includeSelectionContext == false
+            return input == .voice && includeSelectionContext == false
                 ? "\(source) · \(language) → \(targetLanguage)"
                 : "\(source) → \(targetLanguage)"
+        case .polish(let intensity, let tone, _):
+            let action = "Polish · \(intensity.displayName) · \(tone.displayName)"
+            if input == .voice, includeSelectionContext == false {
+                return "\(source) · \(language) · \(action)"
+            }
+            return "\(source) · \(action)"
         case .custom:
-            "\(source) · Custom instruction"
+            return "\(source) · Custom instruction"
         case .transcribeOnly:
-            "\(source) · \(language) · No AI, stays on this Mac"
+            return "\(source) · \(language) · No AI, stays on this Mac"
         }
     }
 }

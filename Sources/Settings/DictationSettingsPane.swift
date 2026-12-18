@@ -5,9 +5,8 @@ import SwiftUI
 /// How you start a dictation and how Syrup listens.
 struct DictationSettingsPane: View {
     @Bindable var settings: AppSettings
+    let microphones: MicrophoneList
     let shortcutChangeHandler: () -> Void
-    let deviceCatalog: any AudioInputDeviceCataloging = CoreAudioInputDeviceCatalog()
-    @State private var microphones: [AudioInputDevice] = []
 
     var body: some View {
         Form {
@@ -17,7 +16,7 @@ struct DictationSettingsPane: View {
             limitsSection
         }
         .formStyle(.grouped)
-        .onAppear(perform: refreshMicrophones)
+        .onAppear { microphones.refresh() }
         .onChange(of: settings.dictateWithFnKey) { shortcutChangeHandler() }
     }
 
@@ -98,22 +97,19 @@ struct DictationSettingsPane: View {
             LabeledContent {
                 HStack(spacing: 8) {
                     Picker("Input", selection: $settings.selectedMicrophoneID) {
-                        Text("System default")
-                            .tag("")
-                        if selectedMicrophoneIsMissing {
-                            Text("Missing microphone")
-                                .tag(settings.selectedMicrophoneID)
-                        }
-                        ForEach(microphones) { microphone in
-                            Text(microphone.name)
-                                .tag(microphone.id)
+                        ForEach(
+                            MicrophoneChoices.choices(devices: microphones.devices, selectedID: settings.selectedMicrophoneID),
+                            id: \.value
+                        ) { choice in
+                            Text(choice.title)
+                                .tag(choice.value)
                         }
                     }
                     .labelsHidden()
                     .fixedSize()
 
                     Button {
-                        refreshMicrophones()
+                        microphones.refresh()
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -222,14 +218,5 @@ struct DictationSettingsPane: View {
             let index = min(max(Int(value.rounded()), 0), RecordingDurationDetents.seconds.count - 1)
             settings.maximumRecordingDurationSeconds = RecordingDurationDetents.seconds[index]
         }
-    }
-
-    private var selectedMicrophoneIsMissing: Bool {
-        settings.selectedMicrophoneID.isEmpty == false
-            && microphones.contains { $0.id == settings.selectedMicrophoneID } == false
-    }
-
-    private func refreshMicrophones() {
-        microphones = deviceCatalog.inputDevices()
     }
 }

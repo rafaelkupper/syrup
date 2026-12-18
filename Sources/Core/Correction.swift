@@ -75,3 +75,49 @@ struct Correction: Codable, Equatable, Sendable {
             || character.unicodeScalars.contains { CharacterSet.nonBaseCharacters.contains($0) }
     }
 }
+
+struct ReplacementMergeCounts: Equatable, Sendable {
+    var added: Int = 0
+    var existing: Int = 0
+}
+
+struct ReplacementList: Equatable, Sendable, Codable {
+    static let currentVersion = 1
+    /// How many global replacements reach a run's composed table. Longer lists are cut, and
+    /// Settings says so.
+    static let maximumUsed = 500
+
+    var version: Int = currentVersion
+    var replacements: [Correction] = []
+
+    /// Additive, idempotent merge keyed by lowercased normalized `heard`. New keys append;
+    /// existing keys stay untouched and count as already present.
+    @discardableResult
+    mutating func merge(_ imported: [Correction]) -> ReplacementMergeCounts {
+        var existingKeys = Set(replacements.map { GlossaryTerm.normalizedText($0.heard).lowercased() })
+        var seenInImport: Set<String> = []
+        var counts = ReplacementMergeCounts()
+        for item in imported {
+            let heard = GlossaryTerm.normalizedText(item.heard)
+            let replacement = Self.normalizedReplacement(item.replacement)
+            guard heard.isEmpty == false, replacement.isEmpty == false else { continue }
+            let key = heard.lowercased()
+            guard seenInImport.insert(key).inserted else { continue }
+            if existingKeys.insert(key).inserted {
+                replacements.append(Correction(heard: heard, replacement: replacement))
+                counts.added += 1
+            } else {
+                counts.existing += 1
+            }
+        }
+        return counts
+    }
+
+    /// Trims outer whitespace and normalizes CRLF/CR to LF while preserving inner spacing.
+    static func normalizedReplacement(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}

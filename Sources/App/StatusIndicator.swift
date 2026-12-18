@@ -59,12 +59,16 @@ final class StatusIndicator {
 
     // MARK: - Menu bar icon
 
-    static func menuBarSymbol(for state: PipelineState, showingSuccess: Bool) -> String {
+    static func menuBarSymbol(
+        for state: PipelineState,
+        showingSuccess: Bool,
+        confirmingCancel: Bool = false
+    ) -> String {
         switch state {
         case .idle:
             showingSuccess ? "checkmark.circle" : "waveform"
         case .recording:
-            "waveform.badge.microphone"
+            confirmingCancel ? "escape" : "waveform.badge.microphone"
         case .transcribing, .translating:
             "ellipsis"
         case .error:
@@ -106,8 +110,8 @@ final class StatusIndicator {
     // MARK: - Success flash
 
     func showSuccess() {
-        if settings.playSounds {
-            feedback.playSuccessSound(settings.successSound)
+        if let volume = SoundGating.volumeIfEnabled(settings.playSounds, volume: settings.soundVolume) {
+            feedback.playSound(.success(settings.successSound), volume: volume)
         }
 
         flashTask?.cancel()

@@ -21,7 +21,10 @@ final class HistoryStore: HistoryRecording {
     private(set) var leftoverFileRemains = false
     private(set) var isChangingPersistence = false
 
-    @ObservationIgnored private let capacity: Int
+    @ObservationIgnored private var limits: HistoryLimits
+    @ObservationIgnored private let now: @MainActor () -> Date
+    @ObservationIgnored private var fileIsStale = false
+    @ObservationIgnored var onRecordsRemoved: (@MainActor (Set<UUID>) -> Void)?
     @ObservationIgnored private let fileURL: URL
     @ObservationIgnored private let fileManager: FileManager
     @ObservationIgnored private let logger = Logger(subsystem: "org.syrup.SyrupApp", category: "History")
@@ -34,11 +37,14 @@ final class HistoryStore: HistoryRecording {
 
     init(
         capacity: Int = HistoryStore.defaultCapacity,
+        retentionDays: Int = 0,
         persistenceEnabled: Bool = false,
         storageDirectory: URL? = nil,
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        now: @escaping @MainActor () -> Date = { .now }
     ) {
-        self.capacity = max(1, capacity)
+        self.limits = HistoryLimits(capacity: capacity, retentionDays: retentionDays)
+        self.now = now
         self.fileManager = fileManager
         self.isPersistenceEnabled = persistenceEnabled
         let baseDirectory = storageDirectory ?? Self.defaultStorageDirectory(fileManager: fileManager)
@@ -50,14 +56,61 @@ final class HistoryStore: HistoryRecording {
         }
     }
 
+    func isMemoryOnly(id: UUID) -> Bool {
+        memoryOnlyIDs.contains(id)
+    }
+
+    func currentDate() -> Date {
+        now()
+    }
+
     func append(_ record: DictationRecord) {
-        records.insert(record, at: 0)
-        if records.count > capacity {
-            records.removeLast(records.count - capacity)
+        append(record, forceMemoryOnly: false)
+    }
+
+    func append(_ record: DictationRecord, forceMemoryOnly: Bool) {
+        if isPersistenceEnabled == false || forceMemoryOnly {
+            memoryOnlyIDs.insert(record.id)
         }
-        if isPersistenceEnabled == false { memoryOnlyIDs.insert(record.id) }
-        memoryOnlyIDs.formIntersection(records.map(\.id))
+        let previousIDs = Set(records.map(\.id))
+        let next = limits.kept([record] + records, now: now())
+        records = next
+        memoryOnlyIDs.formIntersection(next.map(\.id))
+        let removedIDs = previousIDs.subtracting(next.map(\.id))
+        if removedIDs.isEmpty == false {
+            onRecordsRemoved?(removedIDs)
+        }
         saveIfNeeded()
+    }
+
+    func setLimits(_ limits: HistoryLimits) {
+        self.limits = limits
+        prune()
+    }
+
+    func prune() {
+        let kept = limits.kept(records, now: now())
+        guard kept.count != records.count || fileIsStale else { return }
+        let removedIDs = Set(records.map(\.id)).subtracting(kept.map(\.id))
+        records = kept
+        memoryOnlyIDs.formIntersection(kept.map(\.id))
+        fileIsStale = false
+        if removedIDs.isEmpty == false {
+            onRecordsRemoved?(removedIDs)
+        }
+        saveIfNeeded()
+    }
+
+    func remove(id: UUID) {
+        guard isChangingPersistence == false else { return }
+        guard records.contains(where: { $0.id == id }) else { return }
+        let wasMemoryOnly = memoryOnlyIDs.contains(id)
+        records.removeAll { $0.id == id }
+        memoryOnlyIDs.remove(id)
+        onRecordsRemoved?([id])
+        if wasMemoryOnly == false {
+            saveIfNeeded()
+        }
     }
 
     @discardableResult
@@ -70,6 +123,9 @@ final class HistoryStore: HistoryRecording {
             try await disk.delete()
             records.removeAll { removedIDs.contains($0.id) }
             memoryOnlyIDs.subtract(removedIDs)
+            if removedIDs.isEmpty == false {
+                onRecordsRemoved?(removedIDs)
+            }
             persistenceError = nil
             isChangingPersistence = false
             if records.isEmpty == false { saveIfNeeded() }
@@ -134,7 +190,8 @@ final class HistoryStore: HistoryRecording {
         do {
             let data = try Data(contentsOf: fileURL)
             let decodedRecords = try JSONDecoder().decode([LossyDictationRecord].self, from: data).compactMap(\.record)
-            records = Array(decodedRecords.prefix(capacity))
+            records = limits.kept(decodedRecords, now: now())
+            fileIsStale = records.count != decodedRecords.count
         } catch {
             logger.error("history_load_failed code=\((error as NSError).code, privacy: .public)")
             records = []

@@ -6,6 +6,8 @@ struct DeliverySettingsPane: View {
     let autoPaster: any AutoPasting
     let permissions: PermissionStatusModel
     let navigation: SettingsNavigation
+    let isRecording: Bool
+    let onPreviewSound: (FeedbackSound) -> Void
     let onPermissionAction: () -> Void
 
     var body: some View {
@@ -19,41 +21,45 @@ struct DeliverySettingsPane: View {
         .formStyle(.grouped)
     }
 
-    private var pastes: Bool {
-        settings.autoPasteEnabled && permissions.accessibility == .granted
-    }
-
     /// Where a result goes, in one line.
     private var route: some View {
-        HStack(spacing: 10) {
+        let summary = DeliveryRouteCopy.summary(
+            globalPastes: settings.autoPasteEnabled,
+            anyWorkflowPastes: settings.pastesForAnyWorkflow,
+            pinDeliveryTarget: settings.pinDeliveryTarget,
+            accessibility: permissions.accessibility
+        )
+        return HStack(spacing: 10) {
             Label("Clipboard, always", systemImage: "doc.on.clipboard")
             Image(systemName: "arrow.right")
                 .foregroundStyle(.tertiary)
                 .accessibilityHidden(true)
-            if pastes {
-                Label(
-                    settings.pinDeliveryTarget ? "Pasted into the editor you started in" : "Pasted into the app in front",
-                    systemImage: "text.insert"
-                )
-            } else {
-                Label(
-                    settings.autoPasteEnabled ? "Not pasted until Accessibility is allowed" : "Not pasted. Press ⌘V yourself.",
-                    systemImage: "text.insert"
-                )
-                .foregroundStyle(.secondary)
-            }
+            Label(summary.text, systemImage: "text.insert")
+                .foregroundStyle(summary.isPrimary ? .primary : .secondary)
         }
         .font(.callout)
         .accessibilityElement(children: .combine)
     }
 
     private var resultSection: some View {
-        Section("The result") {
+        let needsAccessibility = WorkflowDeliveryRow.needsAccessibility(
+            pastes: settings.pastesForAnyWorkflow,
+            accessibility: permissions.accessibility
+        )
+        return Section {
             caretFitRow
 
             LabeledContent {
+                Toggle("Ask clipboard managers to skip Syrup copies", isOn: $settings.markClipboardTransient)
+                    .labelsHidden()
+            } label: {
+                Text("Ask clipboard managers to skip Syrup copies")
+                Text("Applies to results and manual copies. You can still paste. Some apps may ignore this request.")
+            }
+
+            LabeledContent {
                 HStack(spacing: 8) {
-                    if settings.autoPasteEnabled, permissions.accessibility != .granted {
+                    if needsAccessibility {
                         Button("Allow…") {
                             autoPaster.requestTrust()
                             onPermissionAction()
@@ -64,8 +70,8 @@ struct DeliverySettingsPane: View {
                 }
             } label: {
                 Text("Paste into the active app")
-                if settings.autoPasteEnabled, permissions.accessibility != .granted {
-                    Text("Needs Accessibility. Until it's allowed, results are only copied.")
+                if needsAccessibility {
+                    Text(WorkflowDeliveryRow.accessibilityCue)
                         .foregroundStyle(.orange)
                 } else {
                     Text("The result is also copied")
@@ -87,6 +93,11 @@ struct DeliverySettingsPane: View {
                 detail: "If you switch apps before the result arrives, it's only copied",
                 isOn: $settings.pinDeliveryTarget
             )
+        } header: {
+            Text("The result")
+        } footer: {
+            Text("Workflows set to Default follow this switch. Workflows can always paste or only copy under Workflows.")
+                .font(.caption)
         }
     }
 
@@ -138,11 +149,43 @@ struct DeliverySettingsPane: View {
             Text(detail)
         }
         .padding(.leading, 20)
-        .disabled(settings.autoPasteEnabled == false)
+        .disabled(settings.pastesForAnyWorkflow == false)
     }
 
     private var soundSection: some View {
         Section {
+            LabeledContent("When recording starts") {
+                HStack(spacing: 8) {
+                    Toggle("When recording starts", isOn: $settings.playStartSound)
+                        .labelsHidden()
+                    Button {
+                        onPreviewSound(.recordingStarted)
+                    } label: {
+                        Image(systemName: "play.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(isRecording || settings.soundVolume == 0)
+                    .help("Play start sound")
+                    .accessibilityLabel("Play start sound")
+                }
+            }
+
+            LabeledContent("When recording stops") {
+                HStack(spacing: 8) {
+                    Toggle("When recording stops", isOn: $settings.playStopSound)
+                        .labelsHidden()
+                    Button {
+                        onPreviewSound(.recordingStopped)
+                    } label: {
+                        Image(systemName: "play.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(isRecording || settings.soundVolume == 0)
+                    .help("Play stop sound")
+                    .accessibilityLabel("Play stop sound")
+                }
+            }
+
             LabeledContent("When a result is ready") {
                 HStack(spacing: 8) {
                     Picker("When a result is ready", selection: soundBinding) {
@@ -158,16 +201,39 @@ struct DeliverySettingsPane: View {
                     .fixedSize()
 
                     Button {
-                        settings.successSound.play()
+                        onPreviewSound(.success(settings.successSound))
                     } label: {
                         Image(systemName: "play.circle")
                     }
                     .buttonStyle(.borderless)
-                    .disabled(settings.playSounds == false)
+                    .disabled(isRecording || settings.playSounds == false || settings.soundVolume == 0)
                     .help("Play sound")
                     .accessibilityLabel("Play sound")
                 }
             }
+
+            LabeledContent("Sound volume") {
+                HStack(spacing: 8) {
+                    Image(systemName: "speaker.fill")
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    Slider(value: $settings.soundVolume, in: 0...1)
+                        .labelsHidden()
+                        .frame(width: 180)
+                        .accessibilityLabel("Sound volume")
+                        .accessibilityValue("\(Int((settings.soundVolume * 100).rounded()))%")
+                    Image(systemName: "speaker.wave.3.fill")
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+            }
+            .disabled(
+                SoundGating.volumeIsAdjustable(
+                    start: settings.playStartSound,
+                    stop: settings.playStopSound,
+                    completion: settings.playSounds
+                ) == false
+            )
         } header: {
             Text("Sound")
         } footer: {
@@ -183,7 +249,7 @@ struct DeliverySettingsPane: View {
             settings.playSounds = sound != nil
             if let sound {
                 settings.successSound = sound
-                sound.play()
+                onPreviewSound(.success(sound))
             }
         }
     }
@@ -198,6 +264,35 @@ struct DeliverySettingsPane: View {
                 onPermissionAction()
             }
         }
+    }
+}
+
+/// One-line summary of where results go in Delivery settings.
+enum DeliveryRouteCopy {
+    struct Summary: Equatable {
+        let text: String
+        let isPrimary: Bool
+    }
+
+    static func summary(
+        globalPastes: Bool,
+        anyWorkflowPastes: Bool,
+        pinDeliveryTarget: Bool,
+        accessibility: PermissionStatusModel.Status
+    ) -> Summary {
+        if globalPastes && accessibility == .granted {
+            return Summary(
+                text: pinDeliveryTarget ? "Pasted into the editor you started in" : "Pasted into the app in front",
+                isPrimary: true
+            )
+        }
+        if anyWorkflowPastes && accessibility != .granted {
+            return Summary(text: "Not pasted until Accessibility is allowed", isPrimary: false)
+        }
+        if anyWorkflowPastes {
+            return Summary(text: "Pasted only by workflows set to Paste", isPrimary: true)
+        }
+        return Summary(text: "Not pasted. Press ⌘V yourself.", isPrimary: false)
     }
 }
 

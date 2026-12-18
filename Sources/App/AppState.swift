@@ -35,7 +35,10 @@ final class AppState {
 
     private(set) var pipelineState: PipelineState = .idle {
         willSet {
-            if newValue != .recording { isFnRecordingLatched = false }
+            if newValue != .recording {
+                isFnRecordingLatched = false
+                disarmCancelConfirmation()
+            }
         }
         didSet {
             hotkeyController?.pipelineStateChanged()
@@ -103,6 +106,15 @@ final class AppState {
     @ObservationIgnored let recordingCue: (any RecordingCuePresenting)?
 
     // MARK: - Run tracking
+
+    private struct CancelConfirmationWindow: Equatable {
+        let runID: UUID
+        let deadline: ContinuousClock.Instant
+    }
+
+    private var cancelConfirmationWindow: CancelConfirmationWindow?
+    var isConfirmingCancel: Bool { cancelConfirmationWindow != nil }
+    @ObservationIgnored private var cancelConfirmationTask: Task<Void, Never>?
 
     @ObservationIgnored var activeRun: PipelineRun?
     var activeRunID: UUID? { activeRun?.id }
@@ -215,6 +227,9 @@ final class AppState {
 
         status.source = self
         results.host = self
+        history.onRecordsRemoved = { [weak results] removedIDs in
+            results?.handleRecordsRemoved(removedIDs)
+        }
         if let appFeedback = feedback as? AppFeedback {
             appFeedback.actionHandler = self
         }
@@ -272,11 +287,23 @@ final class AppState {
     }
 
     var menuBarSymbol: String {
-        Self.menuBarSymbol(for: pipelineState, showingSuccess: status.isShowingSuccess)
+        Self.menuBarSymbol(
+            for: pipelineState,
+            showingSuccess: status.isShowingSuccess,
+            confirmingCancel: isConfirmingCancel
+        )
     }
 
-    static func menuBarSymbol(for state: PipelineState, showingSuccess: Bool) -> String {
-        StatusIndicator.menuBarSymbol(for: state, showingSuccess: showingSuccess)
+    static func menuBarSymbol(
+        for state: PipelineState,
+        showingSuccess: Bool,
+        confirmingCancel: Bool = false
+    ) -> String {
+        StatusIndicator.menuBarSymbol(
+            for: state,
+            showingSuccess: showingSuccess,
+            confirmingCancel: confirmingCancel
+        )
     }
 
     // MARK: - Events
@@ -339,6 +366,62 @@ final class AppState {
         perform(command(for: .cancel))
     }
 
+    func escapePressed() {
+        guard command(for: .cancel) == .cancelRun else { return }
+        guard pipelineState == .recording,
+              let run = activeRun,
+              run.recordingPhase == .capturing,
+              run.failure == nil
+        else {
+            cancelRequested()
+            return
+        }
+        let existingDeadline = cancelConfirmationWindow?.runID == run.id
+            ? cancelConfirmationWindow?.deadline
+            : nil
+        switch CancelConfirmation.decision(
+            startedAt: run.triggeredAt,
+            now: recordingClock.now,
+            currentDeadline: existingDeadline
+        ) {
+        case .cancelNow:
+            cancelRequested()
+        case .arm(let deadline):
+            armCancelConfirmation(runID: run.id, deadline: deadline)
+        }
+    }
+
+    private func armCancelConfirmation(runID: UUID, deadline: ContinuousClock.Instant) {
+        let wasConfirming = isConfirmingCancel
+        cancelConfirmationTask?.cancel()
+        let window = CancelConfirmationWindow(runID: runID, deadline: deadline)
+        cancelConfirmationWindow = window
+        if wasConfirming == false {
+            recordingCue?.setCancelConfirmation(true)
+        }
+        let clock = recordingClock
+        cancelConfirmationTask = Task { [weak self] in
+            do {
+                try await clock.sleep(until: deadline)
+            } catch {
+                return
+            }
+            self?.disarmCancelConfirmation(matching: window)
+        }
+    }
+
+    private func disarmCancelConfirmation(matching window: CancelConfirmationWindow) {
+        guard cancelConfirmationWindow == window else { return }
+        disarmCancelConfirmation()
+    }
+
+    func disarmCancelConfirmation() {
+        guard cancelConfirmationWindow != nil else { return }
+        cancelConfirmationTask?.cancel()
+        cancelConfirmationWindow = nil
+        recordingCue?.setCancelConfirmation(false)
+    }
+
     /// Revises the newest successful result, like Copy Last: a failed retry of an older revision keeps
     /// that older base in history, and it must not become what the next revision works on.
     func startRevision() {
@@ -389,8 +472,15 @@ final class AppState {
     func copyPendingResult() { results.copyPendingResult() }
     func copyTranscriptFallback(recordID: UUID? = nil) { results.copyTranscriptFallback(recordID: recordID) }
     func copyHistoryRecord(recordID: UUID) { results.copyHistoryRecord(recordID: recordID) }
+    func copyHistoryOutput(recordID: UUID) { results.copyHistoryOutput(recordID: recordID) }
+    func copyHistoryTranscript(recordID: UUID) { results.copyHistoryTranscript(recordID: recordID) }
     func copyLastResult() { results.copyLastResult() }
     func pasteLastResult() async { await results.pasteLastResult() }
+
+    func removeHistoryRecord(id: UUID) {
+        guard pipelineState.acceptsNewRun else { return }
+        history.remove(id: id)
+    }
 
     func showIdleAfterCopy() {
         pipelineState = .idle
@@ -398,6 +488,11 @@ final class AppState {
 
     func clearErrorAfterCopy() {
         if case .error = pipelineState { pipelineState = .idle }
+    }
+
+    func previewSound(_ sound: FeedbackSound) {
+        guard pipelineState != .recording, settings.soundVolume > 0 else { return }
+        feedback.playSound(sound, volume: settings.soundVolume)
     }
 
     // MARK: - Starting runs
@@ -428,7 +523,7 @@ final class AppState {
             holdsPaste: holdsPasteNow,
             activities: processActivity,
             isVoiceInput: workflow.input == .voice,
-            providerSnapshot: initialConfiguration.purpose.isTransformation ? transformerProvider.snapshot(for: initialConfiguration.provider) : nil,
+            providerSnapshot: initialConfiguration.purpose.isTransformation ? providerSnapshot(for: initialConfiguration) : nil,
             speechModel: workflow.input == .voice ? speech.modelSelection(for: initialConfiguration) : (nil, nil)
         )
         let prepareAfterSelection = workflow.includeSelectionContext && run.configuration.provider == .appleOnDevice
@@ -535,7 +630,7 @@ final class AppState {
             settings: settings,
             holdsPaste: holdsPasteNow,
             activities: processActivity,
-            providerSnapshot: configuration.purpose.isTransformation ? transformerProvider.snapshot(for: configuration.provider) : nil,
+            providerSnapshot: configuration.purpose.isTransformation ? providerSnapshot(for: configuration) : nil,
             speechModel: speech.modelSelection(for: configuration)
         )
         beginRun(run, state: .recording)
@@ -585,10 +680,21 @@ final class AppState {
         }
     }
 
+    private func providerSnapshot(for configuration: RunConfiguration) -> TransformerSnapshot {
+        if let profileID = configuration.openAIProfileID,
+           settings.providerProfileList.profile(id: profileID) == nil {
+            return .failed(TranslationError.missingProviderProfile)
+        }
+        return transformerProvider.snapshot(
+            for: configuration.provider,
+            openAIProfileID: configuration.openAIProfileID
+        )
+    }
+
     private func prepareTransformer(for run: PipelineRun, instruction: String? = nil) {
         if case .transcribeOnly = run.configuration.purpose { return }
         metrics.begin(.translationConfiguration, runID: run.id)
-        let provider = run.providerSnapshot ?? transformerProvider.snapshot(for: run.configuration.provider)
+        let provider = run.providerSnapshot ?? providerSnapshot(for: run.configuration)
         run.preparedTransformer = Task { [metrics] in
             let transformer = await provider.transformer(instruction: instruction ?? run.configuration.instruction)
             metrics.end(.translationConfiguration, runID: run.id)
@@ -623,20 +729,58 @@ final class AppState {
     // MARK: - Retry
 
     func retryTranslation(recordID: UUID) {
-        guard let record = history.records.first(where: { $0.id == recordID }),
-              let provider = record.provider else { return }
-        retryTranslation(recordID: recordID, using: provider)
+        startRetry(recordID: recordID, using: nil, openAIProfileID: nil, holdsPaste: holdsPasteNow)
     }
 
-    func retryTranslation(recordID: UUID, using provider: TranslationProvider) {
+    func retryTranslation(
+        recordID: UUID,
+        using provider: TranslationProvider,
+        openAIProfileID: UUID? = nil
+    ) {
+        startRetry(
+            recordID: recordID,
+            using: provider,
+            openAIProfileID: openAIProfileID,
+            holdsPaste: holdsPasteNow
+        )
+    }
+
+    func retryFromSettings(
+        recordID: UUID,
+        using provider: TranslationProvider? = nil,
+        openAIProfileID: UUID? = nil
+    ) {
+        startRetry(
+            recordID: recordID,
+            using: provider,
+            openAIProfileID: openAIProfileID,
+            holdsPaste: true
+        )
+    }
+
+    private func startRetry(
+        recordID: UUID,
+        using provider: TranslationProvider?,
+        openAIProfileID: UUID?,
+        holdsPaste: Bool
+    ) {
         guard pipelineState.acceptsNewRun,
               let record = history.records.first(where: { $0.id == recordID }),
               record.canRetry,
-              let (configuration, inputText) = RunConfigurationBuilder.retry(
-                  transformation: record.transformation, transcript: record.transcript, output: record.output,
-                  provider: provider, activeWorkflow: settings.activeWorkflow, glossary: settings.glossaryList,
-                  dictation: settings.dictationOptions(input: .voice, provider: provider)
-              ) else {
+              let resolvedProvider = provider ?? record.provider else {
+            return
+        }
+        let resolvedProfileID = provider == nil ? record.openAIProfileID : openAIProfileID
+        guard let (configuration, inputText) = RunConfigurationBuilder.retry(
+            transformation: record.transformation,
+            transcript: record.transcript,
+            output: record.output,
+            provider: resolvedProvider,
+            openAIProfileID: resolvedProfileID,
+            activeWorkflow: settings.activeWorkflow,
+            glossary: settings.glossaryList,
+            dictation: settings.dictationOptions(input: .voice, provider: resolvedProvider)
+        ) else {
             return
         }
 
@@ -645,8 +789,11 @@ final class AppState {
             triggerWorkflowID: nil,
             triggeredAt: recordingClock.now,
             settings: settings,
-            holdsPaste: holdsPasteNow,
-            activities: processActivity
+            holdsPaste: holdsPaste,
+            activities: processActivity,
+            isVoiceInput: false,
+            providerSnapshot: providerSnapshot(for: configuration),
+            forcesMemoryOnlyHistory: history.isMemoryOnly(id: record.id)
         )
         beginRun(run, state: .translating)
         let runID = run.id
@@ -666,6 +813,49 @@ final class AppState {
         }
     }
 
+    func runAgain(recordID: UUID, workflowID: UUID) {
+        guard pipelineState.acceptsNewRun,
+              history.isChangingPersistence == false,
+              let record = history.records.first(where: { $0.id == recordID }),
+              let transcript = record.reprocessableTranscript,
+              let workflow = settings.workflowList.workflows.first(where: { $0.id == workflowID }) else {
+            return
+        }
+        let provider = settings.provider(for: workflow)
+        let dictation = settings.dictationOptions(input: .voice, provider: provider)
+        guard let configuration = RunConfigurationBuilder.reprocess(
+            workflow: workflow,
+            provider: provider,
+            glossary: settings.glossaryList,
+            dictation: dictation
+        ) else {
+            return
+        }
+
+        let run = PipelineRun(
+            configuration: configuration,
+            triggerWorkflowID: nil,
+            triggeredAt: recordingClock.now,
+            settings: settings,
+            holdsPaste: true,
+            activities: processActivity,
+            isVoiceInput: false,
+            providerSnapshot: providerSnapshot(for: configuration),
+            forcesMemoryOnlyHistory: history.isMemoryOnly(id: record.id)
+        )
+        beginRun(run, state: .translating)
+        let runID = run.id
+        prepareTransformer(for: run)
+        launch(run) { state in
+            await state.retryPipeline(
+                record: record,
+                inputText: transcript,
+                configuration: configuration,
+                runID: runID
+            )
+        }
+    }
+
     @discardableResult
     func appendRecord(
         transcript: String,
@@ -675,22 +865,26 @@ final class AppState {
         provider: TranslationProvider? = nil
     ) -> UUID {
         let id = UUID()
-        history.append(DictationRecord(
-            id: id,
-            finishedAt: Date.now,
-            transcript: transcript,
-            output: output,
-            transformation: transformation,
-            outcome: outcome,
-            provider: {
-                if case .transcribeOnly? = activeRun?.configuration.purpose { return nil }
-                return provider ?? activeRun?.configuration.provider
-            }(),
-            duration: outcome == .success ? activeRun?.releasedAt.map { released in
-                let elapsed = released.duration(to: recordingClock.now).components
-                return Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
-            } : nil
-        ))
+        history.append(
+            DictationRecord(
+                id: id,
+                finishedAt: Date.now,
+                transcript: transcript,
+                output: output,
+                transformation: transformation,
+                outcome: outcome,
+                provider: {
+                    if case .transcribeOnly? = activeRun?.configuration.purpose { return nil }
+                    return provider ?? activeRun?.configuration.provider
+                }(),
+                openAIProfileID: activeRun?.configuration.openAIProfileID,
+                duration: outcome == .success ? activeRun?.releasedAt.map { released in
+                    let elapsed = released.duration(to: recordingClock.now).components
+                    return Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+                } : nil
+            ),
+            forceMemoryOnly: activeRun?.forcesMemoryOnlyHistory == true
+        )
         return id
     }
 
@@ -732,6 +926,7 @@ final class AppState {
                 attemptCount: run.pauseAttemptCount, runID: run.id)
         }
         run.streamingTypist?.cancel()
+        run.startSoundTask?.cancel()
         run.recordingDurationTask?.cancel()
         run.releaseTailDeadline?.cancel()
         run.resumeStopWaiter()
@@ -787,7 +982,7 @@ final class AppState {
                 message: message,
                 recordID: record.id,
                 allowsTranscriptFallback: record.canUseTranscriptFallback,
-                allowsRetry: record.canRetryWithOriginalProvider
+                allowsRetry: settings.canRetryWithOriginalProvider(for: record)
             )
         } else {
             feedback.notifyError(message: message)

@@ -509,6 +509,47 @@ struct AppStateDeliveryTests {
         #expect(state.lastResult == expected)
     }
 
+    @Test(arguments: [
+        ("In quotes hello.", true, #""hello""#),
+        ("Entre aspas bom dia.", true, #""hello""#),
+        ("Say hello.", true, "hello"),
+        ("In quotes hello.", false, "hello"),
+    ])
+    func polishStreamDeliveryPreservesOnlyRequestedQuotes(input: String, formatting: Bool, expected: String) async throws {
+        let settings = makeTestSettings()
+        settings.translationProvider = .openAICompatible
+        settings.handlesSpokenFormatting = formatting
+        settings.autoPasteEnabled = true
+        settings.streamingDeliveryEnabled = true
+        let polishTemplate = try #require(WorkflowTemplate.templates().first { $0.id == "polish" })
+        settings.addWorkflow(from: polishTemplate)
+        let pasteboard = SpyPasteboard()
+        var typedText = ""
+        let typist = StreamingTypist(
+            sizeThreshold: 1,
+            trustStatus: { true },
+            secureInputStatus: { false },
+            frontmostApplicationID: { "test-editor" },
+            eventPoster: { step in
+                if case .text(let text) = step { typedText += text }
+                return true
+            }
+        )
+        let state = makeState(
+            settings: settings,
+            transcriber: FakeTranscriber(.success(input)),
+            transformer: FakeStreamingTextTransformer(deltas: [#""hel"#, #"lo""#]),
+            pasteboard: pasteboard,
+            streamingTypistFactory: { typist }
+        )
+        state.triggerPressed()
+        state.triggerReleased()
+
+        await expectPasteboardWrites(pasteboard, [expected])
+        #expect(typedText == expected)
+        #expect(state.lastResult == expected)
+    }
+
     @Test
     func focusChangeDowngradesToClipboardOnlyCompletion() async {
         let settings = makeTestSettings()

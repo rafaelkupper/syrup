@@ -35,6 +35,32 @@ struct ModelOutputNormalizerTests {
         #expect(!ModelOutputNormalizer.requestsQuotes(input: "Entre aspas bom dia.", instruction: instruction))
     }
 
+    @Test
+    func quoteCommandsMatchFullPolishFormattingInstructionOnly() throws {
+        let polishWithFormatting = PromptBuilder.polishPrompt(
+            intensity: .standard,
+            toneInstruction: "",
+            dictation: DictationOptions(selfCorrections: false, spokenFormatting: true)
+        )
+        let polishWithoutFormatting = PromptBuilder.polishPrompt(
+            intensity: .standard,
+            toneInstruction: "",
+            dictation: DictationOptions(selfCorrections: true, spokenFormatting: false)
+        )
+        let sharedPrefixOnly = try #require(
+            PromptBuilder.spokenFormattingInstruction
+                .components(separatedBy: " Translate the words inside quotation marks")
+                .first
+        )
+        #expect(sharedPrefixOnly.contains("Spoken formatting commands are not content."))
+
+        #expect(ModelOutputNormalizer.requestsQuotes(input: "In quotes hello.", instruction: polishWithFormatting))
+        #expect(ModelOutputNormalizer.requestsQuotes(input: "Entre aspas bom dia.", instruction: polishWithFormatting))
+        #expect(!ModelOutputNormalizer.requestsQuotes(input: "hello", instruction: polishWithFormatting))
+        #expect(!ModelOutputNormalizer.requestsQuotes(input: "In quotes hello.", instruction: polishWithoutFormatting))
+        #expect(!ModelOutputNormalizer.requestsQuotes(input: "In quotes hello.", instruction: sharedPrefixOnly))
+    }
+
     @Test(arguments: [
         (#""hello""#, #""hello""#),
         ("  “hello” \n", "“hello”"),

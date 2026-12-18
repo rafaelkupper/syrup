@@ -55,6 +55,7 @@ private struct MenuBarLabel: View {
     @Environment(\.openSettings) private var openSettings
     let state: AppState
     let delegate: SyrupAppDelegate
+    let microphones: MicrophoneList
 
     var body: some View {
         Image(systemName: state.menuBarSymbol)
@@ -73,12 +74,26 @@ private struct MenuBarLabel: View {
                     await state.prepareForTermination()
                 }
             }
+            .task {
+                microphones.startMonitoring()
+                defer { microphones.stopMonitoring() }
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(86_400))
+                }
+            }
+            .task {
+                while !Task.isCancelled {
+                    state.history.prune()
+                    try? await Task.sleep(for: .seconds(3_600))
+                }
+            }
     }
 }
 
 struct SyrupApp: App {
     @NSApplicationDelegateAdaptor(SyrupAppDelegate.self) private var appDelegate
     @State private var appState: AppState
+    @State private var microphones = MicrophoneList()
     @State private var settingsNavigation = SettingsNavigation()
     private let speechModels: SpeechModelCatalog
     private let updates: UpdateController
@@ -128,10 +143,11 @@ struct SyrupApp: App {
             MenuBarView(
                 updates: updates,
                 state: appState,
+                microphones: microphones,
                 settingsNavigation: settingsNavigation
             )
         } label: {
-            MenuBarLabel(state: appState, delegate: appDelegate)
+            MenuBarLabel(state: appState, delegate: appDelegate, microphones: microphones)
         }
 
         Settings {
@@ -139,6 +155,7 @@ struct SyrupApp: App {
                 state: appState,
                 settings: appState.settings,
                 updates: updates,
+                microphones: microphones,
                 assetManager: appState.transcriberAssetManager,
                 speechModels: speechModels,
                 history: appState.history,
@@ -181,14 +198,18 @@ extension AppState {
         return AppState(
             settings: settings,
             transcriberAssetManager: transcriberAssetManager,
-            history: HistoryStore(persistenceEnabled: settings.persistHistory),
+            history: HistoryStore(
+                capacity: settings.historyLimits.capacity,
+                retentionDays: settings.historyLimits.retentionDays,
+                persistenceEnabled: settings.persistHistory
+            ),
             keychainStore: keychainStore,
             audioRecorder: AudioRecorder(settings: settings),
             transcriber: AppleTranscriber(assetManager: transcriberAssetManager),
             speechModels: speechModels,
             usageStats: UsageStatsStore(fileURL: UsageStatsStore.defaultFileURL()),
             transformerProvider: AppSettingsTransformerProvider(settings: settings, keychainStore: keychainStore),
-            pasteboard: ClipboardWriter(),
+            pasteboard: ClipboardWriter(marksTransient: { settings.markClipboardTransient }),
             feedback: AppFeedback(),
             metrics: PipelineMetricsRecorder(),
             autoPaster: AutoPaster(),

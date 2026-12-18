@@ -122,6 +122,12 @@ struct UsageStatsTests {
         #expect(Correction.replacementCount(corrections, in: "run cooper netties and cooper netties") == 2)
         #expect(Correction.apply(corrections, to: "run cooper netties") == "run Kubernetes")
         #expect(Correction.replacementCount(corrections, in: "nothing here") == 0)
+        let composed = [
+            Correction(heard: "sirup", replacement: "WorkflowSyrup"),
+            Correction(heard: "my email", replacement: "me@example.com"),
+            Correction(heard: "graffana", replacement: "Grafana"),
+        ]
+        #expect(Correction.replacementCount(composed, in: "sirup my email graffana") == 3)
     }
 }
 

@@ -12,7 +12,7 @@ Writing from speech is slow when the desired output is not the raw transcript. Y
 
 1. User presses a global workflow hotkey (hold-to-talk or toggle, configurable).
 2. Voice workflows record and transcribe on-device; Selected text workflows capture the current selection and skip the microphone entirely.
-3. Translate and custom workflows send the finalized transcript or selected text to the chosen provider. Transcribe workflows skip transformation and optionally clean up fillers and spoken formatting locally. Voice transformation workflows may optionally attach the trigger-time selection as reference context.
+3. Translate, Polish, and custom workflows send the finalized transcript or selected text to the chosen provider. Transcribe workflows skip transformation and optionally clean up fillers and spoken formatting locally. Voice transformation workflows may optionally attach the trigger-time selection as reference context.
 4. The result lands on the clipboard and can optionally be pasted into the active app. With streaming delivery enabled, capable providers type into the pinned target as text arrives while the clipboard still updates once with the complete final result. The recording indicator also previews generated text without auto-paste. A subtle sound/icon change confirms it is ready.
 
 Releasing the key, or pressing it again in toggle mode, stops at once if the microphone was already quiet. Otherwise the microphone stays open until it hears quiet or 200 ms pass, so a word still being spoken at release is kept. In hold mode, a tap shorter than 300 ms is ignored without a sound, notification, or history entry. A provider setup error that appears before the tap ends is still shown, because the next dictation would fail the same way.
@@ -35,7 +35,7 @@ Recipe starts from this Mac's language and creates the first workflow. Choosing 
 
 ## What it is / isn't
 
-**Is:** a macOS menu bar utility. No dock icon. One icon, configurable global hotkeys, and one window for Home and settings that opens only when asked. The window has toolbar tabs: Home, Workflows, Dictation, Delivery, Models, Glossary, Privacy, and General.
+**Is:** a macOS menu bar utility. No dock icon. One icon, configurable global hotkeys, and one window for Home and settings that opens only when asked. The window has toolbar tabs: Home, History, Workflows, Dictation, Delivery, Models, Glossary, Privacy, and General.
 
 **Isn't:** a text editor, a chat app, a meeting transcriber, a multi-turn assistant, or a Windows/Linux app. Workflows are strictly one-shot: one press, one input, an optional transformation, and one delivery.
 
@@ -46,33 +46,36 @@ Recipe starts from this Mac's language and creates the first workflow. Choosing 
 | Trigger hotkey | Any key combo; hold-to-talk or press-to-toggle | ⌥ + ` (hold) |
 | Revise hotkey | Any key combo; uses the global hold-to-talk or press-to-toggle mode | ⌥ + ⇧ + ` |
 | Fn key | Also dictate with Fn alone. With Hold to talk, hold it, or double-tap to start and double-tap again to stop. With Press to toggle, double-tap to start and tap once to stop. Needs no permission. Keyboards whose firmware keeps Fn to itself cannot use it | Off |
-| Microphone | System default or a specific macOS input device | The built-in microphone on a Mac that has one, otherwise System default |
+| Microphone | System default or a specific macOS input device (switchable in Dictation settings and the menu bar dropdown with live hot-plug updates) | The built-in microphone on a Mac that has one, otherwise System default |
 | Target language | Any language (free text + common presets) | English |
-| Tone | Presets: Neutral, Professional, Casual, Friendly, Concise + custom prompt | Neutral |
-| Dictation language | Picker over the locales supported by on-device transcription (42 on macOS 26, incl. Português (Brasil) `pt-BR`) | Português (Brasil) `pt-BR` |
+| Tone | Translate and Polish workflows: Neutral, Professional, Casual, Friendly, Concise + custom prompt | Neutral |
+| Polish intensity | Polish workflows: Light, Standard, or Heavy same-language cleanup | Standard |
+| Dictation language | Picker over the locales supported by on-device transcription (42 on macOS 26, incl. Português (Brasil) `pt-BR`); switchable in the menu bar dropdown for any Voice workflow | Português (Brasil) `pt-BR` |
 | Speech model | Per Voice workflow: Apple, or an opt-in download: Parakeet Ultra (25 languages, 632 MB), Parakeet Redux (25 languages, 220 MB), Nemotron Streaming 3.5 (28 languages, 640 MB), Parakeet Unified EN 0.6B (English, 595 MB), or Canary 180M Flash (English, German, Spanish, French, 256 MB) | Apple |
-| Handle self-corrections | Translate voice runs: "at 3, no wait, 4" becomes "at 4", and hesitation sounds are dropped. Not with Apple On-Device | Off |
-| Follow formatting commands | Translate voice runs: new line, new paragraph, make a list, numbered list, in quotes, open quote and close quote, period, comma, question mark, exclamation mark, in English and Portuguese. Not with Apple On-Device | Off |
+| Handle self-corrections | Translate and Polish voice runs: "at 3, no wait, 4" becomes "at 4", and hesitation sounds are dropped. Not with Apple On-Device | Off |
+| Follow formatting commands | Translate and Polish voice runs: new line, new paragraph, make a list, numbered list, in quotes, open quote and close quote, period, comma, question mark, exclamation mark, in English and Portuguese. Not with Apple On-Device | Off |
 | Keep usage stats | Word counts, speaking time, and app names for Home, on this Mac only | On |
-| Translation provider | OpenAI-compatible endpoint (base URL, model, API key), Apple On-Device, Codex CLI (path, model from the account's list), or Claude Code when installed (path, model, account folder) | OpenAI-compatible |
-| Workflows | Voice or Selected text input; Transcribe, Translate, Polish, Reply Draft, Summarize, Prompt Writer, selection templates, or custom one-shot instruction | Translate (Voice) |
+| Translation provider | OpenAI-compatible endpoint (base URL, model, API key), named OpenAI-compatible provider profiles (per-workflow server, model, and API key), Apple On-Device, Codex CLI (path, model from the account's list), or Claude Code when installed (path, model, account folder) | OpenAI-compatible |
+| Workflows | Voice or Selected text input; Translate, Polish, Mail, Note, Write for Me, Reply Draft, Summarize, Prompt Writer, Transcribe, Summarize Selection, Translate Selection, Edit Selection by Voice, or custom one-shot instruction; per-workflow provider or profile override; per-workflow delivery override (Default, Paste, Copy only); drag to reorder | Translate (Voice) |
 | Per-app routing | Choose a workflow automatically for each application with the primary shortcut | No routes |
-| Personal glossary | Exact spellings with optional mishearing hints, sent with every transformation | Empty |
-| Auto-paste | Copy-only or paste result into the active app after clipboard write | Off |
-| Streaming delivery | Type capable-provider output into the active app as it arrives; requires Auto-paste | Off |
+| Personal glossary | Exact spellings with optional Sounds like hints, global replacements across all voice workflows, and JSON/CSV bulk import & export | Empty |
+| Auto-paste | Global default for workflows set to Default: copy-only or paste result into the active app after clipboard write; individual workflows can override to Paste or Copy only | Off |
+| Streaming delivery | Type capable-provider output into the active app as it arrives; applies to runs that paste | Off |
 | Match the sentence at the cursor | Fit the clipboard to the sentence at the cursor: lowercase mid-sentence, no final period before more text; needs Accessibility | Off |
 | Start writing during a pause | Start the transformation during a quiet hold, with Apple speech and a provider on this Mac | Off |
-| History | Recent dictations in memory; optional local persistence | In-memory only |
-| Feedback | Success sound on/off; error notifications follow macOS notification permission | Sound on |
+| History | Recent dictations in memory (up to 20); optional local persistence with configurable capacity (20, 50, 100, 200, 500, or 1,000) and retention window (Forever, 1, 7, 30, 90, or 365 days), searchable History tab, expandable rows, per-item delete, and workflow reprocessing | In-memory only (persisted defaults: 500 results, Forever) |
+| Ask clipboard managers to skip Syrup copies | Marks Syrup's clipboard writes with `org.nspasteboard.TransientType` so compatible clipboard managers skip history; you can still paste | Off |
+| Feedback | Optional start/stop recording cues (off by default), completion sound choice or No sound (independently mutable), and a shared sound volume slider; error notifications follow macOS notification permission | Completion sound on (Chime), start/stop cues off, volume 100% |
 | Maximum recording duration | 1 second to 1 hour (non-linear detent slider) | 120 seconds |
 | Lower other audio while recording | Turn the Mac's output down to 30% while recording, then restore it | Off |
 | Launch at login | macOS login item toggle | Off |
+| Portable configuration | Export and import non-secret settings, workflows, glossary, replacements, and provider profiles as JSON from General | — |
 
-The Translate workflow uses target-language and tone presets. Custom workflows use a user-authored instruction with an optional system-owned output contract: "Output only the result: no preamble, explanation, or quotes."
+The Translate workflow uses target-language and tone presets. The Polish workflow cleans up text in its original language without translating, using an intensity level (Light, Standard, or Heavy) and tone presets. Custom workflows use a user-authored instruction with an optional system-owned output contract: "Output only the result: no preamble, explanation, or quotes."
 
 ## Spoken edits and usage stats
 
-Translate voice runs can add two separate instructions to the default prompt, each with its own setting in a Translate workflow's Output section. The two settings apply to every Translate workflow whose provider can do them. Self-corrections keep only what the speaker settled on. Formatting commands apply line breaks, paragraphs, lists, and quotation marks, and the command words do not appear in the result. When the words are the subject of the sentence, as in "add a new paragraph to the contract", they are translated normally. The model decides which case applies, so results depend on the model. Custom instructions, Transcribe, Revise, and selected text never receive these instructions.
+Translate and Polish voice runs can add two separate instructions to the default prompt, each with its own setting in a Translate or Polish workflow's Output section. The two settings apply to every Translate and Polish workflow whose provider can do them. Self-corrections keep only what the speaker settled on. Formatting commands apply line breaks, paragraphs, lists, and quotation marks, and the command words do not appear in the result. When the words are the subject of the sentence, as in "add a new paragraph to the contract", Translate translates them normally and Polish keeps them as ordinary text in the speaker's language. The model decides which case applies, so results depend on the model. Custom instructions, Transcribe, Revise, and selected text never receive these instructions.
 
 They are advanced features, segmented by model:
 
@@ -92,6 +95,10 @@ Home shows words per minute, lifetime words, fixes, an estimate of time saved ag
 
 The primary shortcut uses the workflow assigned to the frontmost app, or the active workflow when there is no assignment. Dedicated workflow shortcuts and Revise ignore app routing. Configure assignments in Workflows, under When it runs. Adding an app already assigned elsewhere moves its assignment. App identity stays on this Mac and is excluded from requests, logs, notifications, and history. Usage stats keep a per-app word count locally and can be turned off.
 
+Each workflow, including Transcribe, can choose its own **Delivery** under **Output** and at the end of the workflow sentence on Home and in the editor: **Default** follows Delivery > **Paste into the active app**, **Paste** pastes even when the global switch is off, and **Copy only** never pastes even when the global switch is on. Delivery is frozen when a run starts; Revise and Retry follow the active workflow's delivery setting, onboarding's Taste page still holds paste while Syrup is in front, and **Paste last result** remains governed by the global **Paste into the active app** switch. Home and Delivery show the Accessibility warning whenever any workflow resolves to paste and Accessibility is missing, and Delivery's paste sub-options stay enabled while at least one workflow pastes.
+
+The `+` menu in Workflows offers 12 built-in templates: **Translate**, **Polish**, **Mail**, **Note**, **Write for Me**, **Reply Draft**, **Summarize**, **Prompt Writer**, **Transcribe**, **Summarize Selection**, **Translate Selection**, and **Edit Selection by Voice**. Newly created **Polish** workflows use the first-class Polish action (defaulting to Standard intensity and Neutral tone); existing saved custom workflows named Polish are left untouched. Drag rows in the Workflows list to reorder them; reordering persists without changing the active workflow, app routing, delivery overrides, or dedicated shortcuts.
+
 Models lists every speech model with accuracy and speed bars, language and live-text badges, the workflows that use it, and Download and Delete. Nemotron Streaming 3.5 and Parakeet Unified EN show their own words as you speak; Apple runs alongside them as the fallback. The bars come from synthetic clips, and real voices may differ. On those clips Parakeet Unified EN was the most accurate English streaming option, Nemotron was weaker than Apple on short Portuguese clips and stronger on long ones, and Canary was small and quick but less accurate than Parakeet in English. Apple stays the default. Canary can translate into English, but Syrup uses it only to transcribe; translation stays with your provider.
 
 Each Voice workflow, Transcribe included, chooses its speech model under Input > Speech model. Apple is the default and needs no download. Parakeet Ultra and Parakeet Redux run on this Mac for the 25 European languages they support, Portuguese and English among them, and need a Mac with Apple silicon. On 200 real Brazilian Portuguese recordings, Ultra got 4.2% of words wrong, Redux 5.3%, and Apple 6.8%. Redux is the smaller download, 220 MB against Ultra's 632 MB, but its first load takes several minutes and it finishes long dictations more slowly. A model downloads from Hugging Face only after you choose Download, and no audio or text is sent. Ultra replaced Parakeet v3, which 0.9 offered: workflows that chose v3 use Ultra, and Ultra downloads at the first launch. A v3 download is deleted only once Ultra is on disk; if Ultra's download fails, v3 stays and the next launch tries again. Choosing Cancel or Delete on Ultra deletes v3 too, so Ultra stops downloading at each launch; it stays available under Models. Any model download can be cancelled with Cancel beside its progress bar, and Delete during a download cancels it and removes what arrived. A cancelled download keeps what it fetched so Download again finishes faster; while that is on disk and the model shows as not downloaded, Delete Partial Download beside Download removes it. While you speak, Apple still shows the live transcript, and the delivered text comes from Parakeet. Parakeet transcribes a dictation of up to a minute in one pass after you release the key, and splits longer dictations only at pauses. Until the model is downloaded and loaded, the workflow uses Apple and says so once per launch. If Parakeet fails or hears nothing on a dictation, Syrup delivers Apple's transcript instead. If both fail, recording stops at once and shows Apple's error. A press with only room noise ends as "Nothing heard", as it does with Apple.
@@ -100,8 +107,8 @@ Choose + > Transcribe in Workflows, or select Transcribe under Output > Action. 
 
 ## Context-aware workflows
 
-- A Voice workflow can opt in to attach the text selected when its hotkey is pressed as reference context for that run.
-- A Selected text workflow transforms the current selection directly, without recording or transcription. Built-in templates cover Summarize Selection and Translate Selection.
+- A Voice workflow can opt in to attach the text selected when its hotkey is pressed as reference context for that run. Built-in templates cover **Reply Draft** and **Edit Selection by Voice**.
+- A Selected text workflow transforms the current selection directly, without recording or transcription. Built-in templates cover **Summarize Selection** and **Translate Selection**, both of which default to **Copy only** when newly created so they do not overwrite highlighted text unless you explicitly choose Paste or Default. Already-saved workflows keep their existing delivery setting.
 
 Selection access is opt-in per workflow, never global or default. Captured text is trimmed and capped, sent only to that run's provider, and never logged or stored in history or settings. Contextual history records exclude the selection and disable Retry because the original run cannot be reproduced faithfully. Selection capture uses macOS Accessibility directly; Syrup never synthesizes Command-C or temporarily replaces the clipboard. Changing the source app or field during selection capture aborts Selected text input or omits optional voice context with a notice. The workflow editor recommends Apple On-Device for context-bearing workflows but does not force a provider.
 
@@ -133,10 +140,14 @@ Streaming delivery is the narrow exception to cancellation leaving no visible tr
 
 The menu bar icon reflects the pipeline state: idle → recording (filled/red tint) → processing (spinner/pulse) → success flash. Errors (no mic permission, endpoint unreachable, empty transcript) show a non-intrusive notification with the reason. While a run is in progress, the Mac does not idle-sleep and macOS does not nap Syrup.
 
+Recording start and stop cues are opt-in in Delivery settings (off by default) alongside the completion sound picker and a shared sound volume slider (default 100%). In hold mode, the start cue waits 300 ms so short accidental taps stay silent. Stopping normally plays the stop cue after capture finishes and any lowered system audio begins restoring; cancelling, failing, or quitting never plays it.
+
+To prevent losing long dictations to an accidental tap, pressing Esc after 30 seconds of active recording arms a 4-second confirmation window instead of cancelling immediately: the cue switches to "Press Esc again to cancel" (keeping the live transcript), the menu bar icon changes to `escape`, and a second Esc within 4 seconds cancels. Recordings under 30 seconds, release tails, transcription, and transformation still cancel on a single Esc, and Pause Shortcuts cancels unconditionally.
+
 ## Menu bar dropdown (quick controls)
 
-- Active workflow, with inline dictation language / target / tone quick controls for Translate workflows
-- Add Glossary Term… quick capture, with eligible short single-line clipboard text pre-filled in the Glossary tab
+- Active workflow, global Microphone picker (with live hot-plug updates), inline Dictation language picker for any Voice workflow, inline Target picker for Translate workflows, inline Intensity picker for Polish workflows, and inline Tone picker for Translate and Polish workflows (preserving saved custom tone drafts when switching presets)
+- Show History… and Add Glossary Term… quick capture (with eligible short single-line clipboard text pre-filled in the Glossary tab)
 - Last result with re-copy/revise actions, plus recent history (click to re-copy or retry failures)
 - Pause/resume hotkey listening
 - Open Syrup…, Quit
@@ -158,17 +169,31 @@ Updates are inactive in source builds until a publisher supplies both the update
 
 Choose **Check for Updates…** in the menu, or enable automatic checks in the General tab. Checks and installation wait for dictation to finish. Scheduled reminders temporarily show Syrup in the Dock with an Update badge. Update checks do not send system profiles.
 
-## Workflow corrections
+## Replacements and workflow corrections
 
-Voice workflows can replace misheard words or phrases before transformation or Transcribe cleanup. Add **Heard** and **Replace with** pairs in the workflow editor. Matching ignores case and respects word boundaries, including unspaced scripts. A hyphen is a boundary. An apostrophe is a boundary before a possessive `s`, so corrections can precede possessives while leaving contractions such as "don't" intact. Longer overlapping phrases win, with editor order breaking ties. Output is literal and cannot trigger another correction. Empty lists leave the transcript unchanged. Corrections stay in local workflow settings and are never logged.
+Voice workflows apply deterministic word and phrase replacements in one non-cascading pass before transformation or Transcribe cleanup, in priority order:
+
+1. **Workflow Corrections** — per-workflow **Heard** → **Replace with** pairs in the workflow editor.
+2. **Global Replacements** — **Heard** → **Replace with** pairs in **Glossary > Replacements** (up to 500 rules), applied across every voice workflow.
+3. **Glossary Sounds like** — for **Transcribe** workflows and downloaded speech models (which ignore Apple's speech vocabulary hints), Syrup also turns the first 100 glossary terms' non-everyday **Sounds like** hints into local replacements (up to 500 rules). Everyday dictionary words are skipped unless they are a space- or hyphen-split form of the term itself (such as “type script” → “TypeScript”). Apple Speech with an AI provider keeps **Sounds like** hints prompt-side only.
+
+Matching ignores case and respects word boundaries, including unspaced scripts. A hyphen is a boundary. An apostrophe is a boundary before a possessive `s`, so replacements can precede possessives while leaving contractions such as "don't" intact. Longer overlapping phrases win, with priority order breaking ties. Output is literal and cannot trigger another replacement. Selected-text workflows do not apply corrections. Personal glossary terms and global replacements can be bulk imported from JSON or CSV (comma, semicolon, or tab separated, with or without headers) and exported together as JSON from the Glossary tab; all glossary and replacement data stays in local settings and is never logged.
 
 ## Paste last result
 
 Use **Paste last result** beside **Copy last result**, or bind its shortcut in the Dictation tab. Both Copy Last and Paste Last prefer the newest successful result over a failed revision's preserved base. If history has evicted all successes, they retain the preserved revision fallback. With automatic paste on, Paste Last copies that result and delivers it through the same paste or direct-typing strategy as dictation; Accessibility remains required for delivery, and without trust the result still reaches the clipboard and the existing notice explains the permission. With no text field focused, the result is copied and Syrup says so. Whenever Paste Last copies without pasting, the menu bar shows the copied checkmark, every time, since the Accessibility notice appears only once per launch. With automatic paste off, Paste Last only copies, like Copy Last, because Syrup uses Accessibility only for the opt-in delivery features. Active runs ignore the action.
 
+## History, search, and reprocessing
+
+Home shows a compact preview of the 5 newest results with a link to open the dedicated **History** tab (also reachable from the toolbar and **Show History…** in the menu bar). History groups entries by day (**Today**, **Yesterday**, and earlier dates) and filters live with multi-token search across output, raw transcript, and workflow name (case-, diacritic-, and width-insensitive). Search queries stay in memory only and are never saved or logged.
+
+Each history row expands via its disclosure chevron to show full, selectable output and raw transcript text with independent **Copy Output** (or **Copy Previous Result** for failed revisions) and **Copy Transcript** actions, workflow/timestamp/provider metadata (`on this Mac` for Transcribe-only runs), and per-item **Delete** with inline confirmation. Eligible rows (Translate, Polish, Custom, and Transcribe-only runs; excluded for revisions and context-bearing or selected-text runs) also offer **Run again with workflow…** to reprocess the stored transcript through any eligible voice transformation workflow using current glossary and provider settings. Both **Run again with workflow…** and Settings-initiated **Retry** are always copy-only so they never paste into Syrup's own window, preserve the original record, skip local re-correction and voice usage-stat counting, and keep results derived from pre-opt-in in-memory records off disk.
+
+When **Keep history across restarts** is enabled in Privacy, **Maximum results** (20 to 1,000, default 500) and **Keep for** (Forever, 1, 7, 30, 90, or 365 days; default Forever) control local retention. Tightening either limit asks for confirmation with the exact count of records that would be removed before pruning. Turning persistence off deletes the file and returns to the 20-result in-memory cap.
+
 ## Spoken symbols in Transcribe
 
-Transcribe offers a separate **Replace spoken symbols** toggle, off by default, including in the built-in template. The toggle lists the English and Portuguese words that it always replaces, even in ordinary sentences. Enable it only when that replacement is intended. **Clean up fillers and spoken formatting** retains its previous behavior and works independently of symbols. Translate and custom workflows have no symbols option.
+Transcribe offers a separate **Replace spoken symbols** toggle, off by default, including in the built-in template. The toggle lists the English and Portuguese words that it always replaces, even in ordinary sentences. Enable it only when that replacement is intended. **Clean up fillers and spoken formatting** retains its previous behavior and works independently of symbols. Translate, Polish, and custom workflows have no symbols option.
 
 ## Smart spacing
 
@@ -188,4 +213,16 @@ Models offers **Start writing during a pause**, off by default. When you go quie
 
 ## Check how dictation hears your terms
 
-In Glossary, a term's check button or **Check All** has a system voice say each term in up to three of your workflows' dictation languages, and on-device dictation writes down what it hears. Each row shows the result, and suggestions appear under the table, where you can add one to the term's Sounds like list or dismiss it. Forms made only of everyday words ask first, because as hints they can make the AI rewrite ordinary sentences. A check needs an installed voice, the language's speech model, and Speech Recognition access, and says how to get whichever is missing; it never downloads or asks for permission on its own. Checks stop when a dictation starts. Results stay in memory, audio is never saved, nothing leaves the Mac, and nothing is kept until you add a suggestion. A system voice isn't your voice, so suggestions are hints to review.
+In Glossary, a term's check button or **Check All** has a system voice say each term in up to three of your workflows' dictation languages, and on-device dictation writes down what it hears. Each row shows the result, and suggestions appear under the table, where you can add one to the term's Sounds like list or dismiss it. Forms made only of everyday words ask first, because as hints they can make the AI rewrite ordinary sentences (Transcribe and downloaded speech models skip everyday words and replace other forms directly). A check needs an installed voice, the language's speech model, and Speech Recognition access, and says how to get whichever is missing; it never downloads or asks for permission on its own. Checks stop when a dictation starts. Results stay in memory, audio is never saved, nothing leaves the Mac, and nothing is kept until you add a suggestion. A system voice isn't your voice, so suggestions are hints to review.
+
+## Named OpenAI-compatible provider profiles
+
+In **Models > Provider profiles** (always visible regardless of the default writing provider), you can add named OpenAI-compatible endpoints (up to 100), each with its own name, base URL, model, saved API key, and connection test. Any non-Transcribe workflow can choose a named profile in its AI provider picker (and failed history entries can retry using any current named profile or the default OpenAI-compatible server).
+
+Named profiles never inherit Debug `.env` overrides, keep their API keys isolated in separate 0600 files in Syrup's local secret store, and fail closed if a referenced profile is missing rather than silently falling back to the default server. Deleting a profile confirms the count of affected workflows, removes its saved API key first, and returns affected workflows to the default OpenAI-compatible server.
+
+## Portable configuration export and import
+
+In **General > Configuration**, **Export Configuration…** saves a portable JSON file (`syrup-configuration.json`) containing your workflows (including app routing, delivery overrides, and workflow corrections), personal glossary, global replacements, non-secret provider profiles, and 31 portable preferences. API keys, history, usage stats, privacy opt-ins, keyboard shortcuts, CLI binary paths, and microphone selection are never exported and never modified on import.
+
+**Import Configuration…** validates the file off the main thread (up to 4 MB, rejecting glossary exports with a redirect to the Glossary tab, rejecting newer-version files, and refusing to replace settings saved by a newer build), blocks credential redirection if an import would change the server URL of an endpoint that already has a saved API key (or collide with an existing orphaned secret file), asks for confirmation with exact counts, and is disabled while a dictation is active.

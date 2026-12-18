@@ -9,7 +9,10 @@ enum ModelOutputNormalizer {
     ]
 
     static func requestsQuotes(input: String, instruction: String) -> Bool {
-        guard instruction.contains(PromptBuilder.spokenFormattingInstruction) else { return false }
+        guard instruction.contains(PromptBuilder.spokenFormattingInstruction)
+            || instruction.contains(PromptBuilder.polishSpokenFormattingInstruction) else {
+            return false
+        }
         let foldedInput = input.folding(
             options: [.caseInsensitive, .diacriticInsensitive],
             locale: Locale(identifier: "en_US_POSIX")

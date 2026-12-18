@@ -6,6 +6,7 @@ struct MenuBarView: View {
     @Environment(\.openSettings) private var openSettings
     let updates: UpdateController
     let state: AppState
+    let microphones: MicrophoneList
     let settingsNavigation: SettingsNavigation
 
     var body: some View {
@@ -13,10 +14,36 @@ struct MenuBarView: View {
 
         Picker("Workflow", selection: controls.workflow) { controls.workflowOptions }
 
-        if case .translation = state.settings.activeWorkflow.kind {
+        Picker("Microphone", selection: controls.microphone) {
+            ForEach(
+                MicrophoneChoices.choices(devices: microphones.devices, selectedID: state.settings.selectedMicrophoneID),
+                id: \.value
+            ) { choice in
+                Text(choice.title)
+                    .tag(choice.value)
+            }
+        }
+
+        if microphones.isMonitoringDeviceChanges == false {
+            Button("Refresh Microphones") {
+                microphones.refresh()
+            }
+        }
+
+        if controls.showsDictationLocale {
             Picker("Dictation", selection: controls.dictationLocale) { controls.dictationLocaleOptions }
+        }
+
+        if controls.showsTranslationOptions {
             Picker("Target", selection: controls.targetLanguage) { controls.targetLanguageOptions }
-            Picker("Tone", selection: controls.toneInstruction) { controls.toneOptions }
+        }
+
+        if controls.showsPolishOptions {
+            Picker("Intensity", selection: controls.intensity) { controls.intensityOptions }
+        }
+
+        if controls.showsTone {
+            Picker("Tone", selection: controls.tonePreset) { controls.toneOptions }
         }
 
         Toggle("Pause Shortcuts", isOn: pauseHotkeyBinding)
@@ -62,16 +89,21 @@ struct MenuBarView: View {
                 }
 
                 if record.canRetry {
-                    if record.canRetryWithOriginalProvider {
+                    let canRetryOriginal = state.settings.canRetryWithOriginalProvider(for: record)
+                    if canRetryOriginal {
                         Button("Retry \(record.transformation.displayName)") {
                             state.retryTranslation(recordID: record.id)
                         }
                         .disabled(state.pipelineState.isActive)
                     }
-                    Menu(record.provider == nil ? "Retry with provider" : "Retry with another provider") {
-                        ForEach(state.settings.offeredProviders().filter { $0 != record.provider }) { provider in
-                            Button(provider.displayName) {
-                                state.retryTranslation(recordID: record.id, using: provider)
+                    Menu(canRetryOriginal ? "Retry with another provider" : "Retry with provider") {
+                        ForEach(state.settings.retryTargets(for: record)) { target in
+                            Button(target.label) {
+                                state.retryTranslation(
+                                    recordID: record.id,
+                                    using: target.provider,
+                                    openAIProfileID: target.openAIProfileID
+                                )
                             }
                         }
                     }
@@ -92,6 +124,7 @@ struct MenuBarView: View {
 
         if let message = state.history.persistenceError { Text(message) }
         Divider()
+        Button("Show History…", action: openHistory)
         Button("Add Glossary Term…", action: openGlossary)
         Button("Open Syrup…", action: openSyrupWindow)
             .keyboardShortcut(",")
@@ -116,14 +149,19 @@ struct MenuBarView: View {
         case .idle:
             "Ready"
         case .recording:
-            "Recording"
+            state.isConfirmingCancel ? "Press Esc again to cancel" : "Recording"
         case .transcribing:
             "Transcribing"
         case .translating:
-            "Translating"
+            HomeStatus.processingLabel(for: state.activeRun?.configuration.transformation)
         case .error(let message):
             message
         }
+    }
+
+    private func openHistory() {
+        settingsNavigation.selectedTab = .history
+        openSyrupWindow()
     }
 
     private func openGlossary() {

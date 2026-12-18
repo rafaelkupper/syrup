@@ -16,10 +16,12 @@ protocol RecordingCuePresenting: AnyObject, Sendable {
     func updateLevel(_ level: Double)
     func updateTranscript(_ text: String)
     func updateOutput(_ text: String) -> Bool
+    func setCancelConfirmation(_ isPending: Bool)
 }
 
 extension RecordingCuePresenting {
     func updateOutput(_ text: String) -> Bool { false }
+    func setCancelConfirmation(_ isPending: Bool) {}
 }
 
 /// Owns the floating bottom-center cue: a borderless, click-through panel that
@@ -31,7 +33,7 @@ final class RecordingCueController: RecordingCuePresenting {
     private static let bottomMargin: CGFloat = 24
     private static let fadeDuration: TimeInterval = 0.18
 
-    private let model = RecordingCueModel()
+    let model: RecordingCueModel
     private let typewriterIntervalNanoseconds: UInt64
     private var panel: NSPanel?
     private var currentState: RecordingCueState = .hidden
@@ -40,7 +42,11 @@ final class RecordingCueController: RecordingCuePresenting {
     private var typewriterGeneration = 0
     private var typewriterTask: Task<Void, Never>?
 
-    init(typewriterIntervalNanoseconds: UInt64 = 28_000_000) {
+    init(
+        model: RecordingCueModel = RecordingCueModel(),
+        typewriterIntervalNanoseconds: UInt64 = 28_000_000
+    ) {
+        self.model = model
         self.typewriterIntervalNanoseconds = typewriterIntervalNanoseconds
     }
 
@@ -104,6 +110,10 @@ final class RecordingCueController: RecordingCuePresenting {
         model.isOutputPreview = true
         model.transcript = preview
         return true
+    }
+
+    func setCancelConfirmation(_ isPending: Bool) {
+        model.confirmsCancel = isPending
     }
 
     private func startTypewriterIfNeeded() {

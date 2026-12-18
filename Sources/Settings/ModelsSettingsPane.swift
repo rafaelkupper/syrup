@@ -10,6 +10,7 @@ struct ModelsSettingsPane: View {
         Form {
             SpeechModelsSection(speechModels: speechModels, workflows: settings.workflowList.workflows)
             ProviderSections(settings: settings, keychainStore: keychainStore)
+            ProviderProfilesSection(settings: settings, keychainStore: keychainStore)
             EarlyTransformationSection(settings: settings)
         }
         .formStyle(.grouped)

@@ -31,6 +31,13 @@ extension StreamingTextTransformer {
 /// a run that already took its snapshot.
 protocol TransformerSnapshotting: Sendable {
     @MainActor func snapshot(for provider: TranslationProvider) -> TransformerSnapshot
+    @MainActor func snapshot(for provider: TranslationProvider, openAIProfileID: UUID?) -> TransformerSnapshot
+}
+
+extension TransformerSnapshotting {
+    @MainActor func snapshot(for provider: TranslationProvider, openAIProfileID _: UUID?) -> TransformerSnapshot {
+        snapshot(for: provider)
+    }
 }
 
 /// One run's provider configuration. It builds transformers for that run's instructions only.
@@ -124,13 +131,25 @@ final class AppSettingsTransformerProvider: TransformerSnapshotting {
 
     @MainActor
     func snapshot(for provider: TranslationProvider) -> TransformerSnapshot {
+        snapshot(for: provider, openAIProfileID: nil)
+    }
+
+    @MainActor
+    func snapshot(for provider: TranslationProvider, openAIProfileID: UUID?) -> TransformerSnapshot {
         do {
             switch provider {
             case .appleOnDevice:
                 return TransformerSnapshot(permitsUnfinalizedInput: true, make: appleOnDeviceFactory)
             case .openAICompatible:
+                guard let endpoint = settings.providerProfileList.endpoint(
+                    for: openAIProfileID,
+                    defaultBaseURL: settings.baseURL,
+                    defaultModelName: settings.modelName
+                ) else {
+                    return .failed(TranslationError.missingProviderProfile)
+                }
                 if let injectedOpenAI { return .fixed(injectedOpenAI) }
-                let configuration = try openAICompatibleConfiguration()
+                let configuration = try openAICompatibleConfiguration(for: endpoint)
                 let session = session
                 return TransformerSnapshot(
                     permitsUnfinalizedInput: EndpointPolicy.isLoopback(configuration.baseURL)
@@ -159,11 +178,23 @@ final class AppSettingsTransformerProvider: TransformerSnapshotting {
     /// The configuration a run uses, through the same resolver as Settings' connection test.
     /// It reads the small key file synchronously at trigger time (measured in microseconds).
     @MainActor
-    func openAICompatibleConfiguration() throws -> OpenAICompatibleConfiguration {
+    func openAICompatibleConfiguration(for openAIProfileID: UUID? = nil) throws -> OpenAICompatibleConfiguration {
+        guard let endpoint = settings.providerProfileList.endpoint(
+            for: openAIProfileID,
+            defaultBaseURL: settings.baseURL,
+            defaultModelName: settings.modelName
+        ) else {
+            throw TranslationError.missingProviderProfile
+        }
+        return try openAICompatibleConfiguration(for: endpoint)
+    }
+
+    private func openAICompatibleConfiguration(for endpoint: OpenAIEndpoint) throws -> OpenAICompatibleConfiguration {
         try OpenAICompatibleSettingsConfigurationResolver.configuration(
-            baseURLString: settings.baseURL,
-            modelName: settings.modelName,
-            savedAPIKey: keychainStore.load() ?? "",
+            baseURLString: endpoint.baseURL,
+            modelName: endpoint.modelName,
+            savedAPIKey: keychainStore.load(for: endpoint.account) ?? "",
+            account: endpoint.account,
             environment: environment
         )
     }

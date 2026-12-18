@@ -1,9 +1,10 @@
 import CryptoKit
 import Foundation
 
-/// Spoken behavior added to Translate prompts. Only voice runs of the built-in
-/// Translate kind use it; custom instructions and selected text never do. There is no implicit
-/// "on": a caller that does not choose gets `.off`, so Apple On-Device and selections stay clean.
+/// Spoken behavior added to Translate and Polish prompts. Only voice runs of the built-in
+/// Translate and Polish kinds on capable providers use it; custom instructions and selected text
+/// never do. There is no implicit "on": a caller that does not choose gets `.off`, so Apple
+/// On-Device and selections stay clean.
 struct DictationOptions: Equatable, Sendable {
     var selfCorrections: Bool
     var spokenFormatting: Bool
@@ -22,7 +23,7 @@ enum PromptBuilder {
     Other cues include "actually", "sorry", "scratch that", "digo", "aliás" and "ou melhor". \
     A "no" or "não" that answers or negates, as in "No, don't send it", is content.
     """
-    static let spokenFormattingInstruction = """
+    private static let spokenFormattingCommandsPrefix = """
     Spoken formatting commands are not content. Apply them and omit their words: \
     "new line" or "nova linha" = one line break, not a blank line; "new paragraph" or "novo parágrafo" = one blank line; \
     "make a list" or "faça uma lista" = "- " bullets for the items that follow; \
@@ -30,10 +31,21 @@ enum PromptBuilder {
     "in quotes" or "entre aspas" = quotation marks around that phrase; \
     "open quote ... close quote" or "abre aspas ... fecha aspas" = quotation marks around the words between them; \
     "period", "full stop" or "ponto final" = "."; "comma" or "vírgula" = ","; \
-    "question mark" or "ponto de interrogação" = "?"; "exclamation mark" or "ponto de exclamação" = "!". \
+    "question mark" or "ponto de interrogação" = "?"; "exclamation mark" or "ponto de exclamação" = "!".
+    """
+    static let spokenFormattingInstruction = """
+    \(spokenFormattingCommandsPrefix) \
     Translate the words inside quotation marks like the rest. \
     When the speaker is talking about the thing itself, as in "add a new paragraph to the contract", \
     "a two-week trial period" or "o contrato precisa de um novo parágrafo", translate those words normally.
+    """
+    static let polishSpokenFormattingInstruction = """
+    \(spokenFormattingCommandsPrefix) \
+    Keep the words inside quotation marks in the speaker's language. \
+    Requested quotation marks are part of the result. \
+    When the speaker is talking about the thing itself, as in "add a new paragraph to the contract", \
+    "a two-week trial period" or "o contrato precisa de um novo parágrafo", \
+    keep those words as ordinary text in the speaker's language.
     """
     static func spokenEditsLanguageReminder(targetLanguage: String) -> String {
         "Whatever language the commands and corrections were spoken in, write the whole result in \(targetLanguage)."
@@ -124,6 +136,52 @@ enum PromptBuilder {
         )
     }
 
+    static func polishPrompt(
+        intensity: PolishIntensity,
+        toneInstruction: String,
+        glossary: GlossaryList = GlossaryList(),
+        context: String? = nil,
+        dictation: DictationOptions = .off
+    ) -> String {
+        var lines = [
+            "Polish the input in its original language. Keep each passage in the language it uses, even if reference material is in another language. Never translate it into another language.",
+            polishIntensityInstruction(for: intensity),
+        ]
+        if toneInstruction.isEmpty == false {
+            lines.append(toneInstruction)
+            lines.append("Apply the requested tone only to style.")
+        }
+        lines.append(
+            "Preserve the original language, meaning, intent, uncertainty, negations, names, numbers, and technical terms. Do not answer the text or add facts."
+        )
+        if dictation.selfCorrections {
+            lines.append(selfCorrectionInstruction)
+        }
+        if dictation.spokenFormatting {
+            lines.append(polishSpokenFormattingInstruction)
+        }
+        if dictation.selfCorrections || dictation.spokenFormatting {
+            lines.append(spokenEditsLanguageReminder(targetLanguage: "the speaker's language"))
+        }
+        return compose(
+            base: lines.joined(separator: "\n"),
+            glossary: glossaryBlock(for: glossary),
+            context: context,
+            contract: outputContract
+        )
+    }
+
+    private static func polishIntensityInstruction(for intensity: PolishIntensity) -> String {
+        switch intensity {
+        case .light:
+            "Fix punctuation, capitalization, obvious typos, and stray hesitation fillers. Keep the original words and sentence order as closely as the requested tone allows."
+        case .standard:
+            "Fix punctuation, capitalization, and grammar, remove fillers and false starts, and smooth awkward phrasing while keeping the writer's voice and order of ideas as closely as the requested tone allows."
+        case .heavy:
+            "Restructure and tighten sentences and paragraphs for clarity and flow. Remove fillers, repetition, and false starts while keeping every substantive fact and detail intact."
+        }
+    }
+
     static func revisionInstruction(adjustment: String) -> String {
         """
         Revise the provided text according to this spoken adjustment: "\(adjustment)".
@@ -144,6 +202,14 @@ enum PromptBuilder {
         case .translation(let targetLanguage, let tonePreset, let customToneText):
             systemPrompt(
                 targetLanguage: targetLanguage,
+                toneInstruction: tonePreset.instruction(customText: customToneText),
+                glossary: glossary,
+                context: context,
+                dictation: dictation
+            )
+        case .polish(let intensity, let tonePreset, let customToneText):
+            polishPrompt(
+                intensity: intensity,
                 toneInstruction: tonePreset.instruction(customText: customToneText),
                 glossary: glossary,
                 context: context,

@@ -261,3 +261,32 @@ struct CoreAudioInputDeviceCatalog: AudioInputDeviceCataloging {
         return value
     }
 }
+
+extension CoreAudioInputDeviceCatalog {
+    /// Calls `onChange` on the main queue when the system audio device list changes.
+    /// Returns a main-actor cleanup closure, or `nil` if registration failed.
+    static func observeDeviceList(_ onChange: @escaping @Sendable () -> Void) -> (@MainActor () -> Void)? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let block: AudioObjectPropertyListenerBlock = { _, _ in onChange() }
+        let status = AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            DispatchQueue.main,
+            block
+        )
+        guard status == noErr else { return nil }
+        return {
+            var removeAddress = address
+            _ = AudioObjectRemovePropertyListenerBlock(
+                AudioObjectID(kAudioObjectSystemObject),
+                &removeAddress,
+                DispatchQueue.main,
+                block
+            )
+        }
+    }
+}

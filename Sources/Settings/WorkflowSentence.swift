@@ -60,14 +60,17 @@ struct WorkflowSentence: View {
                 selection: bindings.targetLanguage,
                 choices: bindings.targetLanguageChoices
             )
-            words("in a")
+            toneTail(tone)
+        case .polish(let intensity, let tone, _):
+            words("give it a")
             SentenceMenu(
-                title: "Tone",
-                label: tone.displayName,
-                selection: bindings.tonePreset,
-                choices: TonePreset.allCases.map { MenuChoice(value: $0, title: $0.displayName) }
+                title: "Intensity",
+                label: intensity.displayName.lowercased(),
+                selection: bindings.intensity,
+                choices: PolishIntensity.allCases.map { MenuChoice(value: $0, title: $0.displayName) }
             )
-            words("tone")
+            words("polish")
+            toneTail(tone)
         case .custom:
             words("follow its instruction")
         case .transcribeOnly(let cleanup, _):
@@ -79,6 +82,18 @@ struct WorkflowSentence: View {
                 choices: [MenuChoice(value: true, title: "cleaned up"), MenuChoice(value: false, title: "word for word")]
             )
         }
+    }
+
+    @ViewBuilder
+    private func toneTail(_ tone: TonePreset) -> some View {
+        words("in a")
+        SentenceMenu(
+            title: "Tone",
+            label: tone.displayName,
+            selection: bindings.tonePreset,
+            choices: TonePreset.allCases.map { MenuChoice(value: $0, title: $0.displayName) }
+        )
+        words("tone")
     }
 
     private var speechModelMenu: some View {
@@ -98,8 +113,9 @@ struct WorkflowSentence: View {
     private var providerMenu: some View {
         SentenceMenu(
             title: "AI provider",
-            label: bindings.effectiveProvider.displayName,
+            label: bindings.providerLabel,
             selection: bindings.providerOverride,
+            tint: bindings.hasUnavailableProfile ? .orange : .accentColor,
             choices: bindings.providerChoices
         )
     }
@@ -107,16 +123,14 @@ struct WorkflowSentence: View {
     private var deliveryMenu: some View {
         SentenceMenu(
             title: "Delivery",
-            label: bindings.pastesResult.wrappedValue ? "paste it" : "copy it",
-            selection: Binding {
-                bindings.pastesResult.wrappedValue
-            } set: { pastes in
-                bindings.pastesResult.wrappedValue = pastes
-                if pastes { onPasteEnabled() }
-            },
-            choices: [MenuChoice(value: true, title: "paste it"), MenuChoice(value: false, title: "copy it")]
+            label: WorkflowDeliveryRow.sentenceLabel(
+                workflow.deliveryOverride,
+                globalPastes: bindings.settings.autoPasteEnabled
+            ),
+            selection: bindings.deliveryOverride(onPasteEnabled: onPasteEnabled),
+            choices: WorkflowDeliveryRow.sentenceChoices(globalPastes: bindings.settings.autoPasteEnabled)
         )
-        .help("Results always reach the clipboard. Pasting applies to every workflow.")
+        .help("Changes only this workflow. Set the default in Delivery.")
     }
 
     /// One view per word, so the sentence wraps between words.

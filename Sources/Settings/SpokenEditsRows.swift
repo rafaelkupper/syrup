@@ -52,6 +52,26 @@ struct SpokenEditsNote: Equatable {
         }
     }
 
+    static func make(
+        provider: TranslationProvider,
+        openAIProfileID: UUID?,
+        defaultBaseURL: String,
+        defaultModelName: String,
+        providerProfiles: ProviderProfileList
+    ) -> Self? {
+        guard provider == .openAICompatible else {
+            return make(provider: provider, baseURL: defaultBaseURL, modelName: defaultModelName)
+        }
+        guard let endpoint = providerProfiles.endpoint(
+            for: openAIProfileID,
+            defaultBaseURL: defaultBaseURL,
+            defaultModelName: defaultModelName
+        ) else {
+            return make(provider: .openAICompatible, baseURL: "", modelName: "")
+        }
+        return make(provider: .openAICompatible, baseURL: endpoint.baseURL, modelName: endpoint.modelName)
+    }
+
     static func usesRecommendedModel(baseURL: String, modelName: String) -> Bool {
         let host = URL(string: baseURL.trimmingCharacters(in: .whitespacesAndNewlines))?.host()?.lowercased()
         return host == recommendedHost
@@ -59,13 +79,20 @@ struct SpokenEditsNote: Equatable {
     }
 }
 
-/// The two spoken-edit toggles in a voice Translate workflow, gated by its provider.
+/// The two spoken-edit toggles in a voice Translate or Polish workflow, gated by its provider.
 struct SpokenEditsRows: View {
     @Bindable var settings: AppSettings
     let provider: TranslationProvider
+    var openAIProfileID: UUID? = nil
 
     var body: some View {
-        let note = SpokenEditsNote.make(provider: provider, baseURL: settings.baseURL, modelName: settings.modelName)
+        let note = SpokenEditsNote.make(
+            provider: provider,
+            openAIProfileID: openAIProfileID,
+            defaultBaseURL: settings.baseURL,
+            defaultModelName: settings.modelName,
+            providerProfiles: settings.providerProfileList
+        )
         let isAvailable = note?.isAvailable ?? true
 
         Group {

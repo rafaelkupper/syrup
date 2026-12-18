@@ -5,8 +5,11 @@ import Testing
 
 @Suite(.serialized)
 struct OpenAICompatibleTransformerTests {
-    @Test(arguments: [false, true])
-    func requestedQuotesSurviveAtomicAndJSONStreamResponses(streaming: Bool) async throws {
+    @Test(arguments: [false, true], [
+        PromptBuilder.spokenFormattingInstruction,
+        PromptBuilder.polishSpokenFormattingInstruction,
+    ])
+    func requestedQuotesSurviveAtomicAndJSONStreamResponses(streaming: Bool, instruction: String) async throws {
         let session = Self.stubbedSession { _ in
             let (response, body) = Self.response(statusCode: 200, body: #"{"choices":[{"message":{"role":"assistant","content":"\"hello\""}}]}"#)
             return (HTTPURLResponse(url: response.url!, statusCode: 200, httpVersion: nil,
@@ -17,7 +20,6 @@ struct OpenAICompatibleTransformerTests {
             configuration: try Self.configuration(),
             session: session
         )
-        let instruction = PromptBuilder.spokenFormattingInstruction
         let output: String
         if streaming {
             var streamed = ""
@@ -29,6 +31,29 @@ struct OpenAICompatibleTransformerTests {
             output = try await transformer.transform("In quotes hello.", instruction: instruction)
         }
         #expect(output == #""hello""#)
+    }
+
+    @Test
+    func requestedQuotesSurvivePolishSSEResponse() async throws {
+        let session = Self.stubbedSession { _ in
+            Self.eventStream(
+                #"data: {"choices":[{"delta":{"content":"\"bom"}}]}"# + "\n\n" +
+                #"data: {"choices":[{"delta":{"content":" dia\""}}]}"# + "\n\n" +
+                "data: [DONE]\n\n"
+            )
+        }
+        defer { StubURLProtocol.reset() }
+        let transformer = OpenAICompatibleTransformer(
+            configuration: try Self.configuration(),
+            session: session
+        )
+        let instruction = PromptBuilder.polishPrompt(
+            intensity: .standard,
+            toneInstruction: "",
+            dictation: DictationOptions(selfCorrections: false, spokenFormatting: true)
+        )
+        let output = try await transformer.transform("Entre aspas bom dia.", instruction: instruction)
+        #expect(output == #""bom dia""#)
     }
 
     @Test

@@ -23,6 +23,8 @@ enum HotkeyMode: String, CaseIterable, Identifiable, Sendable {
 @Observable
 final class AppSettings {
     @ObservationIgnored private let userDefaults: UserDefaults
+    @ObservationIgnored private let everydayWordChecker: @MainActor (String, String) -> Bool
+    @ObservationIgnored private var isApplyingConfiguration = false
     /// The only way to change `persistHistory`.
     @ObservationIgnored private(set) lazy var privacyOptIns = PrivacyOptIns(settings: self)
 
@@ -92,6 +94,27 @@ final class AppSettings {
             userDefaults.set(playSounds, forKey: Self.playSoundsKey)
         }
     }
+    var playStartSound: Bool {
+        didSet {
+            userDefaults.set(playStartSound, forKey: Self.playStartSoundKey)
+        }
+    }
+    var playStopSound: Bool {
+        didSet {
+            userDefaults.set(playStopSound, forKey: Self.playStopSoundKey)
+        }
+    }
+    private var storedSoundVolume: Double
+    var soundVolume: Double {
+        get {
+            storedSoundVolume
+        }
+        set {
+            let normalizedVolume = Self.normalizedSoundVolume(newValue)
+            storedSoundVolume = normalizedVolume
+            userDefaults.set(normalizedVolume, forKey: Self.soundVolumeKey)
+        }
+    }
     var successSound: SuccessSound {
         didSet {
             userDefaults.set(successSound.rawValue, forKey: Self.successSoundKey)
@@ -139,6 +162,11 @@ final class AppSettings {
             userDefaults.set(autoPasteEnabled, forKey: Self.autoPasteEnabledKey)
         }
     }
+    var markClipboardTransient: Bool {
+        didSet {
+            userDefaults.set(markClipboardTransient, forKey: Self.markClipboardTransientKey)
+        }
+    }
     var streamingDeliveryEnabled: Bool {
         didSet {
             userDefaults.set(streamingDeliveryEnabled, forKey: Self.streamingDeliveryEnabledKey)
@@ -163,6 +191,33 @@ final class AppSettings {
     fileprivate(set) var persistHistory: Bool {
         didSet {
             userDefaults.set(persistHistory, forKey: Self.persistHistoryKey)
+        }
+    }
+    private var storedHistoryCapacity: Int
+    /// Changes only through `PrivacyOptIns`, so the live history store updates with it.
+    fileprivate(set) var historyCapacity: Int {
+        get { storedHistoryCapacity }
+        set {
+            let normalized = HistoryLimits.normalizedCapacity(newValue)
+            storedHistoryCapacity = normalized
+            userDefaults.set(normalized, forKey: Self.historyCapacityKey)
+        }
+    }
+    private var storedHistoryRetentionDays: Int
+    /// Changes only through `PrivacyOptIns`, so the live history store updates with it.
+    fileprivate(set) var historyRetentionDays: Int {
+        get { storedHistoryRetentionDays }
+        set {
+            let normalized = HistoryLimits.normalizedRetentionDays(newValue)
+            storedHistoryRetentionDays = normalized
+            userDefaults.set(normalized, forKey: Self.historyRetentionDaysKey)
+        }
+    }
+    var historyLimits: HistoryLimits {
+        if persistHistory {
+            HistoryLimits(capacity: historyCapacity, retentionDays: historyRetentionDays)
+        } else {
+            HistoryLimits(capacity: HistoryStore.defaultCapacity, retentionDays: 0)
         }
     }
     var showRecordingCue: Bool {
@@ -190,17 +245,32 @@ final class AppSettings {
             persistGlossaryList()
         }
     }
+    var replacementList: ReplacementList {
+        didSet {
+            persistReplacementList()
+        }
+    }
     var glossaryProposals: GlossaryProposalList {
         didSet {
             persistGlossaryProposals()
         }
     }
+    var providerProfileList: ProviderProfileList {
+        didSet {
+            persistProviderProfileList()
+        }
+    }
+    var configurationImportGeneration: Int = 0
 
     init(
         userDefaults: UserDefaults = .standard,
-        defaultMicrophoneIDProvider: (() -> String)? = nil
+        defaultMicrophoneIDProvider: (() -> String)? = nil,
+        everydayWordChecker: @escaping @MainActor (String, String) -> Bool = { phrase, localeID in
+            SystemMishearingWordChecker().isEverydayPhrase(phrase, localeID: localeID)
+        }
     ) {
         self.userDefaults = userDefaults
+        self.everydayWordChecker = everydayWordChecker
         self.hotkeyMode = HotkeyMode(rawValue: userDefaults.string(forKey: Self.hotkeyModeKey) ?? "")
             ?? .hold
         self.dictationLocaleID = Self.resolvedDictationLocaleID(in: userDefaults)
@@ -219,6 +289,11 @@ final class AppSettings {
         self.claudeModel = userDefaults.string(forKey: Self.claudeModelKey) ?? Self.defaultClaudeModel
         self.claudeConfigDirectory = userDefaults.string(forKey: Self.claudeConfigDirectoryKey) ?? ""
         self.playSounds = userDefaults.object(forKey: Self.playSoundsKey) as? Bool ?? true
+        self.playStartSound = userDefaults.object(forKey: Self.playStartSoundKey) as? Bool ?? false
+        self.playStopSound = userDefaults.object(forKey: Self.playStopSoundKey) as? Bool ?? false
+        self.storedSoundVolume = Self.normalizedSoundVolume(
+            userDefaults.object(forKey: Self.soundVolumeKey) as? Double
+        )
         self.successSound = SuccessSound(
             rawValue: userDefaults.string(forKey: Self.successSoundKey) ?? ""
         ) ?? .default
@@ -242,6 +317,7 @@ final class AppSettings {
         self.handlesSpokenFormatting = userDefaults.object(forKey: Self.handlesSpokenFormattingKey) as? Bool ?? false
         self.lowerOtherAudioWhileRecording = userDefaults.bool(forKey: Self.lowerOtherAudioWhileRecordingKey)
         self.autoPasteEnabled = userDefaults.object(forKey: Self.autoPasteEnabledKey) as? Bool ?? false
+        self.markClipboardTransient = userDefaults.object(forKey: Self.markClipboardTransientKey) as? Bool ?? false
         self.streamingDeliveryEnabled = userDefaults.object(
             forKey: Self.streamingDeliveryEnabledKey
         ) as? Bool ?? false
@@ -251,12 +327,21 @@ final class AppSettings {
         self.preferFastTranscription = userDefaults.object(forKey: Self.preferFastTranscriptionKey) as? Bool ?? false
         self.transformsOnPause = userDefaults.object(forKey: Self.transformsOnPauseKey) as? Bool ?? false
         self.persistHistory = userDefaults.object(forKey: Self.persistHistoryKey) as? Bool ?? false
+        self.storedHistoryCapacity = HistoryLimits.normalizedCapacity(
+            Self.storedInteger(forKey: Self.historyCapacityKey, in: userDefaults)
+                ?? HistoryLimits.defaultPersistedCapacity
+        )
+        self.storedHistoryRetentionDays = HistoryLimits.normalizedRetentionDays(
+            Self.storedInteger(forKey: Self.historyRetentionDaysKey, in: userDefaults) ?? 0
+        )
         self.showRecordingCue = userDefaults.object(forKey: Self.showRecordingCueKey) as? Bool ?? true
         self.includeCommonTechTerms = userDefaults.object(forKey: Self.includeCommonTechTermsKey) as? Bool ?? true
         self.showLiveTranscript = userDefaults.object(forKey: Self.showLiveTranscriptKey) as? Bool ?? true
         self.workflowList = Self.resolvedWorkflowList(in: userDefaults)
         self.glossaryList = Self.resolvedGlossaryList(in: userDefaults)
+        self.replacementList = Self.resolvedReplacementList(in: userDefaults)
         self.glossaryProposals = Self.resolvedGlossaryProposals(in: userDefaults)
+        self.providerProfileList = Self.resolvedProviderProfileList(in: userDefaults)
         if userDefaults.object(forKey: Self.selectedMicrophoneIDKey) == nil,
            selectedMicrophoneID.isEmpty == false {
             userDefaults.set(selectedMicrophoneID, forKey: Self.selectedMicrophoneIDKey)
@@ -296,6 +381,7 @@ final class AppSettings {
     static let defaultMaximumRecordingDurationSeconds = 120
     static let minimumRecordingDurationSeconds = 1
     static let maximumRecordingDurationSecondsLimit = 3600
+    static let defaultSoundVolume = 1.0
 
     private static let hotkeyModeKey = "hotkeyMode"
     private static let dictationLocaleIDKey = "dictationLocaleID"
@@ -312,11 +398,17 @@ final class AppSettings {
     private static let claudeConfigDirectoryKey = "claudeConfigDirectory"
     private static let selectedMicrophoneIDKey = "selectedMicrophoneID"
     private static let playSoundsKey = "playSounds"
+    private static let playStartSoundKey = "playStartSound"
+    private static let playStopSoundKey = "playStopSound"
+    private static let soundVolumeKey = "soundVolume"
     private static let successSoundKey = "successSound"
     private static let maximumRecordingDurationSecondsKey = "maximumRecordingDurationSeconds"
     private static let autoPasteEnabledKey = "autoPasteEnabled"
+    private static let markClipboardTransientKey = "markClipboardTransient"
     private static let streamingDeliveryEnabledKey = "streamingDeliveryEnabled"
     private static let persistHistoryKey = "persistHistory"
+    private static let historyCapacityKey = "historyCapacity"
+    private static let historyRetentionDaysKey = "historyRetentionDays"
     private static let showRecordingCueKey = "showRecordingCue"
     private static let includeCommonTechTermsKey = "includeCommonTechTerms"
     private static let showLiveTranscriptKey = "showLiveTranscript"
@@ -334,7 +426,9 @@ final class AppSettings {
     private static let workflowListKey = "workflowListV3"
     private static let legacyWorkflowListKey = "workflowListV1"
     private static let glossaryListKey = "glossaryV1"
+    private static let replacementListKey = "replacementsV1"
     private static let glossaryProposalsKey = "glossaryProposalsV1"
+    private static let providerProfilesKey = "providerProfilesV1"
     private static let logger = Logger(
         subsystem: "org.syrup.SyrupApp",
         category: "Settings"
@@ -350,6 +444,19 @@ final class AppSettings {
             max(duration ?? defaultMaximumRecordingDurationSeconds, minimumRecordingDurationSeconds),
             maximumRecordingDurationSecondsLimit
         )
+    }
+
+    static func normalizedSoundVolume(_ value: Double?) -> Double {
+        guard let value, value.isFinite else { return defaultSoundVolume }
+        return min(max(value, 0.0), 1.0)
+    }
+
+    private static func storedInteger(forKey key: String, in userDefaults: UserDefaults) -> Int? {
+        guard let number = userDefaults.object(forKey: key) as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID() else {
+            return nil
+        }
+        return number.intValue
     }
 
     private static func resolvedDictationLocaleID(in userDefaults: UserDefaults) -> String {
@@ -421,10 +528,12 @@ final class AppSettings {
             kind: workflow.kind,
             dictationLocaleID: workflow.dictationLocaleID,
             translationProvider: workflow.translationProvider,
+            openAIProfileID: workflow.openAIProfileID,
             input: workflow.input,
             includeSelectionContext: workflow.includeSelectionContext,
             speechEngine: workflow.speechEngine,
-            corrections: workflow.corrections
+            corrections: workflow.corrections,
+            deliveryOverride: workflow.deliveryOverride
         )
         if duplicate.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             duplicate.name = "Workflow Copy"
@@ -435,6 +544,13 @@ final class AppSettings {
 
     func deleteWorkflow(id: UUID) {
         workflowList.deleteWorkflow(id: id)
+    }
+
+    func moveWorkflows(fromOffsets source: IndexSet, toOffset destination: Int) {
+        var copy = workflowList
+        copy.moveWorkflows(fromOffsets: source, toOffset: destination)
+        guard copy != workflowList else { return }
+        workflowList = copy
     }
 
     @discardableResult
@@ -454,6 +570,49 @@ final class AppSettings {
         glossaryList.remove(id: id)
     }
 
+    func importGlossary(from url: URL) throws -> GlossaryImportResult {
+        let payload = try GlossaryImport.parse(fileAt: url)
+        return try applyGlossaryImport(payload)
+    }
+
+    func importGlossary(data: Data, fileExtension: String? = nil) throws -> GlossaryImportResult {
+        let payload = try GlossaryImport.parse(data: data, fileExtension: fileExtension)
+        return try applyGlossaryImport(payload)
+    }
+
+    private func applyGlossaryImport(_ payload: GlossaryImport.Payload) throws -> GlossaryImportResult {
+        if payload.terms.isEmpty == false,
+           hasNewerVersionBlob(forKey: Self.glossaryListKey, currentVersion: GlossaryList.currentVersion) {
+            throw GlossaryImportError.protectedByNewerVersion
+        }
+        if payload.replacements.isEmpty == false,
+           hasNewerVersionBlob(forKey: Self.replacementListKey, currentVersion: ReplacementList.currentVersion) {
+            throw GlossaryImportError.protectedByNewerVersion
+        }
+
+        var nextGlossary = glossaryList
+        let termCounts = nextGlossary.merge(payload.terms)
+
+        var nextReplacements = replacementList
+        let replacementCounts = nextReplacements.merge(payload.replacements)
+
+        if nextGlossary != glossaryList {
+            glossaryList = nextGlossary
+        }
+        if nextReplacements != replacementList {
+            replacementList = nextReplacements
+        }
+
+        return GlossaryImportResult(
+            addedTerms: termCounts.addedTerms,
+            updatedTerms: termCounts.updatedTerms,
+            existingTerms: termCounts.existingTerms,
+            addedReplacements: replacementCounts.added,
+            existingReplacements: replacementCounts.existing,
+            skippedRows: payload.skippedRows
+        )
+    }
+
     @discardableResult
     func addGlossaryProposal(_ proposal: GlossaryProposal) -> Bool {
         glossaryProposals.addIfNew(proposal, existingGlossary: glossaryList)
@@ -465,6 +624,50 @@ final class AppSettings {
 
     func dismissGlossaryProposal(id: UUID) {
         glossaryProposals.dismiss(id: id)
+    }
+
+    var providerProfilesAreEditable: Bool {
+        hasNewerVersionBlob(
+            forKey: Self.providerProfilesKey,
+            currentVersion: ProviderProfileList.currentVersion
+        ) == false
+    }
+
+    @discardableResult
+    func addProviderProfile(_ profile: ProviderProfile) -> Bool {
+        guard providerProfilesAreEditable else { return false }
+        var updated = providerProfileList
+        guard updated.add(profile) else { return false }
+        providerProfileList = updated
+        return true
+    }
+
+    @discardableResult
+    func updateProviderProfile(_ profile: ProviderProfile) -> Bool {
+        guard providerProfilesAreEditable else { return false }
+        var updated = providerProfileList
+        guard updated.update(profile) else { return false }
+        providerProfileList = updated
+        return true
+    }
+
+    @discardableResult
+    func deleteProviderProfile(id: UUID, keychainStore: KeychainStore) throws -> Bool {
+        guard providerProfilesAreEditable,
+              hasNewerVersionBlob(
+                  forKey: Self.workflowListKey,
+                  currentVersion: WorkflowList.currentVersion
+              ) == false,
+              providerProfileList.profile(id: id) != nil
+        else {
+            return false
+        }
+        try keychainStore.delete(for: .profile(id))
+        var updatedWorkflows = workflowList
+        if updatedWorkflows.clearProviderProfile(id: id) {
+            workflowList = updatedWorkflows
+        }
+        return providerProfileList.remove(id: id)
     }
 
     static func composedSpeechVocabulary(
@@ -487,6 +690,14 @@ final class AppSettings {
         workflow.translationProvider ?? translationProvider
     }
 
+    func pastesResult(workflowID: UUID) -> Bool {
+        workflow(id: workflowID).deliveryOverride.resolvesPaste(global: autoPasteEnabled)
+    }
+
+    var pastesForAnyWorkflow: Bool {
+        workflowList.workflows.contains { $0.deliveryOverride.resolvesPaste(global: autoPasteEnabled) }
+    }
+
     func dictationOptions(for workflow: Workflow) -> DictationOptions {
         dictationOptions(input: workflow.input, provider: provider(for: workflow))
     }
@@ -500,7 +711,21 @@ final class AppSettings {
 
     /// The settings a run of `workflow` is built from, read at the trigger.
     func runInputs(for workflow: Workflow) -> RunInputs {
-        RunInputs(
+        let excludedMishearings: Set<String>
+        if workflow.input == .voice,
+           workflow.kind.isTranscribeOnly || workflow.speechEngine.takesVocabulary == false {
+            let localeID = workflow.dictationLocaleID
+            var excluded: Set<String> = []
+            for term in glossaryList.terms.prefix(GlossaryList.maximumUsedTerms) {
+                for form in term.mishearings where everydayWordChecker(form, localeID) {
+                    excluded.insert(GlossaryTerm.normalizedText(form).lowercased())
+                }
+            }
+            excludedMishearings = excluded
+        } else {
+            excludedMishearings = []
+        }
+        return RunInputs(
             workflow: workflow,
             provider: provider(for: workflow),
             glossary: glossaryList,
@@ -508,7 +733,9 @@ final class AppSettings {
             speechVocabulary: Self.composedSpeechVocabulary(
                 glossary: glossaryList,
                 includeCommonTechTerms: includeCommonTechTerms
-            )
+            ),
+            replacements: replacementList.replacements,
+            excludedMishearings: excludedMishearings
         )
     }
 
@@ -530,11 +757,233 @@ final class AppSettings {
         persistVersioned(glossaryList, version: GlossaryList.currentVersion, forKey: Self.glossaryListKey, name: "glossary")
     }
 
+    private func persistReplacementList() {
+        persistVersioned(
+            replacementList,
+            version: ReplacementList.currentVersion,
+            forKey: Self.replacementListKey,
+            name: "replacements"
+        )
+    }
+
     private func persistGlossaryProposals() {
         persistVersioned(
             glossaryProposals, version: GlossaryProposalList.currentVersion,
             forKey: Self.glossaryProposalsKey, name: "glossary_proposals"
         )
+    }
+
+    private func persistProviderProfileList() {
+        persistVersioned(
+            providerProfileList,
+            version: ProviderProfileList.currentVersion,
+            forKey: Self.providerProfilesKey,
+            name: "provider_profiles"
+        )
+    }
+
+    var hasAnyNewerVersionBlob: Bool {
+        hasNewerVersionBlob(forKey: Self.workflowListKey, currentVersion: WorkflowList.currentVersion)
+            || hasNewerVersionBlob(forKey: Self.glossaryListKey, currentVersion: GlossaryList.currentVersion)
+            || hasNewerVersionBlob(forKey: Self.replacementListKey, currentVersion: ReplacementList.currentVersion)
+            || hasNewerVersionBlob(forKey: Self.providerProfilesKey, currentVersion: ProviderProfileList.currentVersion)
+    }
+
+    func portableConfiguration() throws -> PortableConfiguration {
+        guard hasAnyNewerVersionBlob == false else {
+            throw ConfigurationTransferError.protectedByNewerVersion
+        }
+        return PortableConfiguration(
+            workflowList: workflowList,
+            glossaryList: glossaryList,
+            replacementList: replacementList,
+            providerProfiles: providerProfileList,
+            preferences: PortablePreferences(
+                hotkeyMode: hotkeyMode.rawValue,
+                translationProvider: translationProvider.rawValue,
+                tonePreset: tonePreset.rawValue,
+                successSound: successSound.rawValue,
+                targetLanguage: targetLanguage,
+                customToneText: customToneText,
+                baseURL: baseURL,
+                modelName: modelName,
+                codexModel: codexModel,
+                claudeModel: claudeModel,
+                soundVolume: soundVolume,
+                maximumRecordingDurationSeconds: maximumRecordingDurationSeconds,
+                avoidBluetoothMicrophone: avoidBluetoothMicrophone,
+                dictateWithFnKey: dictateWithFnKey,
+                lowerOtherAudioWhileRecording: lowerOtherAudioWhileRecording,
+                preferFastTranscription: preferFastTranscription,
+                showRecordingCue: showRecordingCue,
+                showLiveTranscript: showLiveTranscript,
+                includeCommonTechTerms: includeCommonTechTerms,
+                playSounds: playSounds,
+                playStartSound: playStartSound,
+                playStopSound: playStopSound,
+                handlesSelfCorrections: handlesSelfCorrections,
+                handlesSpokenFormatting: handlesSpokenFormatting,
+                transformsOnPause: transformsOnPause,
+                autoPasteEnabled: autoPasteEnabled,
+                markClipboardTransient: markClipboardTransient,
+                streamingDeliveryEnabled: streamingDeliveryEnabled,
+                smartSpacingEnabled: smartSpacingEnabled,
+                matchesSentenceAtCaret: matchesSentenceAtCaret,
+                pinDeliveryTarget: pinDeliveryTarget
+            )
+        )
+    }
+
+    func exportConfigurationData() throws -> Data {
+        let configuration = try portableConfiguration()
+        do {
+            return try ConfigurationCodec.encode(configuration)
+        } catch let error as ConfigurationCodecError {
+            throw ConfigurationTransferError.codec(error)
+        }
+    }
+
+    func preflightConfigurationImport(
+        _ configuration: PortableConfiguration,
+        keychainStore: KeychainStore
+    ) throws -> ConfigurationImportSummary {
+        do {
+            try ConfigurationCodec.validate(configuration)
+        } catch let error as ConfigurationCodecError {
+            throw ConfigurationTransferError.codec(error)
+        }
+
+        guard hasAnyNewerVersionBlob == false else {
+            throw ConfigurationTransferError.protectedByNewerVersion
+        }
+
+        if Self.trimmedURL(configuration.preferences.baseURL) != Self.trimmedURL(baseURL),
+           try Self.hasSecretChecking(.defaultServer, in: keychainStore) {
+            throw ConfigurationTransferError.credentialConflict
+        }
+
+        var profilesNeedingKeysCount = 0
+        for profile in configuration.providerProfiles.profiles {
+            if try Self.hasSecretChecking(.profile(profile.id), in: keychainStore) {
+                guard let liveProfile = providerProfileList.profile(id: profile.id),
+                      Self.trimmedURL(profile.baseURL) == Self.trimmedURL(liveProfile.baseURL)
+                else {
+                    throw ConfigurationTransferError.credentialConflict
+                }
+            } else {
+                profilesNeedingKeysCount += 1
+            }
+        }
+
+        return ConfigurationImportSummary(
+            workflowCount: configuration.workflowList.workflows.count,
+            glossaryTermCount: configuration.glossaryList.terms.count,
+            replacementCount: configuration.replacementList.replacements.count,
+            providerProfileCount: configuration.providerProfiles.profiles.count,
+            profilesNeedingKeysCount: profilesNeedingKeysCount
+        )
+    }
+
+    @discardableResult
+    func applyConfiguration(
+        _ configuration: PortableConfiguration,
+        keychainStore: KeychainStore
+    ) throws -> ConfigurationImportSummary {
+        let summary = try preflightConfigurationImport(configuration, keychainStore: keychainStore)
+
+        let preferences = configuration.preferences
+        guard let nextHotkeyMode = HotkeyMode(rawValue: preferences.hotkeyMode),
+              let nextProvider = TranslationProvider(rawValue: preferences.translationProvider),
+              let nextTonePreset = TonePreset(rawValue: preferences.tonePreset),
+              let nextSuccessSound = SuccessSound(rawValue: preferences.successSound)
+        else {
+            throw ConfigurationTransferError.codec(.invalidDocument)
+        }
+
+        let encoder = JSONEncoder()
+        let workflowData: Data
+        let glossaryData: Data
+        let replacementData: Data
+        let profilesData: Data
+        do {
+            workflowData = try encoder.encode(configuration.workflowList)
+            glossaryData = try encoder.encode(configuration.glossaryList)
+            replacementData = try encoder.encode(configuration.replacementList)
+            profilesData = try encoder.encode(configuration.providerProfiles)
+        } catch {
+            throw ConfigurationTransferError.codec(.invalidDocument)
+        }
+
+        isApplyingConfiguration = true
+        defer { isApplyingConfiguration = false }
+
+        userDefaults.set(workflowData, forKey: Self.workflowListKey)
+        userDefaults.set(glossaryData, forKey: Self.glossaryListKey)
+        userDefaults.set(replacementData, forKey: Self.replacementListKey)
+        userDefaults.set(profilesData, forKey: Self.providerProfilesKey)
+
+        workflowList = configuration.workflowList
+        glossaryList = configuration.glossaryList
+        replacementList = configuration.replacementList
+        providerProfileList = configuration.providerProfiles
+
+        hotkeyMode = nextHotkeyMode
+        translationProvider = nextProvider
+        tonePreset = nextTonePreset
+        successSound = nextSuccessSound
+        targetLanguage = preferences.targetLanguage
+        customToneText = preferences.customToneText
+        baseURL = preferences.baseURL
+        modelName = preferences.modelName
+        codexModel = preferences.codexModel
+        claudeModel = preferences.claudeModel
+        soundVolume = preferences.soundVolume
+        maximumRecordingDurationSeconds = preferences.maximumRecordingDurationSeconds
+        avoidBluetoothMicrophone = preferences.avoidBluetoothMicrophone
+        dictateWithFnKey = preferences.dictateWithFnKey
+        lowerOtherAudioWhileRecording = preferences.lowerOtherAudioWhileRecording
+        preferFastTranscription = preferences.preferFastTranscription
+        showRecordingCue = preferences.showRecordingCue
+        showLiveTranscript = preferences.showLiveTranscript
+        includeCommonTechTerms = preferences.includeCommonTechTerms
+        playSounds = preferences.playSounds
+        playStartSound = preferences.playStartSound
+        playStopSound = preferences.playStopSound
+        handlesSelfCorrections = preferences.handlesSelfCorrections
+        handlesSpokenFormatting = preferences.handlesSpokenFormatting
+        transformsOnPause = preferences.transformsOnPause
+        autoPasteEnabled = preferences.autoPasteEnabled
+        markClipboardTransient = preferences.markClipboardTransient
+        streamingDeliveryEnabled = preferences.streamingDeliveryEnabled
+        smartSpacingEnabled = preferences.smartSpacingEnabled
+        matchesSentenceAtCaret = preferences.matchesSentenceAtCaret
+        pinDeliveryTarget = preferences.pinDeliveryTarget
+
+        configurationImportGeneration &+= 1
+        return summary
+    }
+
+    private static func trimmedURL(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func hasSecretChecking(
+        _ account: KeychainStore.Account,
+        in keychainStore: KeychainStore
+    ) throws -> Bool {
+        do {
+            return try keychainStore.hasSecret(for: account)
+        } catch {
+            throw ConfigurationTransferError.secretCheckFailed
+        }
+    }
+
+    func hasNewerVersionBlob(forKey key: String, currentVersion: Int) -> Bool {
+        guard let stored = userDefaults.data(forKey: key),
+              let header = try? JSONDecoder().decode(BlobVersion.self, from: stored) else {
+            return false
+        }
+        return header.version > currentVersion
     }
 
     /// Writes a versioned JSON blob. A blob saved by a newer build loads empty here (the workflow
@@ -544,6 +993,9 @@ final class AppSettings {
     private func persistVersioned<Value: Encodable>(
         _ value: Value, version: Int, forKey key: String, name: String
     ) -> Bool {
+        guard isApplyingConfiguration == false else {
+            return false
+        }
         if let stored = userDefaults.data(forKey: key),
            let header = try? JSONDecoder().decode(BlobVersion.self, from: stored),
            header.version > version {
@@ -577,6 +1029,24 @@ final class AppSettings {
         return GlossaryList()
     }
 
+    private static func resolvedReplacementList(in userDefaults: UserDefaults) -> ReplacementList {
+        guard let data = userDefaults.data(forKey: replacementListKey) else {
+            return ReplacementList()
+        }
+        if let decoded = try? JSONDecoder().decode(ReplacementList.self, from: data),
+           decoded.version == ReplacementList.currentVersion {
+            return decoded
+        }
+        preserveUnusableBlob(
+            data,
+            forKey: replacementListKey,
+            currentVersion: ReplacementList.currentVersion,
+            name: "replacements",
+            in: userDefaults
+        )
+        return ReplacementList()
+    }
+
     private static func resolvedGlossaryProposals(
         in userDefaults: UserDefaults
     ) -> GlossaryProposalList {
@@ -593,6 +1063,24 @@ final class AppSettings {
         preserveUnusableBlob(data, forKey: glossaryProposalsKey, currentVersion: GlossaryProposalList.currentVersion,
                              name: "glossary_proposals", in: userDefaults)
         return GlossaryProposalList()
+    }
+
+    private static func resolvedProviderProfileList(in userDefaults: UserDefaults) -> ProviderProfileList {
+        guard let data = userDefaults.data(forKey: providerProfilesKey) else {
+            return ProviderProfileList()
+        }
+        if let decoded = try? JSONDecoder().decode(ProviderProfileList.self, from: data),
+           decoded.version == ProviderProfileList.currentVersion {
+            return decoded
+        }
+        preserveUnusableBlob(
+            data,
+            forKey: providerProfilesKey,
+            currentVersion: ProviderProfileList.currentVersion,
+            name: "provider_profiles",
+            in: userDefaults
+        )
+        return ProviderProfileList()
     }
 
     /// Copies a blob this build cannot use (an older version, or data that does not decode) to a backup
@@ -637,9 +1125,14 @@ final class AppSettings {
         if let data,
            let decoded = try? JSONDecoder().decode(WorkflowList.self, from: data),
            (1...WorkflowList.currentVersion).contains(decoded.version) {
+            let targetVersion = max(
+                decoded.version,
+                WorkflowList.requiredVersion(for: decoded.workflows),
+                WorkflowList.baseVersion
+            )
             var upgraded = decoded
-            upgraded.version = WorkflowList.currentVersion
-            if current == nil || decoded.version < WorkflowList.currentVersion,
+            upgraded.version = targetVersion
+            if current == nil || decoded.version != targetVersion,
                let upgradedData = try? JSONEncoder().encode(upgraded) {
                 userDefaults.set(upgradedData, forKey: workflowListKey)
             }
@@ -659,7 +1152,11 @@ final class AppSettings {
                let decoded = try? JSONDecoder().decode(WorkflowList.self, from: legacy),
                (1...WorkflowList.currentVersion).contains(decoded.version) {
                 var upgraded = decoded
-                upgraded.version = WorkflowList.currentVersion
+                upgraded.version = max(
+                    decoded.version,
+                    WorkflowList.requiredVersion(for: decoded.workflows),
+                    WorkflowList.baseVersion
+                )
                 return upgraded
             }
         }
@@ -728,6 +1225,23 @@ final class PrivacyOptIns {
             }
             return
         }
-        if await history.setPersistenceEnabled(isEnabled) { settings.persistHistory = isEnabled }
+        if await history.setPersistenceEnabled(isEnabled) {
+            settings.persistHistory = isEnabled
+            history.setLimits(settings.historyLimits)
+        }
+    }
+
+    func setHistoryCapacity(_ capacity: Int) {
+        settings.historyCapacity = capacity
+        if settings.persistHistory {
+            history?.setLimits(settings.historyLimits)
+        }
+    }
+
+    func setHistoryRetentionDays(_ days: Int) {
+        settings.historyRetentionDays = days
+        if settings.persistHistory {
+            history?.setLimits(settings.historyLimits)
+        }
     }
 }
