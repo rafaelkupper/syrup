@@ -757,6 +757,36 @@ struct RetryGlossaryTests {
         #expect(revision.configuration.instruction.contains("Zorvex") == false)
     }
 
+    @Test func aPolishRetryRebuildsPromptWithCurrentGlossaryAndDictationOptions() throws {
+        let original = TransformationSnapshot.polish(
+            workflowName: "Clean Notes",
+            intensity: .heavy,
+            toneInstruction: TonePreset.concise.instruction()
+        )
+        let retry = try #require(RunConfigurationBuilder.retry(
+            transformation: original,
+            transcript: "uh we ship syrup tomorrow",
+            output: nil,
+            provider: .openAICompatible,
+            activeWorkflow: workflow,
+            glossary: new,
+            dictation: .all
+        ))
+
+        #expect(retry.inputText == "uh we ship syrup tomorrow")
+        #expect(retry.configuration.purpose == .dictation)
+        #expect(retry.configuration.workflowName == "Clean Notes")
+        #expect(retry.configuration.transformation == original)
+        #expect(retry.configuration.instruction == PromptBuilder.polishPrompt(
+            intensity: .heavy,
+            toneInstruction: TonePreset.concise.instruction(),
+            glossary: new,
+            dictation: .all
+        ))
+        #expect(retry.configuration.instruction.contains("Syrup"))
+        #expect(retry.configuration.instruction.contains("Zorvex") == false)
+    }
+
     @Test func glossaryTermsAreOneLine() {
         let glossary = GlossaryList(terms: [GlossaryTerm(term: "  Old\n\nTerm ", mishearings: ["old\tterm\n", " \n "])])
         #expect(glossary.terms.map(\.term) == ["Old Term"])

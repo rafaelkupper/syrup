@@ -379,7 +379,7 @@ struct AppSettingsTests {
         case .contextual(let workflowName, let instruction):
             #expect(workflowName == "Reply Draft")
             snapshotInstruction = instruction
-        case .translation, .custom, .revision:
+        case .translation, .polish, .custom, .revision:
             Issue.record("Expected a contextual snapshot")
             return
         }

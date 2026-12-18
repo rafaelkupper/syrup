@@ -46,7 +46,7 @@ struct AppStateSelectionTests {
         case .contextual(let workflowName, let instruction):
             #expect(workflowName == "Reply Draft")
             #expect(instruction.contains("Selected email body") == false)
-        case .translation, .custom, .revision:
+        case .translation, .polish, .custom, .revision:
             Issue.record("Expected a contextual history snapshot")
         }
 
@@ -423,7 +423,7 @@ struct AppStateSelectionTests {
         case .contextual(let workflowName, let snapshotInstruction):
             #expect(workflowName == "Edit Selection by Voice")
             #expect(snapshotInstruction.contains(passage) == false)
-        case .translation, .custom, .revision:
+        case .translation, .polish, .custom, .revision:
             Issue.record("Expected a contextual history snapshot")
         }
     }

@@ -44,7 +44,7 @@ struct DictationRecord: Identifiable, Equatable, Sendable, Codable {
         return switch transformation {
         case .revision, .contextual:
             false
-        case .translation, .custom:
+        case .translation, .polish, .custom:
             true
         }
     }
@@ -54,7 +54,7 @@ struct DictationRecord: Identifiable, Equatable, Sendable, Codable {
 
         return switch transformation {
         case .contextual: false
-        case .translation, .custom, .revision: true
+        case .translation, .polish, .custom, .revision: true
         }
     }
 

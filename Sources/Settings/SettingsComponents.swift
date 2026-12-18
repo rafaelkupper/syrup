@@ -91,6 +91,7 @@ struct ShortcutChip: View {
 /// Color and symbol for a workflow, from what it does. Nothing is stored.
 enum WorkflowStyle {
     case translate
+    case polish
     case custom
     case transcribe
     case revise
@@ -110,6 +111,8 @@ enum WorkflowStyle {
         switch record.transformation {
         case .translation:
             self = .translate
+        case .polish:
+            self = .polish
         case .revision:
             self = .revise
         case .contextual(_, let instruction) where instruction.isEmpty:
@@ -123,6 +126,8 @@ enum WorkflowStyle {
         switch self {
         case .translate:
             .blue
+        case .polish:
+            .pink
         case .custom:
             .purple
         case .transcribe:
@@ -136,6 +141,8 @@ enum WorkflowStyle {
         switch self {
         case .translate:
             "globe"
+        case .polish:
+            "pencil.line"
         case .custom:
             "sparkles"
         case .transcribe:

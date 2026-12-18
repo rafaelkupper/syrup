@@ -52,6 +52,52 @@ struct AppStateResultTests {
     }
 
     @Test
+    func retryPolishRebuildsWithCurrentGlossaryAndProviderSpokenEdits() async {
+        let settings = makeTestSettings()
+        settings.translationProvider = .openAICompatible
+        settings.handlesSelfCorrections = true
+        settings.handlesSpokenFormatting = true
+        settings.addGlossaryTerm(GlossaryTerm(term: "Syrup", mishearings: ["sirup"]))
+        let failedRecord = DictationRecord(
+            id: UUID(),
+            finishedAt: Date.now,
+            transcript: "uh bom dia",
+            output: nil,
+            transformation: .polish(
+                workflowName: "Clean PT",
+                intensity: .light,
+                toneInstruction: TonePreset.friendly.instruction()
+            ),
+            outcome: .failed(message: "Rate limited"),
+            provider: .openAICompatible
+        )
+        let history = HistoryStore()
+        history.append(failedRecord)
+        let pasteboard = SpyPasteboard()
+        let transformer = FakeTextTransformer(.success("Bom dia!"))
+        let state = makeState(
+            settings: settings,
+            transformer: transformer,
+            pasteboard: pasteboard,
+            history: history
+        )
+
+        state.retryTranslation(recordID: failedRecord.id)
+
+        await expectPasteboardWrites(pasteboard, ["Bom dia!"])
+        await expectHistoryCount(history, 2)
+        let receivedInstruction = await transformer.receivedInstruction
+        #expect(receivedInstruction == PromptBuilder.polishPrompt(
+            intensity: .light,
+            toneInstruction: TonePreset.friendly.instruction(),
+            glossary: settings.glossaryList,
+            dictation: .all
+        ))
+        #expect(history.records.first?.transformation == failedRecord.transformation)
+        #expect(history.records.first?.output == "Bom dia!")
+    }
+
+    @Test
     func successFeedbackFlashClearsAfterDelay() async {
         let sleeper = ManualResetSleeper()
         let state = makeState(

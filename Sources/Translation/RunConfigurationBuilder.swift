@@ -103,8 +103,8 @@ enum RunConfigurationBuilder {
     }
 
     /// A retry of a failed record with `provider`, always with the current glossary. The instruction is
-    /// composed again from the parts the record kept: target and tone, the custom workflow's own
-    /// instruction, or the spoken adjustment. Only a custom record from an older build, which kept just
+    /// composed again from the parts the record kept: target and tone, intensity and tone, the custom
+    /// workflow's own instruction, or the spoken adjustment. Only a custom record from an older build, which kept just
     /// the rendered text, has its parts recovered from it first (`PromptBuilder.customPrompt(fromLegacy:)`).
     /// The configuration's snapshot records what the retry sends. Returns the configuration and the
     /// text to transform, or nil when a revision record lost its captured base.
@@ -120,7 +120,7 @@ enum RunConfigurationBuilder {
             guard let output else { return nil }
             inputText = output
             purpose = .revision(base: output)
-        case .translation, .custom, .contextual:
+        case .translation, .polish, .custom, .contextual:
             inputText = transcript
             purpose = .dictation
         }
@@ -132,6 +132,14 @@ enum RunConfigurationBuilder {
             instruction = PromptBuilder.systemPrompt(
                 targetLanguage: targetLanguage, toneInstruction: toneInstruction,
                 glossary: glossary, dictation: dictation
+            )
+            snapshot = transformation
+        case .polish(_, let intensity, let toneInstruction):
+            instruction = PromptBuilder.polishPrompt(
+                intensity: intensity,
+                toneInstruction: toneInstruction,
+                glossary: glossary,
+                dictation: dictation
             )
             snapshot = transformation
         case .custom(let workflowName, let rendered, let saved):

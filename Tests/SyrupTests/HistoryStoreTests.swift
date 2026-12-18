@@ -141,6 +141,32 @@ struct HistoryStoreTests {
     }
 
     @Test
+    func polishSnapshotCodableRoundTripDisplayNameAndUnknownIntensityFallback() throws {
+        let original = DictationRecord.TransformationSnapshot.polish(
+            workflowName: "Clean Email",
+            intensity: .heavy,
+            toneInstruction: TonePreset.concise.instruction()
+        )
+        #expect(original.displayName == "Clean Email")
+
+        let data = try JSONEncoder().encode(original)
+        let decoded = try JSONDecoder().decode(
+            DictationRecord.TransformationSnapshot.self,
+            from: data
+        )
+        #expect(decoded == original)
+
+        let unknownIntensityBlob = Data(
+            #"{"polish":{"workflowName":"Polish","intensity":"ultra","toneInstruction":""}}"#.utf8
+        )
+        let decodedFallback = try JSONDecoder().decode(
+            DictationRecord.TransformationSnapshot.self,
+            from: unknownIntensityBlob
+        )
+        #expect(decodedFallback == .polish(workflowName: "Polish", intensity: .standard, toneInstruction: ""))
+    }
+
+    @Test
     func preWaveZeroRecordBlobStillDecodesAfterSnapshotCasesAreAdded() throws {
         let blob = Data(
             #"{"id":"00000000-0000-0000-0000-000000000001","finishedAt":0,"transcript":"bom dia","output":"good morning","transformation":{"translation":{"targetLanguage":"English","toneInstruction":""}},"outcome":{"success":{}}}"#.utf8
@@ -167,6 +193,11 @@ struct HistoryStoreTests {
             targetLanguage: "English",
             toneInstruction: ""
         ))
+        let polish = failedRecord(transformation: .polish(
+            workflowName: "Polish",
+            intensity: .standard,
+            toneInstruction: ""
+        ))
 
         #expect(revision.canUseTranscriptFallback == false)
         #expect(revision.canRetry)
@@ -174,6 +205,9 @@ struct HistoryStoreTests {
         #expect(contextual.canRetry == false)
         #expect(translation.canUseTranscriptFallback)
         #expect(translation.canRetry)
+        #expect(polish.canUseTranscriptFallback)
+        #expect(polish.canRetry)
+        #expect(polish.canCopyFromHistory)
     }
 
     private func record(transcript: String) -> DictationRecord {

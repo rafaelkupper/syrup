@@ -163,6 +163,9 @@ struct HomeStatusTests {
             )
         }
         #expect(WorkflowStyle(record(.translation(targetLanguage: "English", toneInstruction: ""))) == .translate)
+        #expect(WorkflowStyle(record(.polish(workflowName: "Polish", intensity: .standard, toneInstruction: ""))) == .polish)
+        #expect(WorkflowStyle.polish.color == .pink)
+        #expect(WorkflowStyle.polish.systemImage == "pencil.line")
         #expect(WorkflowStyle(record(.custom(workflowName: "Polish", instruction: "Fix it"))) == .custom)
         #expect(WorkflowStyle(record(.contextual(workflowName: "Summarize", instruction: "Summarize"))) == .custom)
         #expect(WorkflowStyle(record(.contextual(workflowName: "Transcribe", instruction: ""), provider: nil)) == .transcribe)
