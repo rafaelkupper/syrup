@@ -137,12 +137,26 @@ struct SpeechSegmenterTests {
         #expect(dcPeak > 0.85)
         #expect(dcPeak <= Float(SpeechSegmenter.peakCeiling))
 
-        // Over-ceiling input (> 1.0) scales down under 0.98.
+        // Over-ceiling input (> 1.0) scales the whole slice down uniformly under 0.98 rather than hard-clipping.
         var overs = quietFloor + tone(8_000, amplitude: 0.4)
-        overs[quietFloor.count + 2_000] = 1.6
+        let spikeIndex = quietFloor.count + 2_000
+        overs[spikeIndex] = 1.6
         let clampedOvers = try #require(SpeechSegmenter.samplesForDecode(overs, enhance: true))
         #expect((clampedOvers.map(abs).max() ?? 0) <= Float(SpeechSegmenter.peakCeiling))
-        #expect(clampedOvers[quietFloor.count + 2_000] <= Float(SpeechSegmenter.peakCeiling))
+        #expect(clampedOvers[spikeIndex] <= Float(SpeechSegmenter.peakCeiling))
+        // Uniform peak scaling: a non-spike sample is scaled by 0.98 / 1.6 (~0.6125), not left at 0.4.
+        let sampleIndex = quietFloor.count + 10
+        let expectedScaled = Float(Double(overs[sampleIndex]) * (SpeechSegmenter.peakCeiling / 1.6))
+        #expect(abs(clampedOvers[sampleIndex] - expectedScaled) < 0.001)
+
+        // Peak-limited boost: quiet speech (~0.03) with a single 0.5 transient peak is capped at
+        // 0.98 / 0.5 (1.96x) across the whole slice rather than boosting by ~5x and hard-clipping the peak.
+        var spikyQuiet = quietFloor + tone(8_000, amplitude: 0.03)
+        spikyQuiet[quietFloor.count + 1_000] = 0.5
+        let peakLimited = try #require(SpeechSegmenter.samplesForDecode(spikyQuiet, enhance: true))
+        let toneCheckIndex = quietFloor.count + 20
+        let expectedTone = Float(Double(spikyQuiet[toneCheckIndex]) * (SpeechSegmenter.peakCeiling / 0.5))
+        #expect(abs(peakLimited[toneCheckIndex] - expectedTone) < 0.001)
 
         // Non-finite samples (NaN, +Inf, -Inf) are sanitized to 0 and never poison energies or output.
         var corrupted = quietFloor + tone(8_000, amplitude: 0.05)

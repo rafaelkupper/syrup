@@ -264,4 +264,89 @@ struct CanaryTests {
         }
         #expect(partialRecovery == "tail")
     }
+
+    @Test func fullWindowsDecodeWhileRecordingContinuesBeforeStreamCloses() async throws {
+        let fake = FakeCanary(windowSamples: 80_000)
+        let samples = speechLike(seconds: 6) // 96,000 samples > 80,000 window
+        var chunks: [AVAudioPCMBuffer] = []
+        for start in stride(from: 0, to: samples.count, by: 1_600) {
+            let piece = samples[start..<min(start + 1_600, samples.count)]
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: ParakeetTranscriber.format, frameCapacity: AVAudioFrameCount(piece.count)))
+            buffer.frameLength = AVAudioFrameCount(piece.count)
+            piece.withUnsafeBufferPointer { buffer.floatChannelData![0].update(from: $0.baseAddress!, count: piece.count) }
+            chunks.append(buffer)
+        }
+        actor ChunkFeeder {
+            private let chunks: [AVAudioPCMBuffer]
+            private var index = 0
+            private(set) var decodedBeforeEnd = 0
+
+            init(chunks: [AVAudioPCMBuffer]) {
+                self.chunks = chunks
+            }
+
+            func next(fake: FakeCanary) async -> AVAudioPCMBuffer? {
+                if index < chunks.count {
+                    let buffer = chunks[index]
+                    index += 1
+                    return buffer
+                }
+                decodedBeforeEnd = await fake.segments.count
+                return nil
+            }
+        }
+        let feeder = ChunkFeeder(chunks: chunks)
+        let stream = AudioBufferSequence {
+            await feeder.next(fake: fake)
+        }
+
+        _ = try await CanaryTranscriber(decoder: fake).transcribe(
+            stream,
+            request: TranscriptionRequest(locale: Locale(identifier: "en-US"))
+        )
+        #expect(await feeder.decodedBeforeEnd >= 1)
+    }
+
+    @Test func resampledDrainAtEndOfInputStillRespectsWindowLimit() async throws {
+        let format48k = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false))
+        let totalFrames48k = 240_000 // 5 seconds at 48 kHz
+        var buffers: [AVAudioPCMBuffer] = []
+        for start in stride(from: 0, to: totalFrames48k, by: 4_800) {
+            let count = min(4_800, totalFrames48k - start)
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format48k, frameCapacity: AVAudioFrameCount(count)))
+            buffer.frameLength = AVAudioFrameCount(count)
+            let channel = buffer.floatChannelData![0]
+            for index in 0..<count {
+                let sampleIndex = start + index
+                let inWord = (sampleIndex / 12_000) % 4 != 3
+                channel[index] = inWord ? 0.3 * sin(Float(sampleIndex) * 0.067) : 0
+            }
+            buffers.append(buffer)
+        }
+
+        // Measure the exact 16 kHz frames produced during streaming vs drained on finish().
+        var probe = AnalyzerAudioConverter(targetFormat: ParakeetTranscriber.format)
+        var streamedFrames = 0
+        for buffer in buffers {
+            streamedFrames += Int(try probe.convert(buffer).frameLength)
+        }
+        let drainedFrames = try probe.finish().reduce(0) { $0 + Int($1.frameLength) }
+        try #require(drainedFrames > 0)
+
+        // Choose window == streamedFrames so the stream loop stays <= window and only finish() crosses it.
+        let fake = FakeCanary(windowSamples: streamedFrames)
+        let source = AudioBufferStream.make()
+        for buffer in buffers {
+            source.continuation.yield(buffer)
+        }
+        source.continuation.finish()
+
+        _ = try await CanaryTranscriber(decoder: fake).transcribe(
+            source.stream,
+            request: TranscriptionRequest(locale: Locale(identifier: "en-US"))
+        )
+        let segments = await fake.segments
+        #expect(segments.isEmpty == false)
+        #expect(segments.allSatisfy { $0 <= streamedFrames })
+    }
 }
