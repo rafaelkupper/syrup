@@ -31,6 +31,12 @@ struct GlossaryTerm: Identifiable, Equatable, Sendable, Codable {
     }
 }
 
+struct GlossaryMergeCounts: Equatable, Sendable {
+    var addedTerms: Int = 0
+    var updatedTerms: Int = 0
+    var existingTerms: Int = 0
+}
+
 struct GlossaryList: Equatable, Codable {
     /// How many terms reach a prompt or a recognizer's vocabulary. Longer lists are cut, and
     /// Settings says so.
@@ -78,6 +84,63 @@ struct GlossaryList: Equatable, Codable {
 
     mutating func remove(id: UUID) {
         terms.removeAll { $0.id == id }
+    }
+
+    /// Additive, idempotent merge keyed by lowercased normalized spelling. Duplicate spellings
+    /// within `imported` union their mishearings before applying; existing terms keep their
+    /// spelling and ID and append only unseen case-insensitive mishearings.
+    @discardableResult
+    mutating func merge(_ imported: [ImportedTerm]) -> GlossaryMergeCounts {
+        var coalesced: [(key: String, term: String, mishearings: [String], mishearingKeys: Set<String>)] = []
+        var coalescedIndices: [String: Int] = [:]
+
+        for entry in imported {
+            let normalizedTerm = GlossaryTerm.normalizedText(entry.term)
+            guard normalizedTerm.isEmpty == false else { continue }
+            let key = normalizedTerm.lowercased()
+            let cleanedMishearings = entry.mishearings
+                .map(GlossaryTerm.normalizedText)
+                .filter { $0.isEmpty == false }
+
+            if let index = coalescedIndices[key] {
+                for form in cleanedMishearings {
+                    if coalesced[index].mishearingKeys.insert(form.lowercased()).inserted {
+                        coalesced[index].mishearings.append(form)
+                    }
+                }
+            } else {
+                var keys: Set<String> = []
+                let unique = cleanedMishearings.filter { keys.insert($0.lowercased()).inserted }
+                coalescedIndices[key] = coalesced.count
+                coalesced.append((key, normalizedTerm, unique, keys))
+            }
+        }
+
+        var existingIndices: [String: Int] = [:]
+        for (index, term) in terms.enumerated() {
+            existingIndices[term.term.lowercased()] = index
+        }
+
+        var counts = GlossaryMergeCounts()
+        for entry in coalesced {
+            if let index = existingIndices[entry.key] {
+                var existingMishearings = Set(terms[index].mishearings.map { $0.lowercased() })
+                var addedAny = false
+                for form in entry.mishearings where existingMishearings.insert(form.lowercased()).inserted {
+                    terms[index].mishearings.append(form)
+                    addedAny = true
+                }
+                if addedAny {
+                    counts.updatedTerms += 1
+                } else {
+                    counts.existingTerms += 1
+                }
+            } else {
+                terms.append(GlossaryTerm(term: entry.term, mishearings: entry.mishearings))
+                counts.addedTerms += 1
+            }
+        }
+        return counts
     }
 
     func validation(for candidate: String, excluding excludedID: UUID? = nil) -> Validation {
