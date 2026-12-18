@@ -106,7 +106,7 @@ struct ConfigurationTransferTests {
         source.matchesSentenceAtCaret = true
         source.pinDeliveryTarget = false
 
-        // Set all 9 excluded machine-local/privacy keys to distinct values on source.
+        // Set all excluded machine-local/privacy keys to distinct values on source.
         source.dictationLocaleID = "fr-FR"
         source.selectedMicrophoneID = "source-mic-uid"
         source.codexPath = "/source/codex"
@@ -116,6 +116,8 @@ struct ConfigurationTransferTests {
         source.privacyOptIns.setHistoryCapacity(100)
         source.privacyOptIns.setHistoryRetentionDays(30)
         source.keepsUsageStats = false
+        source.speechModelIdleTimeout = .fifteenMinutes
+        source.enhanceBatchAudio = true
 
         let exportedData = try source.exportConfigurationData()
         let document = ConfigurationExportDocument(data: exportedData)
@@ -127,6 +129,8 @@ struct ConfigurationTransferTests {
         let exportHasProfileCanary = exportedText.contains(profileCanary)
         #expect(exportHasDefaultCanary == false)
         #expect(exportHasProfileCanary == false)
+        #expect(exportedText.contains("speechModelIdleMinutes") == false)
+        #expect(exportedText.contains("enhanceBatchAudio") == false)
 
         let sourceDump = String(describing: sourceDefaults.dictionaryRepresentation())
         let defaultsHaveDefaultCanary = sourceDump.contains(defaultCanary)
@@ -150,6 +154,8 @@ struct ConfigurationTransferTests {
         target.claudePath = "/target/claude"
         target.claudeConfigDirectory = "/target/.claude"
         target.keepsUsageStats = true
+        target.speechModelIdleTimeout = .thirtyMinutes
+        target.enhanceBatchAudio = false
         let proposal = GlossaryProposal(id: UUID(), term: "KeepProposal", mishearings: ["kp"], confidence: 0.9, createdAt: .now)
         target.addGlossaryProposal(proposal)
         targetDefaults.set("done", forKey: "onboardingState")
@@ -219,6 +225,8 @@ struct ConfigurationTransferTests {
             #expect(instance.historyCapacity == HistoryLimits.defaultPersistedCapacity)
             #expect(instance.historyRetentionDays == 0)
             #expect(instance.keepsUsageStats)
+            #expect(instance.speechModelIdleTimeout == .thirtyMinutes)
+            #expect(instance.enhanceBatchAudio == false)
             #expect(instance.glossaryProposals.proposals == [proposal])
         }
         #expect(targetDefaults.string(forKey: "onboardingState") == "done")

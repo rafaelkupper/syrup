@@ -187,6 +187,12 @@ final class AppSettings {
     var transformsOnPause: Bool {
         didSet { userDefaults.set(transformsOnPause, forKey: Self.transformsOnPauseKey) }
     }
+    var speechModelIdleTimeout: SpeechModelIdleTimeout {
+        didSet { userDefaults.set(speechModelIdleTimeout.rawValue, forKey: Self.speechModelIdleMinutesKey) }
+    }
+    var enhanceBatchAudio: Bool {
+        didSet { userDefaults.set(enhanceBatchAudio, forKey: Self.enhanceBatchAudioKey) }
+    }
     /// Changes only through `PrivacyOptIns`, so nothing can skip deleting the file on opt-out.
     fileprivate(set) var persistHistory: Bool {
         didSet {
@@ -326,6 +332,14 @@ final class AppSettings {
         self.pinDeliveryTarget = userDefaults.object(forKey: Self.pinDeliveryTargetKey) as? Bool ?? true
         self.preferFastTranscription = userDefaults.object(forKey: Self.preferFastTranscriptionKey) as? Bool ?? false
         self.transformsOnPause = userDefaults.object(forKey: Self.transformsOnPauseKey) as? Bool ?? false
+        self.speechModelIdleTimeout = Self.storedExactInteger(
+            forKey: Self.speechModelIdleMinutesKey,
+            in: userDefaults
+        ).flatMap(SpeechModelIdleTimeout.init(rawValue:)) ?? .never
+        self.enhanceBatchAudio = Self.storedStrictBool(
+            forKey: Self.enhanceBatchAudioKey,
+            in: userDefaults
+        ) ?? false
         self.persistHistory = userDefaults.object(forKey: Self.persistHistoryKey) as? Bool ?? false
         self.storedHistoryCapacity = HistoryLimits.normalizedCapacity(
             Self.storedInteger(forKey: Self.historyCapacityKey, in: userDefaults)
@@ -423,6 +437,8 @@ final class AppSettings {
     private static let preferFastTranscriptionKey = "preferFastTranscription"
     private static let smartSpacingEnabledKey = "smartSpacingEnabled"
     private static let transformsOnPauseKey = "transformsOnPause"
+    private static let speechModelIdleMinutesKey = "speechModelIdleMinutes"
+    private static let enhanceBatchAudioKey = "enhanceBatchAudio"
     private static let workflowListKey = "workflowListV3"
     private static let legacyWorkflowListKey = "workflowListV1"
     private static let glossaryListKey = "glossaryV1"
@@ -457,6 +473,22 @@ final class AppSettings {
             return nil
         }
         return number.intValue
+    }
+
+    private static func storedExactInteger(forKey key: String, in userDefaults: UserDefaults) -> Int? {
+        guard let number = userDefaults.object(forKey: key) as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID() else {
+            return nil
+        }
+        return Int(exactly: number.doubleValue)
+    }
+
+    private static func storedStrictBool(forKey key: String, in userDefaults: UserDefaults) -> Bool? {
+        guard let number = userDefaults.object(forKey: key) as? NSNumber,
+              CFGetTypeID(number) == CFBooleanGetTypeID() else {
+            return nil
+        }
+        return number.boolValue
     }
 
     private static func resolvedDictationLocaleID(in userDefaults: UserDefaults) -> String {
