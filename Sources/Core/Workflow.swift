@@ -1,5 +1,26 @@
 import Foundation
 
+enum PolishIntensity: String, CaseIterable, Identifiable, Hashable, Sendable, Codable {
+    case light
+    case standard
+    case heavy
+
+    var id: String { rawValue }
+
+    init(from decoder: any Decoder) throws {
+        let rawValue = try decoder.singleValueContainer().decode(String.self)
+        self = Self(rawValue: rawValue) ?? .standard
+    }
+
+    var displayName: String {
+        switch self {
+        case .light: "Light"
+        case .standard: "Standard"
+        case .heavy: "Heavy"
+        }
+    }
+}
+
 enum WorkflowKind: Equatable, Sendable, Codable {
     case translation(targetLanguage: String, tonePreset: TonePreset, customToneText: String)
     case custom(instruction: String, enforceOutputContract: Bool)

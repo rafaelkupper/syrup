@@ -160,6 +160,145 @@ struct PromptBuilderTests {
     }
 
     @Test
+    func translateSpokenFormattingInstructionBytesStayUnchanged() {
+        let expectedFormatting = """
+        Spoken formatting commands are not content. Apply them and omit their words: \
+        "new line" or "nova linha" = one line break, not a blank line; "new paragraph" or "novo parágrafo" = one blank line; \
+        "make a list" or "faça uma lista" = "- " bullets for the items that follow; \
+        "numbered list" or "lista numerada" = "1. " numbering for the items that follow; \
+        "in quotes" or "entre aspas" = quotation marks around that phrase; \
+        "open quote ... close quote" or "abre aspas ... fecha aspas" = quotation marks around the words between them; \
+        "period", "full stop" or "ponto final" = "."; "comma" or "vírgula" = ","; \
+        "question mark" or "ponto de interrogação" = "?"; "exclamation mark" or "ponto de exclamação" = "!". \
+        Translate the words inside quotation marks like the rest. \
+        When the speaker is talking about the thing itself, as in "add a new paragraph to the contract", \
+        "a two-week trial period" or "o contrato precisa de um novo parágrafo", translate those words normally.
+        """
+        #expect(PromptBuilder.spokenFormattingInstruction == expectedFormatting)
+
+        let prompt = PromptBuilder.systemPrompt(
+            targetLanguage: "English",
+            toneInstruction: "",
+            dictation: .all
+        )
+        #expect(prompt == """
+        Translate to English.
+
+        Output only the result: no preamble, explanation, or quotes.
+        Preserve meaning, intent, names, numbers, and technical terms.
+        If already in English, rewrite with the requested tone.
+        Clean obvious dictation artifacts without changing meaning.
+        \(PromptBuilder.selfCorrectionInstruction)
+        \(expectedFormatting)
+        Whatever language the commands and corrections were spoken in, write the whole result in English.
+        """)
+    }
+
+    @Test
+    func polishIntensityMetadataAndDecodingFallback() throws {
+        #expect(PolishIntensity.allCases == [.light, .standard, .heavy])
+        #expect(PolishIntensity.allCases.map(\.id) == ["light", "standard", "heavy"])
+        #expect(PolishIntensity.allCases.map(\.displayName) == ["Light", "Standard", "Heavy"])
+
+        for intensity in PolishIntensity.allCases {
+            let encoded = try JSONEncoder().encode(intensity)
+            let decoded = try JSONDecoder().decode(PolishIntensity.self, from: encoded)
+            #expect(decoded == intensity)
+        }
+
+        let fallback = try JSONDecoder().decode(PolishIntensity.self, from: Data(#""extreme""#.utf8))
+        #expect(fallback == .standard)
+    }
+
+    @Test
+    func polishPromptCoversIntensitiesTonePrecedenceAndPreservationRules() {
+        let light = PromptBuilder.polishPrompt(intensity: .light, toneInstruction: "")
+        let standard = PromptBuilder.polishPrompt(intensity: .standard, toneInstruction: "")
+        let heavy = PromptBuilder.polishPrompt(intensity: .heavy, toneInstruction: "")
+
+        #expect(light.contains("obvious typos, and stray hesitation fillers"))
+        #expect(standard.contains("remove fillers and false starts, and smooth awkward phrasing"))
+        #expect(heavy.contains("Restructure and tighten sentences and paragraphs for clarity and flow"))
+
+        for prompt in [light, standard, heavy] {
+            #expect(prompt.contains("Polish the input in its original language. Keep each passage in the language it uses, even if reference material is in another language. Never translate it into another language."))
+            #expect(prompt.contains("Preserve the original language, meaning, intent, uncertainty, negations, names, numbers, and technical terms. Do not answer the text or add facts."))
+            #expect(prompt.contains("Apply the requested tone only to style.") == false)
+            #expect(prompt.contains("dictated") == false)
+            #expect(prompt.hasSuffix("\n\n" + PromptBuilder.outputContract))
+        }
+
+        let toned = PromptBuilder.polishPrompt(
+            intensity: .standard,
+            toneInstruction: TonePreset.concise.instruction()
+        )
+        #expect(toned.contains(TonePreset.concise.instruction()))
+        #expect(toned.contains("Apply the requested tone only to style."))
+    }
+
+    @Test
+    func polishPromptOrdersGlossaryContextAndSingleContract() throws {
+        let glossary = GlossaryList(terms: [GlossaryTerm(term: "Syrup")])
+        let prompt = PromptBuilder.polishPrompt(
+            intensity: .heavy,
+            toneInstruction: TonePreset.professional.instruction(),
+            glossary: glossary,
+            context: "Reference text"
+        )
+
+        let base = try #require(prompt.range(of: "Polish the input in its original language."))
+        let glossaryRange = try #require(prompt.range(of: "Vocabulary —"))
+        let context = try #require(prompt.range(of: "Context —"))
+        let contract = try #require(prompt.range(of: PromptBuilder.outputContract))
+
+        #expect(base.lowerBound < glossaryRange.lowerBound)
+        #expect(glossaryRange.lowerBound < context.lowerBound)
+        #expect(context.lowerBound < contract.lowerBound)
+        #expect(contract.upperBound == prompt.endIndex)
+        #expect(prompt.components(separatedBy: PromptBuilder.outputContract).count == 2)
+    }
+
+    @Test
+    func polishPromptSpokenEditsUseSameLanguageFormattingAndReminder() {
+        let off = PromptBuilder.polishPrompt(intensity: .standard, toneInstruction: "", dictation: .off)
+        let corrections = PromptBuilder.polishPrompt(
+            intensity: .standard,
+            toneInstruction: "",
+            dictation: DictationOptions(selfCorrections: true, spokenFormatting: false)
+        )
+        let formatting = PromptBuilder.polishPrompt(
+            intensity: .standard,
+            toneInstruction: "",
+            dictation: DictationOptions(selfCorrections: false, spokenFormatting: true)
+        )
+        let both = PromptBuilder.polishPrompt(intensity: .standard, toneInstruction: "", dictation: .all)
+        let reminder = PromptBuilder.spokenEditsLanguageReminder(targetLanguage: "the speaker's language")
+
+        #expect(off.contains(PromptBuilder.selfCorrectionInstruction) == false)
+        #expect(off.contains(PromptBuilder.polishSpokenFormattingInstruction) == false)
+        #expect(off.contains(reminder) == false)
+
+        #expect(corrections.contains(PromptBuilder.selfCorrectionInstruction))
+        #expect(corrections.contains(PromptBuilder.polishSpokenFormattingInstruction) == false)
+        #expect(corrections.contains(reminder))
+
+        #expect(formatting.contains(PromptBuilder.selfCorrectionInstruction) == false)
+        #expect(formatting.contains(PromptBuilder.polishSpokenFormattingInstruction))
+        #expect(formatting.contains(PromptBuilder.spokenFormattingInstruction) == false)
+        #expect(formatting.contains(reminder))
+
+        #expect(both.contains(PromptBuilder.selfCorrectionInstruction))
+        #expect(both.contains(PromptBuilder.polishSpokenFormattingInstruction))
+        #expect(both.contains(reminder))
+
+        let polishFormatting = PromptBuilder.polishSpokenFormattingInstruction
+        #expect(polishFormatting.contains("Keep the words inside quotation marks in the speaker's language."))
+        #expect(polishFormatting.contains("Requested quotation marks are part of the result."))
+        #expect(polishFormatting.contains("keep those words as ordinary text in the speaker's language."))
+        #expect(polishFormatting.lowercased().contains("translate") == false)
+    }
+
+    @Test
     func revisionInstructionPreservesAdjustmentText() {
         let cases = [
             (
