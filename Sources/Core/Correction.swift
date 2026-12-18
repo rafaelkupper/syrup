@@ -75,3 +75,13 @@ struct Correction: Codable, Equatable, Sendable {
             || character.unicodeScalars.contains { CharacterSet.nonBaseCharacters.contains($0) }
     }
 }
+
+struct ReplacementList: Equatable, Sendable, Codable {
+    static let currentVersion = 1
+    /// How many global replacements reach a run's composed table. Longer lists are cut, and
+    /// Settings says so.
+    static let maximumUsed = 500
+
+    var version: Int = currentVersion
+    var replacements: [Correction] = []
+}

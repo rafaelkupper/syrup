@@ -167,10 +167,14 @@ struct GlossaryTests {
     }
 
     /// A blob this build cannot use is copied to a backup key before the first edit replaces it:
-    /// data that does not decode, an older version, for the glossary, proposals, and workflows alike.
+    /// data that does not decode, an older version, for the glossary, replacements, proposals, and
+    /// workflows alike.
     @Test(arguments: [
         ("glossaryV1", Data([0xFF])),
         ("glossaryV1", Data(#"{"version":0,"terms":[{"id":"00000000-0000-0000-0000-000000000001","term":"Old","mishearings":[]}]}"#.utf8)),
+        ("replacementsV1", Data([0xFF])),
+        ("replacementsV1", Data(#"{"version":0,"replacements":[{"heard":"sirup","replacement":"Syrup"}]}"#.utf8)),
+        ("replacementsV1", Data(#"{"version":1,"replacements":"not a list"}"#.utf8)),
         ("glossaryProposalsV1", Data(#"{"version":1,"proposals":"not a list"}"#.utf8)),
         ("workflowListV3", Data(#"{"version":3,"workflows":[{"kind":{"aNewerKind":{}}}],"activeWorkflowID":"x"}"#.utf8)),
     ])
@@ -187,6 +191,9 @@ struct GlossaryTests {
         case "glossaryV1":
             #expect(settings.glossaryList.terms.isEmpty)
             settings.addGlossaryTerm(GlossaryTerm(term: "Syrup"))
+        case "replacementsV1":
+            #expect(settings.replacementList.replacements.isEmpty)
+            settings.replacementList.replacements.append(Correction(heard: "sirup", replacement: "Syrup"))
         case "glossaryProposalsV1":
             #expect(settings.glossaryProposals.proposals.isEmpty)
             settings.addGlossaryProposal(GlossaryProposal(
@@ -316,5 +323,66 @@ struct GlossaryTests {
             list.dismiss(id: proposal.id)
         }
         #expect(list.dismissedKeys.count == GlossaryProposalList.maximumDismissedKeys)
+    }
+
+    @Test
+    func replacementListPersistsAndReloadsSeparatelyFromGlossary() throws {
+        let suiteName = testDomainName("SyrupTests")
+        let userDefaults = try #require(TestDefaults(suiteName: suiteName))
+        defer { userDefaults.removePersistentDomain(forName: suiteName) }
+        let settings = AppSettings(userDefaults: userDefaults, defaultMicrophoneIDProvider: { "" })
+
+        let rules = [
+            Correction(heard: "open code", replacement: "OpenCode"),
+            Correction(heard: "my email", replacement: "name@example.com"),
+        ]
+        settings.replacementList.replacements = rules
+
+        let storedData = try #require(userDefaults.data(forKey: "replacementsV1"))
+        let decoded = try JSONDecoder().decode(ReplacementList.self, from: storedData)
+        let reloaded = AppSettings(userDefaults: userDefaults, defaultMicrophoneIDProvider: { "" })
+
+        #expect(decoded == ReplacementList(version: 1, replacements: rules))
+        #expect(reloaded.replacementList == decoded)
+        #expect(userDefaults.data(forKey: "glossaryV1") == nil)
+    }
+
+    @Test
+    func newerReplacementBlobGetsNoBackupAndSurvivesEdits() throws {
+        let suiteName = testDomainName("SyrupTests")
+        let userDefaults = try #require(TestDefaults(suiteName: suiteName))
+        defer { userDefaults.removePersistentDomain(forName: suiteName) }
+        let futureBlob = Data(#"{"version":2,"replacements":"a newer shape"}"#.utf8)
+        userDefaults.set(futureBlob, forKey: "replacementsV1")
+
+        let settings = AppSettings(userDefaults: userDefaults, defaultMicrophoneIDProvider: { "" })
+        #expect(settings.replacementList.replacements.isEmpty)
+        #expect(userDefaults.dictionaryRepresentation().keys.contains { $0.hasPrefix("replacementsV1.unreadable.") } == false)
+        #expect(settings.hasNewerVersionBlob(forKey: "replacementsV1", currentVersion: ReplacementList.currentVersion))
+
+        settings.replacementList.replacements.append(Correction(heard: "sirup", replacement: "Syrup"))
+        #expect(userDefaults.data(forKey: "replacementsV1") == futureBlob)
+    }
+
+    @Test
+    func hasNewerVersionBlobDistinguishesCurrentOlderMissingAndCorrupt() throws {
+        let suiteName = testDomainName("SyrupTests")
+        let userDefaults = try #require(TestDefaults(suiteName: suiteName))
+        defer { userDefaults.removePersistentDomain(forName: suiteName) }
+        let settings = AppSettings(userDefaults: userDefaults, defaultMicrophoneIDProvider: { "" })
+
+        #expect(settings.hasNewerVersionBlob(forKey: "replacementsV1", currentVersion: 1) == false)
+
+        userDefaults.set(Data([0xFF]), forKey: "replacementsV1")
+        #expect(settings.hasNewerVersionBlob(forKey: "replacementsV1", currentVersion: 1) == false)
+
+        userDefaults.set(Data(#"{"version":1,"replacements":[]}"#.utf8), forKey: "replacementsV1")
+        #expect(settings.hasNewerVersionBlob(forKey: "replacementsV1", currentVersion: 1) == false)
+
+        userDefaults.set(Data(#"{"version":0,"replacements":[]}"#.utf8), forKey: "replacementsV1")
+        #expect(settings.hasNewerVersionBlob(forKey: "replacementsV1", currentVersion: 1) == false)
+
+        userDefaults.set(Data(#"{"version":2,"replacements":[]}"#.utf8), forKey: "replacementsV1")
+        #expect(settings.hasNewerVersionBlob(forKey: "replacementsV1", currentVersion: 1))
     }
 }

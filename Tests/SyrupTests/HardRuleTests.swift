@@ -19,9 +19,11 @@ struct HardRuleTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let newerWorkflows = Data(#"{"version":99,"workflows":"a newer shape"}"#.utf8)
         let newerGlossary = Data(#"{"version":99,"terms":"a newer shape"}"#.utf8)
+        let newerReplacements = Data(#"{"version":99,"replacements":"a newer shape"}"#.utf8)
         let newerProposals = Data(#"{"version":99,"proposals":"a newer shape"}"#.utf8)
         defaults.set(newerWorkflows, forKey: "workflowListV3")
         defaults.set(newerGlossary, forKey: "glossaryV1")
+        defaults.set(newerReplacements, forKey: "replacementsV1")
         defaults.set(newerProposals, forKey: "glossaryProposalsV1")
         defaults.set(Data(
             #"{"version":1,"workflows":[{"id":"00000000-0000-0000-0000-000000000001","name":"Legacy Polish","kind":{"custom":{"instruction":"Polish this.","enforceOutputContract":true}},"dictationLocaleID":"pt-BR","translationProvider":null}],"activeWorkflowID":"00000000-0000-0000-0000-000000000001"}"#.utf8
@@ -30,13 +32,16 @@ struct HardRuleTests {
         let settings = settings(defaults)
         #expect(settings.workflowList.workflows.map(\.name) == ["Translate"])
         #expect(settings.glossaryList.terms.isEmpty)
+        #expect(settings.replacementList.replacements.isEmpty)
         #expect(settings.glossaryProposals.proposals.isEmpty)
 
         settings.updateWorkflow(id: settings.activeWorkflow.id) { $0.name = "Edited" }
         settings.addGlossaryTerm(GlossaryTerm(term: "Syrup"))
+        settings.replacementList.replacements.append(Correction(heard: "sirup", replacement: "Syrup"))
         settings.addGlossaryProposal(GlossaryProposal(id: UUID(), term: "Syrup", mishearings: ["sirup"], confidence: 0.9, createdAt: .now))
         #expect(defaults.data(forKey: "workflowListV3") == newerWorkflows)
         #expect(defaults.data(forKey: "glossaryV1") == newerGlossary)
+        #expect(defaults.data(forKey: "replacementsV1") == newerReplacements)
         #expect(defaults.data(forKey: "glossaryProposalsV1") == newerProposals)
     }
 
@@ -48,16 +53,24 @@ struct HardRuleTests {
         let defaults = try #require(TestDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let unreadable = Data([0xFF])
+        let unreadableReplacements = Data([0xFE])
         defaults.set(unreadable, forKey: "glossaryV1")
+        defaults.set(unreadableReplacements, forKey: "replacementsV1")
         let backupKey = AppSettings.unusableBlobBackupKey(for: unreadable, key: "glossaryV1")
+        let replacementsBackupKey = AppSettings.unusableBlobBackupKey(for: unreadableReplacements, key: "replacementsV1")
 
         let settings = settings(defaults)
         let term = GlossaryTerm(term: "Syrup")
         settings.addGlossaryTerm(term)
         settings.deleteGlossaryTerm(id: term.id)
+        settings.replacementList.replacements.append(Correction(heard: "sirup", replacement: "Syrup"))
+        settings.replacementList.replacements.removeAll()
 
         #expect(defaults.data(forKey: "glossaryV1") != unreadable)
         #expect(defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix("glossaryV1.unreadable.") } == [backupKey])
         #expect(defaults.data(forKey: backupKey) == unreadable)
+        #expect(defaults.data(forKey: "replacementsV1") != unreadableReplacements)
+        #expect(defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix("replacementsV1.unreadable.") } == [replacementsBackupKey])
+        #expect(defaults.data(forKey: replacementsBackupKey) == unreadableReplacements)
     }
 }

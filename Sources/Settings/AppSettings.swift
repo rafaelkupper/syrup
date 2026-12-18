@@ -190,6 +190,11 @@ final class AppSettings {
             persistGlossaryList()
         }
     }
+    var replacementList: ReplacementList {
+        didSet {
+            persistReplacementList()
+        }
+    }
     var glossaryProposals: GlossaryProposalList {
         didSet {
             persistGlossaryProposals()
@@ -256,6 +261,7 @@ final class AppSettings {
         self.showLiveTranscript = userDefaults.object(forKey: Self.showLiveTranscriptKey) as? Bool ?? true
         self.workflowList = Self.resolvedWorkflowList(in: userDefaults)
         self.glossaryList = Self.resolvedGlossaryList(in: userDefaults)
+        self.replacementList = Self.resolvedReplacementList(in: userDefaults)
         self.glossaryProposals = Self.resolvedGlossaryProposals(in: userDefaults)
         if userDefaults.object(forKey: Self.selectedMicrophoneIDKey) == nil,
            selectedMicrophoneID.isEmpty == false {
@@ -334,6 +340,7 @@ final class AppSettings {
     private static let workflowListKey = "workflowListV3"
     private static let legacyWorkflowListKey = "workflowListV1"
     private static let glossaryListKey = "glossaryV1"
+    private static let replacementListKey = "replacementsV1"
     private static let glossaryProposalsKey = "glossaryProposalsV1"
     private static let logger = Logger(
         subsystem: "org.syrup.SyrupApp",
@@ -530,11 +537,28 @@ final class AppSettings {
         persistVersioned(glossaryList, version: GlossaryList.currentVersion, forKey: Self.glossaryListKey, name: "glossary")
     }
 
+    private func persistReplacementList() {
+        persistVersioned(
+            replacementList,
+            version: ReplacementList.currentVersion,
+            forKey: Self.replacementListKey,
+            name: "replacements"
+        )
+    }
+
     private func persistGlossaryProposals() {
         persistVersioned(
             glossaryProposals, version: GlossaryProposalList.currentVersion,
             forKey: Self.glossaryProposalsKey, name: "glossary_proposals"
         )
+    }
+
+    func hasNewerVersionBlob(forKey key: String, currentVersion: Int) -> Bool {
+        guard let stored = userDefaults.data(forKey: key),
+              let header = try? JSONDecoder().decode(BlobVersion.self, from: stored) else {
+            return false
+        }
+        return header.version > currentVersion
     }
 
     /// Writes a versioned JSON blob. A blob saved by a newer build loads empty here (the workflow
@@ -575,6 +599,24 @@ final class AppSettings {
         preserveUnusableBlob(data, forKey: glossaryListKey, currentVersion: GlossaryList.currentVersion,
                              name: "glossary", in: userDefaults)
         return GlossaryList()
+    }
+
+    private static func resolvedReplacementList(in userDefaults: UserDefaults) -> ReplacementList {
+        guard let data = userDefaults.data(forKey: replacementListKey) else {
+            return ReplacementList()
+        }
+        if let decoded = try? JSONDecoder().decode(ReplacementList.self, from: data),
+           decoded.version == ReplacementList.currentVersion {
+            return decoded
+        }
+        preserveUnusableBlob(
+            data,
+            forKey: replacementListKey,
+            currentVersion: ReplacementList.currentVersion,
+            name: "replacements",
+            in: userDefaults
+        )
+        return ReplacementList()
     }
 
     private static func resolvedGlossaryProposals(
