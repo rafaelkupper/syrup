@@ -28,6 +28,9 @@ struct AppSettingsTests {
         #expect(settings.codexPath == "")
         #expect(settings.codexModel == AppSettings.defaultCodexModel)
         #expect(settings.playSounds)
+        #expect(settings.playStartSound == false)
+        #expect(settings.playStopSound == false)
+        #expect(settings.soundVolume == 1.0)
         #expect(settings.successSound == .chime)
         #expect(settings.lowerOtherAudioWhileRecording == false)
         #expect(settings.autoPasteEnabled == false)
@@ -627,5 +630,68 @@ struct AppSettingsTests {
         settings.maximumRecordingDurationSeconds = 9_999
         #expect(settings.maximumRecordingDurationSeconds == AppSettings.maximumRecordingDurationSecondsLimit)
         #expect(userDefaults.integer(forKey: "maximumRecordingDurationSeconds") == AppSettings.maximumRecordingDurationSecondsLimit)
+    }
+
+    @Test
+    func recordingSoundSettingsPersistAndNormalizeSoundVolume() throws {
+        let suiteName = testDomainName("SyrupTests")
+        let userDefaults = try #require(TestDefaults(suiteName: suiteName))
+        defer {
+            userDefaults.removePersistentDomain(forName: suiteName)
+        }
+
+        let settings = AppSettings(
+            userDefaults: userDefaults,
+            defaultMicrophoneIDProvider: { "" }
+        )
+        #expect(settings.playStartSound == false)
+        #expect(settings.playStopSound == false)
+        #expect(settings.soundVolume == 1.0)
+
+        settings.playStartSound = true
+        settings.playStopSound = true
+        settings.soundVolume = 0.45
+
+        let reloaded = AppSettings(
+            userDefaults: userDefaults,
+            defaultMicrophoneIDProvider: { "" }
+        )
+        #expect(reloaded.playStartSound == true)
+        #expect(reloaded.playStopSound == true)
+        #expect(reloaded.soundVolume == 0.45)
+        #expect(userDefaults.object(forKey: "playStartSound") as? Bool == true)
+        #expect(userDefaults.object(forKey: "playStopSound") as? Bool == true)
+        #expect(userDefaults.object(forKey: "soundVolume") as? Double == 0.45)
+
+        // Explicit 0.0 is preserved and not confused with a missing key.
+        settings.soundVolume = 0.0
+        #expect(settings.soundVolume == 0.0)
+        #expect(AppSettings(userDefaults: userDefaults, defaultMicrophoneIDProvider: { "" }).soundVolume == 0.0)
+
+        // Out-of-range and non-finite writes normalize cleanly.
+        settings.soundVolume = -0.5
+        #expect(settings.soundVolume == 0.0)
+        #expect(userDefaults.object(forKey: "soundVolume") as? Double == 0.0)
+
+        settings.soundVolume = 1.8
+        #expect(settings.soundVolume == 1.0)
+        #expect(userDefaults.object(forKey: "soundVolume") as? Double == 1.0)
+
+        for nonFinite in [Double.nan, .infinity, -.infinity] {
+            settings.soundVolume = 0.25
+            settings.soundVolume = nonFinite
+            #expect(settings.soundVolume == 1.0)
+            #expect(userDefaults.object(forKey: "soundVolume") as? Double == 1.0)
+        }
+
+        // Corrupted or out-of-range persisted values normalize on load.
+        userDefaults.set(-2.0, forKey: "soundVolume")
+        #expect(AppSettings(userDefaults: userDefaults, defaultMicrophoneIDProvider: { "" }).soundVolume == 0.0)
+        userDefaults.set(3.0, forKey: "soundVolume")
+        #expect(AppSettings(userDefaults: userDefaults, defaultMicrophoneIDProvider: { "" }).soundVolume == 1.0)
+        userDefaults.set(Double.nan, forKey: "soundVolume")
+        #expect(AppSettings(userDefaults: userDefaults, defaultMicrophoneIDProvider: { "" }).soundVolume == 1.0)
+        userDefaults.set("bad-type", forKey: "soundVolume")
+        #expect(AppSettings(userDefaults: userDefaults, defaultMicrophoneIDProvider: { "" }).soundVolume == 1.0)
     }
 }

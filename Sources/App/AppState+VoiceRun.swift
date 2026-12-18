@@ -94,7 +94,33 @@ extension AppState {
             outputVolume.lower()
         }
         try Task.checkCancellation()
+        playStartCueIfEnabled(for: run)
         return audio
+    }
+
+    private func playStartCueIfEnabled(for run: PipelineRun) {
+        guard let volume = SoundGating.volumeIfEnabled(settings.playStartSound, volume: settings.soundVolume) else {
+            return
+        }
+        if run.hotkeyMode == .toggle {
+            feedback.playSound(.recordingStarted, volume: volume)
+            return
+        }
+        let runID = run.id
+        let clock = recordingClock
+        let deadline = run.triggeredAt + Self.minimumHold
+        run.startSoundTask = Task { [weak self, weak run] in
+            do {
+                try await clock.sleep(until: deadline)
+            } catch {
+                return
+            }
+            guard let self, let run, !Task.isCancelled, self.isCurrentRun(runID),
+                  run.recordingPhase == .capturing, run.failure == nil,
+                  let liveVolume = SoundGating.volumeIfEnabled(self.settings.playStartSound, volume: self.settings.soundVolume)
+            else { return }
+            self.feedback.playSound(.recordingStarted, volume: liveVolume)
+        }
     }
 
     /// Audio is already buffering. The selection and editor reads finish here, before the instruction
@@ -206,6 +232,10 @@ extension AppState {
         metrics.end(.releaseToRecorderStopped, runID: runID)
         if run.lowersOtherAudio {
             outputVolume.restore()
+        }
+        if run.failure == nil, !Task.isCancelled,
+           let volume = SoundGating.volumeIfEnabled(settings.playStopSound, volume: settings.soundVolume) {
+            feedback.playSound(.recordingStopped, volume: volume)
         }
         enterProcessing(.transcribing)
 
@@ -342,6 +372,7 @@ extension AppState {
             && run.triggeredAt.duration(to: recordingClock.now) < Self.minimumHold:
             cancelRequested()
         case (.capturing, _):
+            run.startSoundTask?.cancel()
             metrics.begin(.releaseToRecorderStopped, runID: run.id)
             metrics.begin(.releaseToTranscript, runID: run.id)
             metrics.begin(.releaseToClipboard, runID: run.id)

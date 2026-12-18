@@ -6,6 +6,8 @@ struct DeliverySettingsPane: View {
     let autoPaster: any AutoPasting
     let permissions: PermissionStatusModel
     let navigation: SettingsNavigation
+    let isRecording: Bool
+    let onPreviewSound: (FeedbackSound) -> Void
     let onPermissionAction: () -> Void
 
     var body: some View {
@@ -144,6 +146,38 @@ struct DeliverySettingsPane: View {
 
     private var soundSection: some View {
         Section {
+            LabeledContent("When recording starts") {
+                HStack(spacing: 8) {
+                    Toggle("When recording starts", isOn: $settings.playStartSound)
+                        .labelsHidden()
+                    Button {
+                        onPreviewSound(.recordingStarted)
+                    } label: {
+                        Image(systemName: "play.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(isRecording || settings.soundVolume == 0)
+                    .help("Play start sound")
+                    .accessibilityLabel("Play start sound")
+                }
+            }
+
+            LabeledContent("When recording stops") {
+                HStack(spacing: 8) {
+                    Toggle("When recording stops", isOn: $settings.playStopSound)
+                        .labelsHidden()
+                    Button {
+                        onPreviewSound(.recordingStopped)
+                    } label: {
+                        Image(systemName: "play.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(isRecording || settings.soundVolume == 0)
+                    .help("Play stop sound")
+                    .accessibilityLabel("Play stop sound")
+                }
+            }
+
             LabeledContent("When a result is ready") {
                 HStack(spacing: 8) {
                     Picker("When a result is ready", selection: soundBinding) {
@@ -159,16 +193,39 @@ struct DeliverySettingsPane: View {
                     .fixedSize()
 
                     Button {
-                        settings.successSound.play()
+                        onPreviewSound(.success(settings.successSound))
                     } label: {
                         Image(systemName: "play.circle")
                     }
                     .buttonStyle(.borderless)
-                    .disabled(settings.playSounds == false)
+                    .disabled(isRecording || settings.playSounds == false || settings.soundVolume == 0)
                     .help("Play sound")
                     .accessibilityLabel("Play sound")
                 }
             }
+
+            LabeledContent("Sound volume") {
+                HStack(spacing: 8) {
+                    Image(systemName: "speaker.fill")
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    Slider(value: $settings.soundVolume, in: 0...1)
+                        .labelsHidden()
+                        .frame(width: 180)
+                        .accessibilityLabel("Sound volume")
+                        .accessibilityValue("\(Int((settings.soundVolume * 100).rounded()))%")
+                    Image(systemName: "speaker.wave.3.fill")
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+            }
+            .disabled(
+                SoundGating.volumeIsAdjustable(
+                    start: settings.playStartSound,
+                    stop: settings.playStopSound,
+                    completion: settings.playSounds
+                ) == false
+            )
         } header: {
             Text("Sound")
         } footer: {
@@ -184,7 +241,7 @@ struct DeliverySettingsPane: View {
             settings.playSounds = sound != nil
             if let sound {
                 settings.successSound = sound
-                sound.play()
+                onPreviewSound(.success(sound))
             }
         }
     }

@@ -106,8 +106,8 @@ final class StatusIndicator {
     // MARK: - Success flash
 
     func showSuccess() {
-        if settings.playSounds {
-            feedback.playSuccessSound(settings.successSound)
+        if let volume = SoundGating.volumeIfEnabled(settings.playSounds, volume: settings.soundVolume) {
+            feedback.playSound(.success(settings.successSound), volume: volume)
         }
 
         flashTask?.cancel()

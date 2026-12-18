@@ -93,6 +93,27 @@ final class AppSettings {
             userDefaults.set(playSounds, forKey: Self.playSoundsKey)
         }
     }
+    var playStartSound: Bool {
+        didSet {
+            userDefaults.set(playStartSound, forKey: Self.playStartSoundKey)
+        }
+    }
+    var playStopSound: Bool {
+        didSet {
+            userDefaults.set(playStopSound, forKey: Self.playStopSoundKey)
+        }
+    }
+    private var storedSoundVolume: Double
+    var soundVolume: Double {
+        get {
+            storedSoundVolume
+        }
+        set {
+            let normalizedVolume = Self.normalizedSoundVolume(newValue)
+            storedSoundVolume = normalizedVolume
+            userDefaults.set(normalizedVolume, forKey: Self.soundVolumeKey)
+        }
+    }
     var successSound: SuccessSound {
         didSet {
             userDefaults.set(successSound.rawValue, forKey: Self.successSoundKey)
@@ -229,6 +250,11 @@ final class AppSettings {
         self.claudeModel = userDefaults.string(forKey: Self.claudeModelKey) ?? Self.defaultClaudeModel
         self.claudeConfigDirectory = userDefaults.string(forKey: Self.claudeConfigDirectoryKey) ?? ""
         self.playSounds = userDefaults.object(forKey: Self.playSoundsKey) as? Bool ?? true
+        self.playStartSound = userDefaults.object(forKey: Self.playStartSoundKey) as? Bool ?? false
+        self.playStopSound = userDefaults.object(forKey: Self.playStopSoundKey) as? Bool ?? false
+        self.storedSoundVolume = Self.normalizedSoundVolume(
+            userDefaults.object(forKey: Self.soundVolumeKey) as? Double
+        )
         self.successSound = SuccessSound(
             rawValue: userDefaults.string(forKey: Self.successSoundKey) ?? ""
         ) ?? .default
@@ -307,6 +333,7 @@ final class AppSettings {
     static let defaultMaximumRecordingDurationSeconds = 120
     static let minimumRecordingDurationSeconds = 1
     static let maximumRecordingDurationSecondsLimit = 3600
+    static let defaultSoundVolume = 1.0
 
     private static let hotkeyModeKey = "hotkeyMode"
     private static let dictationLocaleIDKey = "dictationLocaleID"
@@ -323,6 +350,9 @@ final class AppSettings {
     private static let claudeConfigDirectoryKey = "claudeConfigDirectory"
     private static let selectedMicrophoneIDKey = "selectedMicrophoneID"
     private static let playSoundsKey = "playSounds"
+    private static let playStartSoundKey = "playStartSound"
+    private static let playStopSoundKey = "playStopSound"
+    private static let soundVolumeKey = "soundVolume"
     private static let successSoundKey = "successSound"
     private static let maximumRecordingDurationSecondsKey = "maximumRecordingDurationSeconds"
     private static let autoPasteEnabledKey = "autoPasteEnabled"
@@ -362,6 +392,11 @@ final class AppSettings {
             max(duration ?? defaultMaximumRecordingDurationSeconds, minimumRecordingDurationSeconds),
             maximumRecordingDurationSecondsLimit
         )
+    }
+
+    static func normalizedSoundVolume(_ value: Double?) -> Double {
+        guard let value, value.isFinite else { return defaultSoundVolume }
+        return min(max(value, 0.0), 1.0)
     }
 
     private static func resolvedDictationLocaleID(in userDefaults: UserDefaults) -> String {

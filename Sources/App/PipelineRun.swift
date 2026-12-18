@@ -59,6 +59,7 @@ final class PipelineRun {
     let keepsUsageStats: Bool
     var deliveryTarget: DeliveryTarget?
     var task: Task<Void, Never>?
+    var startSoundTask: Task<Void, Never>?
     var recordingDurationTask: Task<Void, Never>?
     var stopWaiter: CheckedContinuation<Void, Never>?
     var recordingPhase = RecordingPhase.capturing

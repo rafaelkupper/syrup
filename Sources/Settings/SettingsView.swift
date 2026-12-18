@@ -56,6 +56,8 @@ struct SettingsView: View {
                     autoPaster: autoPaster,
                     permissions: permissions,
                     navigation: navigation,
+                    isRecording: state.pipelineState == .recording,
+                    onPreviewSound: { state.previewSound($0) },
                     onPermissionAction: completePermissionAction
                 )
             }

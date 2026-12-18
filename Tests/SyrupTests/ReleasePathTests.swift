@@ -784,6 +784,8 @@ final class ManualRecordingClock: RecordingClock {
     private let origin = ContinuousClock.now
     private(set) var elapsed = Duration.zero
     private var sleepers: [UUID: Sleeper] = [:]
+    private(set) var cancelledSleeperCount = 0
+    var pendingSleeperCount: Int { sleepers.count }
     var now: ContinuousClock.Instant { origin + elapsed }
 
     func sleep(until deadline: ContinuousClock.Instant) async throws {
@@ -811,7 +813,9 @@ final class ManualRecordingClock: RecordingClock {
     }
 
     private func cancelSleeper(_ id: UUID) {
-        sleepers.removeValue(forKey: id)?.continuation.resume(throwing: CancellationError())
+        guard let sleeper = sleepers.removeValue(forKey: id) else { return }
+        cancelledSleeperCount += 1
+        sleeper.continuation.resume(throwing: CancellationError())
     }
 }
 

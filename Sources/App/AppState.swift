@@ -400,6 +400,11 @@ final class AppState {
         if case .error = pipelineState { pipelineState = .idle }
     }
 
+    func previewSound(_ sound: FeedbackSound) {
+        guard pipelineState != .recording, settings.soundVolume > 0 else { return }
+        feedback.playSound(sound, volume: settings.soundVolume)
+    }
+
     // MARK: - Starting runs
 
     private func beginRun(_ run: PipelineRun, state: PipelineState) {
@@ -732,6 +737,7 @@ final class AppState {
                 attemptCount: run.pauseAttemptCount, runID: run.id)
         }
         run.streamingTypist?.cancel()
+        run.startSoundTask?.cancel()
         run.recordingDurationTask?.cancel()
         run.releaseTailDeadline?.cancel()
         run.resumeStopWaiter()

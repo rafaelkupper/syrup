@@ -3,7 +3,7 @@ import UserNotifications
 
 @MainActor
 protocol AppFeedbackProviding: AnyObject {
-    func playSuccessSound(_ sound: SuccessSound)
+    func playSound(_ sound: FeedbackSound, volume: Double)
     func notifyError(message: String)
     func notifyRecordingAutoStopped(afterSeconds seconds: Int)
     func notifyAutoPasteNotTrusted()
@@ -36,14 +36,22 @@ final class AppFeedback: NSObject, AppFeedbackProviding, UNUserNotificationCente
     }
 
     weak var actionHandler: (any AppFeedbackActionHandling)?
+    private let soundPlayer: SoundPlayer
 
-    override init() {
+    init(soundPlayer: SoundPlayer, registerNotificationDelegate: Bool = true) {
+        self.soundPlayer = soundPlayer
         super.init()
-        UNUserNotificationCenter.current().delegate = self
+        if registerNotificationDelegate {
+            UNUserNotificationCenter.current().delegate = self
+        }
     }
 
-    func playSuccessSound(_ sound: SuccessSound) {
-        sound.play()
+    override convenience init() {
+        self.init(soundPlayer: SoundPlayer())
+    }
+
+    func playSound(_ sound: FeedbackSound, volume: Double) {
+        soundPlayer.play(sound, volume: volume)
     }
 
     func notifyError(message: String) {
