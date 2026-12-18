@@ -15,11 +15,17 @@ enum OpenAICompatibleSettingsConfigurationResolver {
         #endif
     }
 
+    /// Named provider profiles never inherit Debug environment overrides; only the default server can.
+    static func allowsEnvironmentFallback(for account: KeychainStore.Account, base: Bool) -> Bool {
+        base && account == .defaultServer
+    }
+
     static func configuration(
         baseURLString: String,
         modelName: String,
         typedAPIKey: String = "",
         savedAPIKey: String,
+        account: KeychainStore.Account = .defaultServer,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         allowsEnvironmentFallback: Bool = Self.allowsEnvironmentFallback
     ) throws -> OpenAICompatibleConfiguration {
@@ -34,7 +40,7 @@ enum OpenAICompatibleSettingsConfigurationResolver {
             }
         }
 
-        if allowsEnvironmentFallback,
+        if Self.allowsEnvironmentFallback(for: account, base: allowsEnvironmentFallback),
            let environmentConfiguration = try? OpenAICompatibleConfiguration.environment(environment) {
             return environmentConfiguration
         }
@@ -52,12 +58,14 @@ enum OpenAICompatibleSettingsConfigurationResolver {
         modelName: String,
         typedAPIKey: String = "",
         keychainStore: KeychainStore,
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        account: KeychainStore.Account = .defaultServer,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        allowsEnvironmentFallback: Bool = Self.allowsEnvironmentFallback
     ) async throws -> OpenAICompatibleConfiguration {
         let trimmedTypedAPIKey = typedAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let savedAPIKey = trimmedTypedAPIKey.isEmpty
             ? try await Task.detached(priority: .userInitiated) { [keychainStore] in
-                try keychainStore.load() ?? ""
+                try keychainStore.load(for: account) ?? ""
             }.value
             : ""
         return try configuration(
@@ -65,7 +73,9 @@ enum OpenAICompatibleSettingsConfigurationResolver {
             modelName: modelName,
             typedAPIKey: trimmedTypedAPIKey,
             savedAPIKey: savedAPIKey,
-            environment: environment
+            account: account,
+            environment: environment,
+            allowsEnvironmentFallback: allowsEnvironmentFallback
         )
     }
 }

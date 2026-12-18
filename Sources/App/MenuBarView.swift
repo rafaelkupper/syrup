@@ -89,16 +89,21 @@ struct MenuBarView: View {
                 }
 
                 if record.canRetry {
-                    if record.canRetryWithOriginalProvider {
+                    let canRetryOriginal = state.settings.canRetryWithOriginalProvider(for: record)
+                    if canRetryOriginal {
                         Button("Retry \(record.transformation.displayName)") {
                             state.retryTranslation(recordID: record.id)
                         }
                         .disabled(state.pipelineState.isActive)
                     }
-                    Menu(record.provider == nil ? "Retry with provider" : "Retry with another provider") {
-                        ForEach(state.settings.offeredProviders().filter { $0 != record.provider }) { provider in
-                            Button(provider.displayName) {
-                                state.retryTranslation(recordID: record.id, using: provider)
+                    Menu(canRetryOriginal ? "Retry with another provider" : "Retry with provider") {
+                        ForEach(state.settings.retryTargets(for: record)) { target in
+                            Button(target.label) {
+                                state.retryTranslation(
+                                    recordID: record.id,
+                                    using: target.provider,
+                                    openAIProfileID: target.openAIProfileID
+                                )
                             }
                         }
                     }

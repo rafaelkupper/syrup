@@ -4,6 +4,7 @@ import Foundation
 /// persisted error domain would be churn with no product value.
 enum TranslationError: Error, Equatable, Sendable {
     case missingConfiguration(String)
+    case missingProviderProfile
     case invalidBaseURL(String)
     case invalidResponse
     case emptyResponse

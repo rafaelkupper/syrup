@@ -95,6 +95,128 @@ struct ProviderCredentialTests {
         #expect(output == "snapshot.invalid original-model")
     }
 
+    @Test func namedProfilesIsolateKeysDisableDebugEnvFallbackAndFailClosedWhenMissing() async throws {
+        let profileID = UUID()
+        let missingID = UUID()
+        let account = KeychainStore.Account.profile(profileID)
+
+        #expect(OpenAICompatibleSettingsConfigurationResolver.allowsEnvironmentFallback(for: .defaultServer, base: true))
+        #expect(OpenAICompatibleSettingsConfigurationResolver.allowsEnvironmentFallback(for: .defaultServer, base: false) == false)
+        #expect(OpenAICompatibleSettingsConfigurationResolver.allowsEnvironmentFallback(for: account, base: true) == false)
+        #expect(OpenAICompatibleSettingsConfigurationResolver.allowsEnvironmentFallback(for: account, base: false) == false)
+
+        let directory = FileManager.default.temporaryDirectory.appending(path: testDomainName("SyrupProfileCredentials"))
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = KeychainStore(service: "fixture", storageDirectory: directory)
+        let defaultToken = "canary-\(UUID().uuidString)"
+        let profileToken = "canary-\(UUID().uuidString)"
+        let envToken = "canary-\(UUID().uuidString)"
+        try store.save(defaultToken, for: .defaultServer)
+
+        let debugEnv = [
+            "OPENAI_COMPATIBLE_URL": "https://env-override.invalid/v1",
+            "OPENAI_COMPATIBLE_MODEL": "env-model",
+            "OPENAI_COMPATIBLE_API_KEY": envToken,
+        ]
+
+        // Sync and async resolvers never use Debug env fallback for named profiles, nor the default server key.
+        let syncNoKey = try OpenAICompatibleSettingsConfigurationResolver.configuration(
+            baseURLString: "https://profile.invalid/v1",
+            modelName: "profile-model",
+            savedAPIKey: "",
+            account: account,
+            environment: debugEnv,
+            allowsEnvironmentFallback: true
+        )
+        #expect(syncNoKey.baseURL.absoluteString == "https://profile.invalid/v1")
+        #expect(syncNoKey.model == "profile-model")
+        #expect(syncNoKey.apiKey.isEmpty)
+
+        let asyncNoKey = try await OpenAICompatibleSettingsConfigurationResolver.configuration(
+            baseURLString: "https://profile.invalid/v1",
+            modelName: "profile-model",
+            keychainStore: store,
+            account: account,
+            environment: debugEnv,
+            allowsEnvironmentFallback: true
+        )
+        #expect(asyncNoKey.baseURL.absoluteString == "https://profile.invalid/v1")
+        #expect(asyncNoKey.model == "profile-model")
+        #expect(asyncNoKey.apiKey.isEmpty)
+
+        // Saving a key for the profile loads only that profile's key.
+        try store.save(profileToken, for: account)
+        let asyncWithKey = try await OpenAICompatibleSettingsConfigurationResolver.configuration(
+            baseURLString: "https://profile.invalid/v1",
+            modelName: "profile-model",
+            keychainStore: store,
+            account: account,
+            environment: debugEnv,
+            allowsEnvironmentFallback: true
+        )
+        let keyMatches = asyncWithKey.apiKey == profileToken
+        #expect(keyMatches)
+
+        // AppSettingsTransformerProvider freezes profile endpoint at snapshot time, ignores env fallback,
+        // and fails closed on missing profile even when an injected transformer is present.
+        let settings = fixtureSettings()
+        settings.baseURL = "https://default.invalid/v1"
+        settings.modelName = "default-model"
+        let profile = ProviderProfile(
+            id: profileID,
+            name: "Fast Profile",
+            baseURL: "https://profile-snapshot.invalid/v1",
+            modelName: "profile-model-v1"
+        )
+        #expect(settings.addProviderProfile(profile))
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SnapshotURLProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+
+        let provider = AppSettingsTransformerProvider(
+            settings: settings,
+            keychainStore: store,
+            session: session,
+            environment: debugEnv
+        )
+        let resolvedConfig = try provider.openAICompatibleConfiguration(for: profileID)
+        #expect(resolvedConfig.baseURL.host() == "profile-snapshot.invalid")
+        #expect(resolvedConfig.model == "profile-model-v1")
+        let resolvedKeyMatches = resolvedConfig.apiKey == profileToken
+        #expect(resolvedKeyMatches)
+
+        let snapshot = provider.snapshot(for: .openAICompatible, openAIProfileID: profileID)
+        var edited = profile
+        edited.baseURL = "https://changed-later.invalid/v1"
+        edited.modelName = "changed-model"
+        #expect(settings.updateProviderProfile(edited))
+        let transformer = await snapshot.transformer(instruction: "fixture")
+        let output = try await transformer.transform("fixture", instruction: "fixture")
+        #expect(output == "profile-snapshot.invalid profile-model-v1")
+
+        #expect(throws: TranslationError.missingProviderProfile) {
+            _ = try provider.openAICompatibleConfiguration(for: missingID)
+        }
+        let injectedProvider = AppSettingsTransformerProvider(
+            settings: settings,
+            keychainStore: store,
+            session: session,
+            environment: debugEnv,
+            openAICompatibleTransformer: FakeTextTransformer(.success("should not run"))
+        )
+        let missingSnapshot = injectedProvider.snapshot(for: .openAICompatible, openAIProfileID: missingID)
+        let missingTransformer = await missingSnapshot.transformer(instruction: "fixture")
+        await #expect(throws: TranslationError.missingProviderProfile) {
+            _ = try await missingTransformer.transform("fixture", instruction: "fixture")
+        }
+        #expect(
+            userMessage(for: TranslationError.missingProviderProfile)
+                == "This workflow's provider profile is missing. Choose another in Settings."
+        )
+    }
+
     private func fixtureSettings() -> AppSettings {
         let defaults = TestDefaults(suiteName: testDomainName("SyrupReviewTests"))!
         let settings = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })

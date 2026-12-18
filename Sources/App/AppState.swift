@@ -523,7 +523,7 @@ final class AppState {
             holdsPaste: holdsPasteNow,
             activities: processActivity,
             isVoiceInput: workflow.input == .voice,
-            providerSnapshot: initialConfiguration.purpose.isTransformation ? transformerProvider.snapshot(for: initialConfiguration.provider) : nil,
+            providerSnapshot: initialConfiguration.purpose.isTransformation ? providerSnapshot(for: initialConfiguration) : nil,
             speechModel: workflow.input == .voice ? speech.modelSelection(for: initialConfiguration) : (nil, nil)
         )
         let prepareAfterSelection = workflow.includeSelectionContext && run.configuration.provider == .appleOnDevice
@@ -630,7 +630,7 @@ final class AppState {
             settings: settings,
             holdsPaste: holdsPasteNow,
             activities: processActivity,
-            providerSnapshot: configuration.purpose.isTransformation ? transformerProvider.snapshot(for: configuration.provider) : nil,
+            providerSnapshot: configuration.purpose.isTransformation ? providerSnapshot(for: configuration) : nil,
             speechModel: speech.modelSelection(for: configuration)
         )
         beginRun(run, state: .recording)
@@ -680,10 +680,21 @@ final class AppState {
         }
     }
 
+    private func providerSnapshot(for configuration: RunConfiguration) -> TransformerSnapshot {
+        if let profileID = configuration.openAIProfileID,
+           settings.providerProfileList.profile(id: profileID) == nil {
+            return .failed(TranslationError.missingProviderProfile)
+        }
+        return transformerProvider.snapshot(
+            for: configuration.provider,
+            openAIProfileID: configuration.openAIProfileID
+        )
+    }
+
     private func prepareTransformer(for run: PipelineRun, instruction: String? = nil) {
         if case .transcribeOnly = run.configuration.purpose { return }
         metrics.begin(.translationConfiguration, runID: run.id)
-        let provider = run.providerSnapshot ?? transformerProvider.snapshot(for: run.configuration.provider)
+        let provider = run.providerSnapshot ?? providerSnapshot(for: run.configuration)
         run.preparedTransformer = Task { [metrics] in
             let transformer = await provider.transformer(instruction: instruction ?? run.configuration.instruction)
             metrics.end(.translationConfiguration, runID: run.id)
@@ -718,27 +729,58 @@ final class AppState {
     // MARK: - Retry
 
     func retryTranslation(recordID: UUID) {
-        startRetry(recordID: recordID, using: nil, holdsPaste: holdsPasteNow)
+        startRetry(recordID: recordID, using: nil, openAIProfileID: nil, holdsPaste: holdsPasteNow)
     }
 
-    func retryTranslation(recordID: UUID, using provider: TranslationProvider) {
-        startRetry(recordID: recordID, using: provider, holdsPaste: holdsPasteNow)
+    func retryTranslation(
+        recordID: UUID,
+        using provider: TranslationProvider,
+        openAIProfileID: UUID? = nil
+    ) {
+        startRetry(
+            recordID: recordID,
+            using: provider,
+            openAIProfileID: openAIProfileID,
+            holdsPaste: holdsPasteNow
+        )
     }
 
-    func retryFromSettings(recordID: UUID, using provider: TranslationProvider? = nil) {
-        startRetry(recordID: recordID, using: provider, holdsPaste: true)
+    func retryFromSettings(
+        recordID: UUID,
+        using provider: TranslationProvider? = nil,
+        openAIProfileID: UUID? = nil
+    ) {
+        startRetry(
+            recordID: recordID,
+            using: provider,
+            openAIProfileID: openAIProfileID,
+            holdsPaste: true
+        )
     }
 
-    private func startRetry(recordID: UUID, using provider: TranslationProvider?, holdsPaste: Bool) {
+    private func startRetry(
+        recordID: UUID,
+        using provider: TranslationProvider?,
+        openAIProfileID: UUID?,
+        holdsPaste: Bool
+    ) {
         guard pipelineState.acceptsNewRun,
               let record = history.records.first(where: { $0.id == recordID }),
               record.canRetry,
-              let resolvedProvider = provider ?? record.provider,
-              let (configuration, inputText) = RunConfigurationBuilder.retry(
-                  transformation: record.transformation, transcript: record.transcript, output: record.output,
-                  provider: resolvedProvider, activeWorkflow: settings.activeWorkflow, glossary: settings.glossaryList,
-                  dictation: settings.dictationOptions(input: .voice, provider: resolvedProvider)
-              ) else {
+              let resolvedProvider = provider ?? record.provider else {
+            return
+        }
+        let resolvedProfileID = provider == nil ? record.openAIProfileID : openAIProfileID
+        guard let (configuration, inputText) = RunConfigurationBuilder.retry(
+            transformation: record.transformation,
+            transcript: record.transcript,
+            output: record.output,
+            provider: resolvedProvider,
+            openAIProfileID: resolvedProfileID,
+            activeWorkflow: settings.activeWorkflow,
+            glossary: settings.glossaryList,
+            dictation: settings.dictationOptions(input: .voice, provider: resolvedProvider)
+        ) else {
             return
         }
 
@@ -749,6 +791,8 @@ final class AppState {
             settings: settings,
             holdsPaste: holdsPaste,
             activities: processActivity,
+            isVoiceInput: false,
+            providerSnapshot: providerSnapshot(for: configuration),
             forcesMemoryOnlyHistory: history.isMemoryOnly(id: record.id)
         )
         beginRun(run, state: .translating)
@@ -796,7 +840,7 @@ final class AppState {
             holdsPaste: true,
             activities: processActivity,
             isVoiceInput: false,
-            providerSnapshot: transformerProvider.snapshot(for: provider),
+            providerSnapshot: providerSnapshot(for: configuration),
             forcesMemoryOnlyHistory: history.isMemoryOnly(id: record.id)
         )
         beginRun(run, state: .translating)
@@ -833,6 +877,7 @@ final class AppState {
                     if case .transcribeOnly? = activeRun?.configuration.purpose { return nil }
                     return provider ?? activeRun?.configuration.provider
                 }(),
+                openAIProfileID: activeRun?.configuration.openAIProfileID,
                 duration: outcome == .success ? activeRun?.releasedAt.map { released in
                     let elapsed = released.duration(to: recordingClock.now).components
                     return Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
@@ -937,7 +982,7 @@ final class AppState {
                 message: message,
                 recordID: record.id,
                 allowsTranscriptFallback: record.canUseTranscriptFallback,
-                allowsRetry: record.canRetryWithOriginalProvider
+                allowsRetry: settings.canRetryWithOriginalProvider(for: record)
             )
         } else {
             feedback.notifyError(message: message)

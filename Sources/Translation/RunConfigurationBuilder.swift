@@ -39,6 +39,7 @@ enum RunConfigurationBuilder {
             dictationLocaleID: workflow.dictationLocaleID,
             instruction: instruction,
             provider: inputs.provider,
+            openAIProfileID: inputs.provider == .openAICompatible ? workflow.openAIProfileID : nil,
             transformation: snapshot(for: workflow, instruction: snapshotInstruction,
                                      isContextual: workflow.input == .selection || instructionContext != nil),
             purpose: purpose,
@@ -72,6 +73,7 @@ enum RunConfigurationBuilder {
             dictationLocaleID: active.dictationLocaleID,
             instruction: "",
             provider: active.provider,
+            openAIProfileID: active.openAIProfileID,
             transformation: .revision(adjustment: "", instruction: ""),
             purpose: .revision(base: base),
             speechVocabulary: active.speechVocabulary,
@@ -93,6 +95,7 @@ enum RunConfigurationBuilder {
             dictationLocaleID: configuration.dictationLocaleID,
             instruction: instruction,
             provider: configuration.provider,
+            openAIProfileID: configuration.openAIProfileID,
             transformation: .revision(adjustment: adjustment, instruction: instruction),
             purpose: configuration.purpose,
             contextText: configuration.contextText,
@@ -110,7 +113,7 @@ enum RunConfigurationBuilder {
     /// text to transform, or nil when a revision record lost its captured base.
     static func retry(
         transformation: TransformationSnapshot, transcript: String, output: String?,
-        provider: TranslationProvider, activeWorkflow: Workflow,
+        provider: TranslationProvider, openAIProfileID: UUID? = nil, activeWorkflow: Workflow,
         glossary: GlossaryList, dictation: DictationOptions
     ) -> (configuration: RunConfiguration, inputText: String)? {
         let inputText: String
@@ -163,6 +166,7 @@ enum RunConfigurationBuilder {
             dictationLocaleID: activeWorkflow.dictationLocaleID,
             instruction: instruction,
             provider: provider,
+            openAIProfileID: provider == .openAICompatible ? openAIProfileID : nil,
             transformation: snapshot,
             purpose: purpose
         )
@@ -190,6 +194,7 @@ enum RunConfigurationBuilder {
             dictationLocaleID: workflow.dictationLocaleID,
             instruction: instruction,
             provider: provider,
+            openAIProfileID: provider == .openAICompatible ? workflow.openAIProfileID : nil,
             transformation: snapshot(for: workflow, instruction: instruction, isContextual: false),
             purpose: .dictation,
             speechVocabulary: [],

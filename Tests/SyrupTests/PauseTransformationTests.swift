@@ -67,6 +67,25 @@ struct PauseTransformationPolicyTests {
         #expect(!local.snapshot(for: .openAICompatible).permitsUnfinalizedInput)
         #expect(local.snapshot(for: .appleOnDevice).permitsUnfinalizedInput)
         #expect(!local.snapshot(for: .codexCLI).permitsUnfinalizedInput)
+
+        // Named profiles compute permitsUnfinalizedInput from their own resolved URL and ignore Debug env overrides.
+        let localProfile = ProviderProfile(
+            name: "Local Ollama",
+            baseURL: "http://127.0.0.1:11434/v1",
+            modelName: "llama3.2"
+        )
+        let remoteProfile = ProviderProfile(
+            name: "Remote Cloud",
+            baseURL: "https://remote.example.test/v1",
+            modelName: "cloud-model"
+        )
+        #expect(settings.addProviderProfile(localProfile))
+        #expect(settings.addProviderProfile(remoteProfile))
+        settings.baseURL = "http://localhost:1234/v1"
+
+        #expect(remote.snapshot(for: .openAICompatible, openAIProfileID: localProfile.id).permitsUnfinalizedInput)
+        #expect(!local.snapshot(for: .openAICompatible, openAIProfileID: remoteProfile.id).permitsUnfinalizedInput)
+        #expect(!local.snapshot(for: .openAICompatible, openAIProfileID: UUID()).permitsUnfinalizedInput)
     }
 
     @MainActor @Test func preferenceDefaultsOffAndPersistsAsBool() {

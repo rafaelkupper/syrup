@@ -79,11 +79,56 @@ struct HistoryReprocessingTests {
             workflow: voicePolish, provider: .appleOnDevice, glossary: glossary, dictation: .off
         ))
         #expect(polishConfig.deliveryOverride == .copyOnly)
+        #expect(polishConfig.openAIProfileID == nil)
         #expect(polishConfig.transformation == .polish(
             workflowName: "Polish",
             intensity: .heavy,
             toneInstruction: TonePreset.friendly.instruction()
         ))
+
+        let profileID = UUID()
+        let profiledWorkflow = Workflow(
+            id: UUID(), name: "Fast Polish",
+            kind: .polish(intensity: .light, tonePreset: .neutral, customToneText: ""),
+            dictationLocaleID: "en-US", translationProvider: .openAICompatible,
+            openAIProfileID: profileID
+        )
+        let openAIReprocess = try #require(RunConfigurationBuilder.reprocess(
+            workflow: profiledWorkflow, provider: .openAICompatible, glossary: glossary, dictation: .off
+        ))
+        #expect(openAIReprocess.openAIProfileID == profileID)
+        let nonOpenAIReprocess = try #require(RunConfigurationBuilder.reprocess(
+            workflow: profiledWorkflow, provider: .appleOnDevice, glossary: glossary, dictation: .off
+        ))
+        #expect(nonOpenAIReprocess.openAIProfileID == nil)
+
+        let openAIConfig = RunConfigurationBuilder.configuration(for: RunInputs(
+            workflow: profiledWorkflow, provider: .openAICompatible, glossary: glossary, dictation: .off, speechVocabulary: []
+        ))
+        #expect(openAIConfig.openAIProfileID == profileID)
+        let mismatchedInputsConfig = RunConfigurationBuilder.configuration(for: RunInputs(
+            workflow: profiledWorkflow, provider: .appleOnDevice, glossary: glossary, dictation: .off, speechVocabulary: []
+        ))
+        #expect(mismatchedInputsConfig.openAIProfileID == nil)
+
+        let retryWithProfile = try #require(RunConfigurationBuilder.retry(
+            transformation: .translation(targetLanguage: "English", toneInstruction: ""),
+            transcript: "ola", output: nil, provider: .openAICompatible, openAIProfileID: profileID,
+            activeWorkflow: profiledWorkflow, glossary: glossary, dictation: .off
+        ))
+        #expect(retryWithProfile.configuration.openAIProfileID == profileID)
+        let retryDefaultIgnoresActiveProfile = try #require(RunConfigurationBuilder.retry(
+            transformation: .translation(targetLanguage: "English", toneInstruction: ""),
+            transcript: "ola", output: nil, provider: .openAICompatible, openAIProfileID: nil,
+            activeWorkflow: profiledWorkflow, glossary: glossary, dictation: .off
+        ))
+        #expect(retryDefaultIgnoresActiveProfile.configuration.openAIProfileID == nil)
+        let retryNonOpenAIClearsProfile = try #require(RunConfigurationBuilder.retry(
+            transformation: .translation(targetLanguage: "English", toneInstruction: ""),
+            transcript: "ola", output: nil, provider: .appleOnDevice, openAIProfileID: profileID,
+            activeWorkflow: profiledWorkflow, glossary: glossary, dictation: .off
+        ))
+        #expect(retryNonOpenAIClearsProfile.configuration.openAIProfileID == nil)
     }
 
     @Test

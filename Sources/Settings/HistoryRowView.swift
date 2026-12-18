@@ -202,14 +202,18 @@ struct HistoryRowView: View {
 
     @ViewBuilder
     private var retryMenuItems: some View {
-        if record.canRetryWithOriginalProvider {
+        if state.settings.canRetryWithOriginalProvider(for: record) {
             Button("Retry \(record.transformation.displayName)") {
                 state.retryFromSettings(recordID: record.id)
             }
         }
-        ForEach(state.settings.offeredProviders().filter { $0 != record.provider }) { provider in
-            Button("Use \(provider.displayName)") {
-                state.retryFromSettings(recordID: record.id, using: provider)
+        ForEach(state.settings.retryTargets(for: record)) { target in
+            Button("Use \(target.label)") {
+                state.retryFromSettings(
+                    recordID: record.id,
+                    using: target.provider,
+                    openAIProfileID: target.openAIProfileID
+                )
             }
         }
     }
@@ -284,7 +288,13 @@ struct HistoryRowView: View {
             record.finishedAt.formatted(date: .abbreviated, time: .shortened),
         ]
         if let provider = record.provider {
-            parts.append(provider.displayName)
+            if provider == .openAICompatible,
+               let profileID = record.openAIProfileID,
+               let profile = state.settings.providerProfileList.profile(id: profileID) {
+                parts.append(profile.displayName)
+            } else {
+                parts.append(provider.displayName)
+            }
         } else if record.isTranscribeOnly {
             parts.append("on this Mac")
         }

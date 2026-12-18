@@ -15,6 +15,7 @@ struct DictationRecord: Identifiable, Equatable, Sendable, Codable {
     let transformation: TransformationSnapshot
     let outcome: Outcome
     let provider: TranslationProvider?
+    let openAIProfileID: UUID?
     /// Seconds from releasing the hotkey to the clipboard write. Nil for runs without a release, and for history saved by older builds.
     let duration: TimeInterval?
     /// True only when this record came from a local Transcribe-only run (not a contextual workflow with an unknown provider).
@@ -28,6 +29,7 @@ struct DictationRecord: Identifiable, Equatable, Sendable, Codable {
         transformation: TransformationSnapshot,
         outcome: Outcome,
         provider: TranslationProvider? = nil,
+        openAIProfileID: UUID? = nil,
         duration: TimeInterval? = nil,
         isTranscribeOnly: Bool? = nil
     ) {
@@ -38,6 +40,7 @@ struct DictationRecord: Identifiable, Equatable, Sendable, Codable {
         self.transformation = transformation
         self.outcome = outcome
         self.provider = provider
+        self.openAIProfileID = provider == .openAICompatible ? openAIProfileID : nil
         self.duration = duration
         self.isTranscribeOnly = (isTranscribeOnly ?? true) && Self.matchesTranscribeShape(
             outcome: outcome,
@@ -78,6 +81,12 @@ struct DictationRecord: Identifiable, Equatable, Sendable, Codable {
 
     var canRetryWithOriginalProvider: Bool {
         canRetry && provider != nil
+    }
+
+    func canRetryWithOriginalProvider(in profiles: ProviderProfileList) -> Bool {
+        guard canRetryWithOriginalProvider else { return false }
+        guard let openAIProfileID else { return true }
+        return profiles.profile(id: openAIProfileID) != nil
     }
 
     var copyableOutput: String? {
@@ -141,6 +150,8 @@ extension DictationRecord {
         transformation = try container.decode(TransformationSnapshot.self, forKey: .transformation)
         outcome = try container.decode(Outcome.self, forKey: .outcome)
         provider = try container.decodeProviderIfPresent(forKey: .provider)
+        let decodedProfileID = try container.decodeIfPresent(UUID.self, forKey: .openAIProfileID)
+        openAIProfileID = provider == .openAICompatible ? decodedProfileID : nil
         duration = try container.decodeIfPresent(TimeInterval.self, forKey: .duration)
         let hasRawProviderKey = container.contains(.provider)
         let explicitTranscribeOnly = try container.decodeIfPresent(Bool.self, forKey: .isTranscribeOnly)
