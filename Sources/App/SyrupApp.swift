@@ -87,6 +87,15 @@ private struct MenuBarLabel: View {
                     try? await Task.sleep(for: .seconds(3_600))
                 }
             }
+            .task(id: state.settings.speechModelIdleTimeout) {
+                guard let interval = state.settings.speechModelIdleTimeout.interval else { return }
+                state.unloadIdleSpeechModels(after: interval)
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(60), tolerance: .seconds(10))
+                    guard !Task.isCancelled else { break }
+                    state.unloadIdleSpeechModels(after: interval)
+                }
+            }
     }
 }
 

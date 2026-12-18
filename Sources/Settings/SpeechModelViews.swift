@@ -1,5 +1,46 @@
 import SwiftUI
 
+/// Pure status copy for speech model rows and workflow editors.
+enum SpeechModelStatusCopy {
+    static func statusLabel(state: SpeechModelState, unloadedWhileIdle: Bool) -> String? {
+        switch state {
+        case .ready:
+            "Ready"
+        case .downloaded:
+            unloadedWhileIdle ? "Unloaded, loads on next use" : "Downloaded"
+        case .unsupported, .notDownloaded, .downloading, .loading, .failed:
+            nil
+        }
+    }
+
+    static func workflowCaption(
+        engine: SpeechEngine,
+        state: SpeechModelState?,
+        unloadedWhileIdle: Bool,
+        allUnsupported: Bool,
+        onlyAppleAvailable: Bool
+    ) -> String {
+        if allUnsupported {
+            return "\(engine.tagline). Downloads need a Mac with Apple silicon."
+        }
+        if onlyAppleAvailable {
+            return "\(engine.tagline). No download supports this language."
+        }
+        switch state {
+        case .ready:
+            return engine.isStreaming
+                ? "\(engine.displayName) is ready and shows its own live words."
+                : "\(engine.displayName) is ready. Apple shows the live words."
+        case .downloaded:
+            return unloadedWhileIdle
+                ? "Unloaded to save memory. The next dictation uses Apple speech while \(engine.displayName) reloads."
+                : "\(engine.displayName) is downloaded and will load when needed."
+        default:
+            return engine.tagline
+        }
+    }
+}
+
 /// Download, progress, ready state, and delete for one speech model.
 struct SpeechModelControls: View {
     @Bindable var model: SpeechModelManager
@@ -38,10 +79,31 @@ struct SpeechModelControls: View {
                 Text("Loading…")
                     .foregroundStyle(.secondary)
             }
-        case .downloaded, .ready:
+        case .downloaded:
             HStack(spacing: 8) {
-                Text(model.state == .ready ? "Ready" : "Downloaded")
-                    .foregroundStyle(.secondary)
+                if let label = SpeechModelStatusCopy.statusLabel(
+                    state: model.state,
+                    unloadedWhileIdle: model.unloadedWhileIdle
+                ) {
+                    Text(label)
+                        .foregroundStyle(.secondary)
+                }
+                Button("Load") {
+                    model.loadIfDownloaded()
+                }
+                Button("Delete", role: .destructive) {
+                    model.remove()
+                }
+            }
+        case .ready:
+            HStack(spacing: 8) {
+                if let label = SpeechModelStatusCopy.statusLabel(
+                    state: model.state,
+                    unloadedWhileIdle: model.unloadedWhileIdle
+                ) {
+                    Text(label)
+                        .foregroundStyle(.secondary)
+                }
                 Button("Delete", role: .destructive) {
                     model.remove()
                 }

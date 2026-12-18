@@ -738,3 +738,101 @@ struct WorkflowDeliveryUITests {
         #expect(settings.workflow(id: active.id).kind == translateKind)
     }
 }
+
+struct SpeechModelStatusCopyTests {
+    @Test func statusLabelCoversEveryStateAndIdleUnloadFlag() {
+        #expect(SpeechModelStatusCopy.statusLabel(state: .ready, unloadedWhileIdle: false) == "Ready")
+        #expect(SpeechModelStatusCopy.statusLabel(state: .ready, unloadedWhileIdle: true) == "Ready")
+        #expect(SpeechModelStatusCopy.statusLabel(state: .downloaded, unloadedWhileIdle: false) == "Downloaded")
+        #expect(SpeechModelStatusCopy.statusLabel(state: .downloaded, unloadedWhileIdle: true) == "Unloaded, loads on next use")
+
+        let unlabeled: [SpeechModelState] = [
+            .unsupported,
+            .notDownloaded,
+            .downloading(0.5),
+            .loading,
+            .failed("Download failed."),
+        ]
+        for state in unlabeled {
+            #expect(SpeechModelStatusCopy.statusLabel(state: state, unloadedWhileIdle: false) == nil)
+            #expect(SpeechModelStatusCopy.statusLabel(state: state, unloadedWhileIdle: true) == nil)
+        }
+    }
+
+    @Test func workflowCaptionCoversHardwareLanguageReadyDownloadedAndFallbackStates() {
+        // Apple silicon requirement takes precedence.
+        #expect(
+            SpeechModelStatusCopy.workflowCaption(
+                engine: .apple,
+                state: nil,
+                unloadedWhileIdle: false,
+                allUnsupported: true,
+                onlyAppleAvailable: true
+            ) == "\(SpeechEngine.apple.tagline). Downloads need a Mac with Apple silicon."
+        )
+
+        // Language with no downloadable model.
+        #expect(
+            SpeechModelStatusCopy.workflowCaption(
+                engine: .apple,
+                state: nil,
+                unloadedWhileIdle: false,
+                allUnsupported: false,
+                onlyAppleAvailable: true
+            ) == "\(SpeechEngine.apple.tagline). No download supports this language."
+        )
+
+        // Ready streaming vs batch engines.
+        #expect(
+            SpeechModelStatusCopy.workflowCaption(
+                engine: .nemotronStreaming,
+                state: .ready,
+                unloadedWhileIdle: false,
+                allUnsupported: false,
+                onlyAppleAvailable: false
+            ) == "Nemotron Streaming 3.5 is ready and shows its own live words."
+        )
+        #expect(
+            SpeechModelStatusCopy.workflowCaption(
+                engine: .parakeetUltra,
+                state: .ready,
+                unloadedWhileIdle: false,
+                allUnsupported: false,
+                onlyAppleAvailable: false
+            ) == "Parakeet Ultra is ready. Apple shows the live words."
+        )
+
+        // Downloaded: idle-unloaded vs waiting to load.
+        #expect(
+            SpeechModelStatusCopy.workflowCaption(
+                engine: .parakeetUltra,
+                state: .downloaded,
+                unloadedWhileIdle: true,
+                allUnsupported: false,
+                onlyAppleAvailable: false
+            ) == "Unloaded to save memory. The next dictation uses Apple speech while Parakeet Ultra reloads."
+        )
+        #expect(
+            SpeechModelStatusCopy.workflowCaption(
+                engine: .parakeetUltra,
+                state: .downloaded,
+                unloadedWhileIdle: false,
+                allUnsupported: false,
+                onlyAppleAvailable: false
+            ) == "Parakeet Ultra is downloaded and will load when needed."
+        )
+
+        // Other states and built-in Apple fall back to engine tagline.
+        for state: SpeechModelState? in [nil, .notDownloaded, .downloading(0.3), .loading, .failed("err"), .unsupported] {
+            #expect(
+                SpeechModelStatusCopy.workflowCaption(
+                    engine: .parakeetUltra,
+                    state: state,
+                    unloadedWhileIdle: false,
+                    allUnsupported: false,
+                    onlyAppleAvailable: false
+                ) == SpeechEngine.parakeetUltra.tagline
+            )
+        }
+    }
+}

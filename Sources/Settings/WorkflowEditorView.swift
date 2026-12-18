@@ -30,7 +30,7 @@ struct WorkflowEditorView: View {
         .onAppear {
             if workflow.input == .voice {
                 assetManager.prepareSelectedLocale(workflow.dictationLocaleID)
-                speechModels.manager(for: workflow.speechEngine)?.loadIfDownloaded()
+                speechModels.manager(for: workflow.speechEngine)?.prepareIfDownloaded()
             }
         }
     }
@@ -116,7 +116,7 @@ struct WorkflowEditorView: View {
                     Text("Speech model")
                     Text(speechModelCaption)
                 }
-                if let model = speechModels.manager(for: workflow.speechEngine), model.state != .ready, model.state != .downloaded {
+                if let model = speechModels.manager(for: workflow.speechEngine), model.state != .ready {
                     LabeledContent {
                         SpeechModelControls(model: model)
                     } label: {
@@ -147,18 +147,14 @@ struct WorkflowEditorView: View {
 
     private var speechModelCaption: String {
         let engine = workflow.speechEngine
-        if speechModels.manager(for: .parakeetUltra)?.state == .unsupported {
-            return "\(engine.tagline). Downloads need a Mac with Apple silicon."
-        }
-        if bindings.availableSpeechEngines == [.apple] {
-            return "\(engine.tagline). No download supports this language."
-        }
-        if let state = speechModels.manager(for: engine)?.state, state == .ready || state == .downloaded {
-            return engine.isStreaming
-                ? "\(engine.displayName) is ready and shows its own live words."
-                : "\(engine.displayName) is ready. Apple shows the live words."
-        }
-        return engine.tagline
+        let manager = speechModels.manager(for: engine)
+        return SpeechModelStatusCopy.workflowCaption(
+            engine: engine,
+            state: manager?.state,
+            unloadedWhileIdle: manager?.unloadedWhileIdle == true,
+            allUnsupported: speechModels.manager(for: .parakeetUltra)?.state == .unsupported,
+            onlyAppleAvailable: bindings.availableSpeechEngines == [.apple]
+        )
     }
 
     // MARK: - Output

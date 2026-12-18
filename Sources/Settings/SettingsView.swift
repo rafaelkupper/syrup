@@ -123,6 +123,11 @@ struct SettingsView: View {
         .onChange(of: settings.workflowList) { _, _ in
             workflowChangeHandler()
         }
+        .onChange(of: settings.speechModelIdleTimeout) { _, timeout in
+            if timeout == .never {
+                state.warmBoundSpeechModelsOnDemand()
+            }
+        }
     }
 
     private func tab(
