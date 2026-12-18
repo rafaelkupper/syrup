@@ -81,6 +81,12 @@ private struct MenuBarLabel: View {
                     try? await Task.sleep(for: .seconds(86_400))
                 }
             }
+            .task {
+                while !Task.isCancelled {
+                    state.history.prune()
+                    try? await Task.sleep(for: .seconds(3_600))
+                }
+            }
     }
 }
 
@@ -192,7 +198,11 @@ extension AppState {
         return AppState(
             settings: settings,
             transcriberAssetManager: transcriberAssetManager,
-            history: HistoryStore(persistenceEnabled: settings.persistHistory),
+            history: HistoryStore(
+                capacity: settings.historyLimits.capacity,
+                retentionDays: settings.historyLimits.retentionDays,
+                persistenceEnabled: settings.persistHistory
+            ),
             keychainStore: keychainStore,
             audioRecorder: AudioRecorder(settings: settings),
             transcriber: AppleTranscriber(assetManager: transcriberAssetManager),

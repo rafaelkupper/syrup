@@ -190,6 +190,12 @@ final class ResultActions {
         pendingPasteID = nil
     }
 
+    /// Stops a Paste Last waiting on a record that was removed or pruned.
+    func handleRecordsRemoved(_ ids: Set<UUID>) {
+        guard ids.isEmpty == false else { return }
+        cancelPendingPaste()
+    }
+
     /// Pastes the last result where automatic paste would. Accessibility serves only opt-in automatic
     /// paste, so with automatic paste off this copies the result, like Copy Last.
     func pasteLastResult() async {

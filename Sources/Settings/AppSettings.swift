@@ -192,6 +192,33 @@ final class AppSettings {
             userDefaults.set(persistHistory, forKey: Self.persistHistoryKey)
         }
     }
+    private var storedHistoryCapacity: Int
+    /// Changes only through `PrivacyOptIns`, so the live history store updates with it.
+    fileprivate(set) var historyCapacity: Int {
+        get { storedHistoryCapacity }
+        set {
+            let normalized = HistoryLimits.normalizedCapacity(newValue)
+            storedHistoryCapacity = normalized
+            userDefaults.set(normalized, forKey: Self.historyCapacityKey)
+        }
+    }
+    private var storedHistoryRetentionDays: Int
+    /// Changes only through `PrivacyOptIns`, so the live history store updates with it.
+    fileprivate(set) var historyRetentionDays: Int {
+        get { storedHistoryRetentionDays }
+        set {
+            let normalized = HistoryLimits.normalizedRetentionDays(newValue)
+            storedHistoryRetentionDays = normalized
+            userDefaults.set(normalized, forKey: Self.historyRetentionDaysKey)
+        }
+    }
+    var historyLimits: HistoryLimits {
+        if persistHistory {
+            HistoryLimits(capacity: historyCapacity, retentionDays: historyRetentionDays)
+        } else {
+            HistoryLimits(capacity: HistoryStore.defaultCapacity, retentionDays: 0)
+        }
+    }
     var showRecordingCue: Bool {
         didSet {
             userDefaults.set(showRecordingCue, forKey: Self.showRecordingCueKey)
@@ -293,6 +320,13 @@ final class AppSettings {
         self.preferFastTranscription = userDefaults.object(forKey: Self.preferFastTranscriptionKey) as? Bool ?? false
         self.transformsOnPause = userDefaults.object(forKey: Self.transformsOnPauseKey) as? Bool ?? false
         self.persistHistory = userDefaults.object(forKey: Self.persistHistoryKey) as? Bool ?? false
+        self.storedHistoryCapacity = HistoryLimits.normalizedCapacity(
+            Self.storedInteger(forKey: Self.historyCapacityKey, in: userDefaults)
+                ?? HistoryLimits.defaultPersistedCapacity
+        )
+        self.storedHistoryRetentionDays = HistoryLimits.normalizedRetentionDays(
+            Self.storedInteger(forKey: Self.historyRetentionDaysKey, in: userDefaults) ?? 0
+        )
         self.showRecordingCue = userDefaults.object(forKey: Self.showRecordingCueKey) as? Bool ?? true
         self.includeCommonTechTerms = userDefaults.object(forKey: Self.includeCommonTechTermsKey) as? Bool ?? true
         self.showLiveTranscript = userDefaults.object(forKey: Self.showLiveTranscriptKey) as? Bool ?? true
@@ -365,6 +399,8 @@ final class AppSettings {
     private static let markClipboardTransientKey = "markClipboardTransient"
     private static let streamingDeliveryEnabledKey = "streamingDeliveryEnabled"
     private static let persistHistoryKey = "persistHistory"
+    private static let historyCapacityKey = "historyCapacity"
+    private static let historyRetentionDaysKey = "historyRetentionDays"
     private static let showRecordingCueKey = "showRecordingCue"
     private static let includeCommonTechTermsKey = "includeCommonTechTerms"
     private static let showLiveTranscriptKey = "showLiveTranscript"
@@ -404,6 +440,14 @@ final class AppSettings {
     static func normalizedSoundVolume(_ value: Double?) -> Double {
         guard let value, value.isFinite else { return defaultSoundVolume }
         return min(max(value, 0.0), 1.0)
+    }
+
+    private static func storedInteger(forKey key: String, in userDefaults: UserDefaults) -> Int? {
+        guard let number = userDefaults.object(forKey: key) as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID() else {
+            return nil
+        }
+        return number.intValue
     }
 
     private static func resolvedDictationLocaleID(in userDefaults: UserDefaults) -> String {
@@ -901,6 +945,23 @@ final class PrivacyOptIns {
             }
             return
         }
-        if await history.setPersistenceEnabled(isEnabled) { settings.persistHistory = isEnabled }
+        if await history.setPersistenceEnabled(isEnabled) {
+            settings.persistHistory = isEnabled
+            history.setLimits(settings.historyLimits)
+        }
+    }
+
+    func setHistoryCapacity(_ capacity: Int) {
+        settings.historyCapacity = capacity
+        if settings.persistHistory {
+            history?.setLimits(settings.historyLimits)
+        }
+    }
+
+    func setHistoryRetentionDays(_ days: Int) {
+        settings.historyRetentionDays = days
+        if settings.persistHistory {
+            history?.setLimits(settings.historyLimits)
+        }
     }
 }

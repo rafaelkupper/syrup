@@ -227,6 +227,9 @@ final class AppState {
 
         status.source = self
         results.host = self
+        history.onRecordsRemoved = { [weak results] removedIDs in
+            results?.handleRecordsRemoved(removedIDs)
+        }
         if let appFeedback = feedback as? AppFeedback {
             appFeedback.actionHandler = self
         }
