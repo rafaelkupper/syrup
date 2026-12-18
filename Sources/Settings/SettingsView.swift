@@ -7,6 +7,7 @@ struct SettingsView: View {
     let state: AppState
     @Bindable var settings: AppSettings
     let updates: UpdateController
+    let microphones: MicrophoneList
     @Bindable var assetManager: TranscriberAssetManager
     let speechModels: SpeechModelCatalog
     @Bindable var history: HistoryStore
@@ -43,7 +44,11 @@ struct SettingsView: View {
                 )
             }
             tab(.dictation) {
-                DictationSettingsPane(settings: settings, shortcutChangeHandler: workflowChangeHandler)
+                DictationSettingsPane(
+                    settings: settings,
+                    microphones: microphones,
+                    shortcutChangeHandler: workflowChangeHandler
+                )
             }
             tab(.delivery) {
                 DeliverySettingsPane(

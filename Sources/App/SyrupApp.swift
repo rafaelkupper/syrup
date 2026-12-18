@@ -55,6 +55,7 @@ private struct MenuBarLabel: View {
     @Environment(\.openSettings) private var openSettings
     let state: AppState
     let delegate: SyrupAppDelegate
+    let microphones: MicrophoneList
 
     var body: some View {
         Image(systemName: state.menuBarSymbol)
@@ -73,12 +74,20 @@ private struct MenuBarLabel: View {
                     await state.prepareForTermination()
                 }
             }
+            .task {
+                microphones.startMonitoring()
+                defer { microphones.stopMonitoring() }
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(86_400))
+                }
+            }
     }
 }
 
 struct SyrupApp: App {
     @NSApplicationDelegateAdaptor(SyrupAppDelegate.self) private var appDelegate
     @State private var appState: AppState
+    @State private var microphones = MicrophoneList()
     @State private var settingsNavigation = SettingsNavigation()
     private let speechModels: SpeechModelCatalog
     private let updates: UpdateController
@@ -128,10 +137,11 @@ struct SyrupApp: App {
             MenuBarView(
                 updates: updates,
                 state: appState,
+                microphones: microphones,
                 settingsNavigation: settingsNavigation
             )
         } label: {
-            MenuBarLabel(state: appState, delegate: appDelegate)
+            MenuBarLabel(state: appState, delegate: appDelegate, microphones: microphones)
         }
 
         Settings {
@@ -139,6 +149,7 @@ struct SyrupApp: App {
                 state: appState,
                 settings: appState.settings,
                 updates: updates,
+                microphones: microphones,
                 assetManager: appState.transcriberAssetManager,
                 speechModels: speechModels,
                 history: appState.history,

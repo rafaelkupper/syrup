@@ -18,6 +18,22 @@ struct ActiveWorkflowBindings {
 
     private static let menuTonePresets = TonePreset.allCases.filter { $0 != .custom }
 
+    var showsDictationLocale: Bool {
+        state.settings.activeWorkflow.input == .voice
+    }
+
+    var showsTranslationOptions: Bool {
+        if case .translation = state.settings.activeWorkflow.kind { true } else { false }
+    }
+
+    var microphone: Binding<String> {
+        Binding {
+            state.settings.selectedMicrophoneID
+        } set: { newID in
+            state.settings.selectedMicrophoneID = newID
+        }
+    }
+
     var workflow: Binding<UUID> {
         Binding {
             state.settings.workflowList.activeWorkflowID
@@ -162,5 +178,31 @@ struct ActiveWorkflowBindings {
             return ""
         }
         return tonePreset.instruction(customText: customToneText)
+    }
+}
+
+/// Builds deduplicated microphone picker choices shared by the menu bar and Settings.
+enum MicrophoneChoices {
+    static let systemDefaultTitle = "System default"
+    static let checkingTitle = "Checking microphone…"
+    static let missingTitle = "Missing microphone"
+
+    static func choices(devices: [AudioInputDevice]?, selectedID: String) -> [MenuChoice<String>] {
+        var uniqueDevices: [AudioInputDevice] = []
+        var seenIDs: Set<String> = []
+        for device in devices ?? [] {
+            guard device.id.isEmpty == false, seenIDs.insert(device.id).inserted else { continue }
+            uniqueDevices.append(device)
+        }
+
+        var result = [MenuChoice(value: "", title: systemDefaultTitle)]
+        if selectedID.isEmpty == false, seenIDs.contains(selectedID) == false {
+            result.append(MenuChoice(
+                value: selectedID,
+                title: devices == nil ? checkingTitle : missingTitle
+            ))
+        }
+        result.append(contentsOf: uniqueDevices.map { MenuChoice(value: $0.id, title: $0.name) })
+        return result
     }
 }

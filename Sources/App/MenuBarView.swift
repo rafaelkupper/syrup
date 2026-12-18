@@ -6,6 +6,7 @@ struct MenuBarView: View {
     @Environment(\.openSettings) private var openSettings
     let updates: UpdateController
     let state: AppState
+    let microphones: MicrophoneList
     let settingsNavigation: SettingsNavigation
 
     var body: some View {
@@ -13,8 +14,27 @@ struct MenuBarView: View {
 
         Picker("Workflow", selection: controls.workflow) { controls.workflowOptions }
 
-        if case .translation = state.settings.activeWorkflow.kind {
+        Picker("Microphone", selection: controls.microphone) {
+            ForEach(
+                MicrophoneChoices.choices(devices: microphones.devices, selectedID: state.settings.selectedMicrophoneID),
+                id: \.value
+            ) { choice in
+                Text(choice.title)
+                    .tag(choice.value)
+            }
+        }
+
+        if microphones.isMonitoringDeviceChanges == false {
+            Button("Refresh Microphones") {
+                microphones.refresh()
+            }
+        }
+
+        if controls.showsDictationLocale {
             Picker("Dictation", selection: controls.dictationLocale) { controls.dictationLocaleOptions }
+        }
+
+        if controls.showsTranslationOptions {
             Picker("Target", selection: controls.targetLanguage) { controls.targetLanguageOptions }
             Picker("Tone", selection: controls.toneInstruction) { controls.toneOptions }
         }
