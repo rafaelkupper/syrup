@@ -943,10 +943,13 @@ struct AppSettingsTests {
         #expect(try keychain.hasSecret(for: .profile(otherProfile.id)))
         #expect(cleanReloaded.providerProfileList.profile(id: otherProfile.id) != nil)
 
-        // Refuses deletion when providerProfilesV1 has a newer-version blob without deleting the profile's secret.
+        // Refuses add, update, and deletion when providerProfilesV1 has a newer-version blob without deleting the profile's secret.
         userDefaults.set(spacedWorkflows, forKey: "workflowListV3")
         let futureProfiles = Data(#"{"version":99,"profiles":"newer"}"#.utf8)
         userDefaults.set(futureProfiles, forKey: "providerProfilesV1")
+        #expect(cleanReloaded.providerProfilesAreEditable == false)
+        #expect(cleanReloaded.addProviderProfile(ProviderProfile(name: "Blocked", baseURL: "https://example.com/v1", modelName: "m")) == false)
+        #expect(cleanReloaded.updateProviderProfile(otherProfile) == false)
         #expect(try cleanReloaded.deleteProviderProfile(id: otherProfile.id, keychainStore: keychain) == false)
         #expect(try keychain.hasSecret(for: .profile(otherProfile.id)))
     }

@@ -80,12 +80,10 @@ final class KeychainStore: @unchecked Sendable {
         case .defaultServer:
             fileURL
         case .profile(let id):
-            directoryURL
-                .appendingPathComponent(
-                    Self.safePathComponent("profile-\(id.uuidString.lowercased())"),
-                    isDirectory: false
-                )
-                .appendingPathExtension("secret")
+            directoryURL.appending(
+                path: Self.safePathComponent("profile-\(id.uuidString.lowercased())") + ".secret",
+                directoryHint: .notDirectory
+            )
         }
     }
 

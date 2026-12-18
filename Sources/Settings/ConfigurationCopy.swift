@@ -26,10 +26,12 @@ enum ConfigurationCopy {
 
     static func importSuccessAlert(for summary: ConfigurationImportSummary) -> Alert {
         var message = "Imported \(countSummary(for: summary))."
-        if summary.profilesNeedingKeysCount == 1 {
-            message += " 1 imported provider profile has no saved API key yet — add it in Models if its server requires one."
-        } else if summary.profilesNeedingKeysCount > 1 {
-            message += " \(summary.profilesNeedingKeysCount) imported provider profiles have no saved API keys yet — add them in Models if their servers require one."
+        if summary.profilesNeedingKeysCount > 0 {
+            if summary.profilesNeedingKeysCount == 1 {
+                message += " 1 imported provider profile has no saved API key yet — add it in Models if its server requires one."
+            } else {
+                message += " \(summary.profilesNeedingKeysCount) imported provider profiles have no saved API keys yet — add them in Models if their servers require one."
+            }
         }
         return Alert(title: "Configuration imported", message: message)
     }

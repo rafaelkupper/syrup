@@ -173,6 +173,7 @@ struct AppStateProfileTests {
             transformer: FakeTextTransformer(.success("Hello world")),
             permitsUnfinalizedInput: true
         )
+        let paster = SpyAutoPaster()
         let state = AppState.fixture(
             settings: settings,
             history: history,
@@ -181,7 +182,7 @@ struct AppStateProfileTests {
             transformerProvider: tracker,
             pasteboard: SpyPasteboard(),
             feedback: SpyFeedback(),
-            autoPaster: SpyAutoPaster(),
+            autoPaster: paster,
             maximumRecordingDurationNanoseconds: 0,
             recordingClock: FastForwardClock()
         )
@@ -205,17 +206,21 @@ struct AppStateProfileTests {
         #expect(history.records.first?.provider == .openAICompatible)
         #expect(history.records.first?.openAIProfileID == nil)
 
-        // 3. Explicit alternate retry from Settings with profileB uses profileB.
+        // 3. Explicit alternate retry from Settings with profileB uses profileB and holds paste even when auto-paste is on.
+        settings.autoPasteEnabled = true
         state.retryFromSettings(recordID: failedOnA.id, using: .openAICompatible, openAIProfileID: profileB.id)
         await settleRun(state)
 
+        #expect(paster.pasteCount == 0)
         #expect(tracker.requested.last?.provider == .openAICompatible)
         #expect(tracker.requested.last?.profileID == profileB.id)
         #expect(history.records.first?.openAIProfileID == profileB.id)
 
-        // 4. Explicit alternate retry with non-OpenAI provider clears profileID.
+        // 4. Explicit alternate retry with non-OpenAI provider clears profileID and still holds paste.
         state.retryFromSettings(recordID: failedOnA.id, using: .appleOnDevice, openAIProfileID: profileB.id)
         await settleRun(state)
+
+        #expect(paster.pasteCount == 0)
 
         #expect(tracker.requested.last?.provider == .appleOnDevice)
         #expect(tracker.requested.last?.profileID == nil)

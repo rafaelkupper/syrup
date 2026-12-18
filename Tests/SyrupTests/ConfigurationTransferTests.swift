@@ -20,11 +20,13 @@ struct ConfigurationTransferTests {
     func roundTripTransfersAll31PortablePreferencesAnd4BlobsWhilePreservingExcludedKeysAndSecrets() async throws {
         let (sourceDefaults, sourceSuite) = try makeDefaults("ConfigExportSource")
         let (targetDefaults, targetSuite) = try makeDefaults("ConfigImportTarget")
-        let (keychain, secretDir) = makeKeychain("ConfigTransferSecrets")
+        let (sourceKeychain, sourceSecretDir) = makeKeychain("ConfigTransferSourceSecrets")
+        let (targetKeychain, targetSecretDir) = makeKeychain("ConfigTransferTargetSecrets")
         defer {
             sourceDefaults.removePersistentDomain(forName: sourceSuite)
             targetDefaults.removePersistentDomain(forName: targetSuite)
-            try? FileManager.default.removeItem(at: secretDir)
+            try? FileManager.default.removeItem(at: sourceSecretDir)
+            try? FileManager.default.removeItem(at: targetSecretDir)
         }
 
         let source = AppSettings(userDefaults: sourceDefaults, defaultMicrophoneIDProvider: { "source-mic" })
@@ -46,8 +48,10 @@ struct ConfigurationTransferTests {
         // Save runtime-generated opaque canary tokens to prove secrets never leak into exports or defaults.
         let defaultCanary = "canary-\(UUID().uuidString)"
         let profileCanary = "canary-\(UUID().uuidString)"
-        try keychain.save(defaultCanary, for: .defaultServer)
-        try keychain.save(profileCanary, for: .profile(profileA.id))
+        try sourceKeychain.save(defaultCanary, for: .defaultServer)
+        try sourceKeychain.save(profileCanary, for: .profile(profileA.id))
+        // Target only has profileA's saved key (no default server key, so importing a new default baseURL is safe).
+        try targetKeychain.save(profileCanary, for: .profile(profileA.id))
 
         let polishWorkflow = Workflow(
             id: UUID(),
@@ -76,7 +80,7 @@ struct ConfigurationTransferTests {
         source.successSound = .sonar
         source.targetLanguage = "Japanese"
         source.customToneText = "Keep it terse."
-        source.baseURL = "https://api.openai.com/v1"
+        source.baseURL = "https://custom.example.com/v1"
         source.modelName = "gpt-4.1-mini"
         source.codexModel = "gpt-5.4-mini"
         source.claudeModel = "opus"
@@ -153,7 +157,7 @@ struct ConfigurationTransferTests {
         #expect(target.configurationImportGeneration == 0)
 
         let decoded = try ConfigurationCodec.decode(exportedData)
-        let summary = try target.applyConfiguration(decoded, keychainStore: keychain)
+        let summary = try target.applyConfiguration(decoded, keychainStore: targetKeychain)
 
         #expect(summary == ConfigurationImportSummary(
             workflowCount: 2,
@@ -179,7 +183,7 @@ struct ConfigurationTransferTests {
             #expect(instance.successSound == .sonar)
             #expect(instance.targetLanguage == "Japanese")
             #expect(instance.customToneText == "Keep it terse.")
-            #expect(instance.baseURL == "https://api.openai.com/v1")
+            #expect(instance.baseURL == "https://custom.example.com/v1")
             #expect(instance.modelName == "gpt-4.1-mini")
             #expect(instance.codexModel == "gpt-5.4-mini")
             #expect(instance.claudeModel == "opus")

@@ -141,6 +141,13 @@ struct ConfigurationCodecTests {
     func encodeAndDecodeRoundTripPreservesAll31PreferencesBlobsAndEmptyReplacementDrafts() throws {
         let config = sampleConfiguration(includePolish: true)
         let data = try ConfigurationCodec.encode(config)
+        let encodedText = String(decoding: data, as: UTF8.self)
+        #expect(encodedText.contains("\n"))
+        let formatRange = try #require(encodedText.range(of: "\"format\""))
+        let glossaryRange = try #require(encodedText.range(of: "\"glossaryList\""))
+        let preferencesRange = try #require(encodedText.range(of: "\"preferences\""))
+        #expect(formatRange.lowerBound < glossaryRange.lowerBound)
+        #expect(glossaryRange.lowerBound < preferencesRange.lowerBound)
         let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
 
         // Exact top-level keys and exact 31 preference keys.
@@ -166,7 +173,11 @@ struct ConfigurationCodecTests {
         #expect(decoded.replacementList.replacements.count == 2)
         #expect(decoded.replacementList.replacements[1] == Correction(heard: "", replacement: ""))
 
-        // Explicit version 4 without Polish is also valid and preserved.
+        // Explicit version 3 (baseVersion) and version 4 without Polish are both valid and preserved.
+        let v3NoPolish = sampleConfiguration(workflowVersion: 3, includePolish: false)
+        let decodedV3 = try ConfigurationCodec.decode(try ConfigurationCodec.encode(v3NoPolish))
+        #expect(decodedV3.workflowList.version == 3)
+
         let v4NoPolish = sampleConfiguration(workflowVersion: 4, includePolish: false)
         let decodedV4 = try ConfigurationCodec.decode(try ConfigurationCodec.encode(v4NoPolish))
         #expect(decodedV4.workflowList.version == 4)
@@ -195,9 +206,11 @@ struct ConfigurationCodecTests {
             Issue.record("Expected polish workflow")
         }
         #expect(decodedDefaults.workflowList.workflows[0].input == .voice)
+        #expect(decodedDefaults.workflowList.workflows[0].includeSelectionContext == false)
         #expect(decodedDefaults.workflowList.workflows[0].speechEngine == .apple)
         #expect(decodedDefaults.workflowList.workflows[0].deliveryOverride == .inherit)
         #expect(decodedDefaults.workflowList.workflows[0].corrections.isEmpty)
+        #expect(decodedDefaults.workflowList.workflows[1].kind == .transcribeOnly(cleanup: true, spokenSymbols: false))
     }
 
     // MARK: - Bounded file reading
@@ -224,6 +237,7 @@ struct ConfigurationCodecTests {
         // Exact boundary passes; 1 byte over fails with .tooLarge.
         let exact = try ConfigurationCodec.decode(fileAt: validFile, maximumBytes: encoded.count)
         #expect(exact == config)
+        #expect(try ConfigurationCodec.encode(config, maximumBytes: encoded.count) == encoded)
         #expect(throws: ConfigurationCodecError.tooLarge) {
             _ = try ConfigurationCodec.decode(fileAt: validFile, maximumBytes: encoded.count - 1)
         }
@@ -745,17 +759,87 @@ struct ConfigurationCodecTests {
             preferences: base.preferences
         ))
 
-        // Exact cap boundary for profiles (100) succeeds.
+        // Exact cap boundaries succeed for all 7 collection limits.
         let exactProfiles = (0..<ConfigurationCodec.maximumProfiles).map { index in
             ProviderProfile(name: "P\(index)", baseURL: "https://example.com/v1", modelName: "m")
         }
-        let atCap = PortableConfiguration(
+        let atProfileCap = PortableConfiguration(
             workflowList: WorkflowList(workflows: [singleWorkflow]),
             glossaryList: GlossaryList(),
             replacementList: ReplacementList(),
             providerProfiles: ProviderProfileList(profiles: exactProfiles),
             preferences: base.preferences
         )
-        #expect(try ConfigurationCodec.decode(try ConfigurationCodec.encode(atCap)).providerProfiles.profiles.count == 100)
+        #expect(try ConfigurationCodec.decode(try ConfigurationCodec.encode(atProfileCap)).providerProfiles.profiles.count == 100)
+
+        let exactWorkflows = (0..<ConfigurationCodec.maximumWorkflows).map { index in
+            Workflow(
+                id: UUID(), name: "W\(index)", kind: .transcribeOnly(cleanup: true),
+                dictationLocaleID: "en-US", translationProvider: nil
+            )
+        }
+        try ConfigurationCodec.validate(PortableConfiguration(
+            workflowList: WorkflowList(workflows: exactWorkflows),
+            glossaryList: GlossaryList(),
+            replacementList: ReplacementList(),
+            providerProfiles: ProviderProfileList(),
+            preferences: base.preferences
+        ))
+
+        let exactRoutes = Dictionary(
+            uniqueKeysWithValues: (0..<ConfigurationCodec.maximumAppRoutes).map { ("com.example.app\($0)", singleWorkflow.id) }
+        )
+        try ConfigurationCodec.validate(PortableConfiguration(
+            workflowList: WorkflowList(workflows: [singleWorkflow], appRouting: exactRoutes),
+            glossaryList: GlossaryList(),
+            replacementList: ReplacementList(),
+            providerProfiles: ProviderProfileList(),
+            preferences: base.preferences
+        ))
+
+        let exactTerms = (0..<ConfigurationCodec.maximumGlossaryTerms).map { GlossaryTerm(term: "Term\($0)") }
+        try ConfigurationCodec.validate(PortableConfiguration(
+            workflowList: WorkflowList(workflows: [singleWorkflow]),
+            glossaryList: GlossaryList(terms: exactTerms),
+            replacementList: ReplacementList(),
+            providerProfiles: ProviderProfileList(),
+            preferences: base.preferences
+        ))
+
+        let exactReplacements = (0..<ConfigurationCodec.maximumReplacements).map { Correction(heard: "h\($0)", replacement: "r\($0)") }
+        try ConfigurationCodec.validate(PortableConfiguration(
+            workflowList: WorkflowList(workflows: [singleWorkflow]),
+            glossaryList: GlossaryList(),
+            replacementList: ReplacementList(replacements: exactReplacements),
+            providerProfiles: ProviderProfileList(),
+            preferences: base.preferences
+        ))
+
+        let workflowAtCorrectionCap = Workflow(
+            id: UUID(), name: "Exact Corrections", kind: .transcribeOnly(cleanup: true),
+            dictationLocaleID: "en-US", translationProvider: nil,
+            corrections: (0..<ConfigurationCodec.maximumWorkflowCorrections).map { Correction(heard: "a\($0)", replacement: "b\($0)") }
+        )
+        try ConfigurationCodec.validate(PortableConfiguration(
+            workflowList: WorkflowList(workflows: [workflowAtCorrectionCap]),
+            glossaryList: GlossaryList(),
+            replacementList: ReplacementList(),
+            providerProfiles: ProviderProfileList(),
+            preferences: base.preferences
+        ))
+
+        let termsAtMishearingCap = (0..<20).map { group in
+            GlossaryTerm(
+                term: "Group\(group)",
+                mishearings: (0..<1000).map { "m\(group)_\($0)" }
+            )
+        }
+        try ConfigurationCodec.validate(PortableConfiguration(
+            workflowList: WorkflowList(workflows: [singleWorkflow]),
+            glossaryList: GlossaryList(terms: termsAtMishearingCap),
+            replacementList: ReplacementList(),
+            providerProfiles: ProviderProfileList(),
+            preferences: base.preferences
+        ))
     }
 }
