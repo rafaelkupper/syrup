@@ -436,7 +436,8 @@ final class AppSettings {
             input: workflow.input,
             includeSelectionContext: workflow.includeSelectionContext,
             speechEngine: workflow.speechEngine,
-            corrections: workflow.corrections
+            corrections: workflow.corrections,
+            deliveryOverride: workflow.deliveryOverride
         )
         if duplicate.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             duplicate.name = "Workflow Copy"
@@ -540,6 +541,14 @@ final class AppSettings {
 
     func provider(for workflow: Workflow) -> TranslationProvider {
         workflow.translationProvider ?? translationProvider
+    }
+
+    func pastesResult(workflowID: UUID) -> Bool {
+        workflow(id: workflowID).deliveryOverride.resolvesPaste(global: autoPasteEnabled)
+    }
+
+    var pastesForAnyWorkflow: Bool {
+        workflowList.workflows.contains { $0.deliveryOverride.resolvesPaste(global: autoPasteEnabled) }
     }
 
     func dictationOptions(for workflow: Workflow) -> DictationOptions {

@@ -91,9 +91,10 @@ final class PipelineRun {
         self.configuration = configuration
         self.triggerWorkflowID = triggerWorkflowID
         self.triggeredAt = triggeredAt
+        let pastes = configuration.deliveryOverride.resolvesPaste(global: settings.autoPasteEnabled) && !holdsPaste
         hotkeyMode = settings.hotkeyMode
-        autoPasteEnabled = settings.autoPasteEnabled && holdsPaste == false
-        streamingDeliveryEnabled = settings.streamingDeliveryEnabled
+        autoPasteEnabled = pastes
+        streamingDeliveryEnabled = pastes && settings.streamingDeliveryEnabled
         showRecordingCue = settings.showRecordingCue
         showLiveTranscript = settings.showLiveTranscript
         preferFastTranscription = settings.preferFastTranscription
@@ -106,7 +107,7 @@ final class PipelineRun {
         pauseAudio = pauseTransformationEligible ? PauseAudioCapture() : nil
         lastLoudAt = triggeredAt
         transformationInstruction = configuration.instruction
-        smartSpacingEnabled = settings.smartSpacingEnabled && settings.autoPasteEnabled && holdsPaste == false
+        smartSpacingEnabled = pastes && settings.smartSpacingEnabled
         // The fit shapes the clipboard too, so it does not need automatic paste. Onboarding's Taste page
         // holds paste while Syrup itself is frontmost, and there is no editor to fit.
         matchesSentenceAtCaret = settings.matchesSentenceAtCaret && holdsPaste == false

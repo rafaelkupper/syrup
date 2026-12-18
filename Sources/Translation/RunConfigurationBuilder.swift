@@ -34,6 +34,7 @@ enum RunConfigurationBuilder {
         }
         return RunConfiguration(
             workflowID: workflow.id,
+            deliveryOverride: workflow.deliveryOverride,
             workflowName: workflow.name,
             dictationLocaleID: workflow.dictationLocaleID,
             instruction: instruction,
@@ -66,6 +67,7 @@ enum RunConfigurationBuilder {
     static func revision(of active: RunConfiguration, base: String) -> RunConfiguration {
         RunConfiguration(
             workflowID: active.workflowID,
+            deliveryOverride: active.deliveryOverride,
             workflowName: active.workflowName,
             dictationLocaleID: active.dictationLocaleID,
             instruction: "",
@@ -86,6 +88,7 @@ enum RunConfigurationBuilder {
         let instruction = revisionInstruction(adjustment: adjustment, glossaryBlock: glossaryBlock)
         return RunConfiguration(
             workflowID: configuration.workflowID,
+            deliveryOverride: configuration.deliveryOverride,
             workflowName: configuration.workflowName,
             dictationLocaleID: configuration.dictationLocaleID,
             instruction: instruction,
@@ -147,6 +150,7 @@ enum RunConfigurationBuilder {
         }
         let configuration = RunConfiguration(
             workflowID: activeWorkflow.id,
+            deliveryOverride: activeWorkflow.deliveryOverride,
             workflowName: snapshot.displayName,
             dictationLocaleID: activeWorkflow.dictationLocaleID,
             instruction: instruction,

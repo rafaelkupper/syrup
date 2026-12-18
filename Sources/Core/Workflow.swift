@@ -43,6 +43,25 @@ enum WorkflowInput: String, Equatable, Sendable, Codable {
     case selection
 }
 
+enum WorkflowDeliveryOverride: String, Codable, Hashable, Sendable, CaseIterable {
+    case inherit = "default"
+    case paste = "paste"
+    case copyOnly = "copyOnly"
+
+    init(from decoder: any Decoder) throws {
+        let rawValue = try decoder.singleValueContainer().decode(String.self)
+        self = Self(rawValue: rawValue) ?? .inherit
+    }
+
+    func resolvesPaste(global: Bool) -> Bool {
+        switch self {
+        case .inherit: global
+        case .paste: true
+        case .copyOnly: false
+        }
+    }
+}
+
 struct Workflow: Identifiable, Equatable, Sendable, Codable {
     let id: UUID
     var name: String
@@ -57,6 +76,7 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
     }
     var corrections: [Correction] = []
     var speechEngine: SpeechEngine = .apple
+    var deliveryOverride: WorkflowDeliveryOverride = .inherit
 
     init(
         id: UUID,
@@ -67,7 +87,8 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
         input: WorkflowInput = .voice,
         includeSelectionContext: Bool = false,
         speechEngine: SpeechEngine = .apple,
-        corrections: [Correction] = []
+        corrections: [Correction] = [],
+        deliveryOverride: WorkflowDeliveryOverride = .inherit
     ) {
         self.id = id
         self.name = name
@@ -78,6 +99,7 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
         self.includeSelectionContext = includeSelectionContext
         self.corrections = corrections
         self.speechEngine = speechEngine
+        self.deliveryOverride = deliveryOverride
         normalizeInput()
     }
 
@@ -95,6 +117,10 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
         ) ?? false
         speechEngine = try container.decodeIfPresent(SpeechEngine.self, forKey: .speechEngine) ?? .apple
         corrections = try container.decodeIfPresent([Correction].self, forKey: .corrections) ?? []
+        deliveryOverride = try container.decodeIfPresent(
+            WorkflowDeliveryOverride.self,
+            forKey: .deliveryOverride
+        ) ?? .inherit
         normalizeInput()
     }
 
@@ -119,6 +145,7 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
         case includeSelectionContext
         case speechEngine
         case corrections
+        case deliveryOverride
     }
 }
 
@@ -215,19 +242,22 @@ struct WorkflowTemplate: Identifiable, Equatable, Sendable {
     let kind: WorkflowKind
     let input: WorkflowInput
     let includeSelectionContext: Bool
+    let deliveryOverride: WorkflowDeliveryOverride
 
     init(
         id: String,
         name: String,
         kind: WorkflowKind,
         input: WorkflowInput = .voice,
-        includeSelectionContext: Bool = false
+        includeSelectionContext: Bool = false,
+        deliveryOverride: WorkflowDeliveryOverride = .inherit
     ) {
         self.id = id
         self.name = name
         self.kind = kind
         self.input = input
         self.includeSelectionContext = includeSelectionContext
+        self.deliveryOverride = deliveryOverride
     }
 
     func workflow(dictationLocaleID: String) -> Workflow {
@@ -238,7 +268,8 @@ struct WorkflowTemplate: Identifiable, Equatable, Sendable {
             dictationLocaleID: dictationLocaleID,
             translationProvider: nil,
             input: input,
-            includeSelectionContext: includeSelectionContext
+            includeSelectionContext: includeSelectionContext,
+            deliveryOverride: deliveryOverride
         )
     }
 
@@ -337,6 +368,7 @@ enum RunPurpose: Equatable, Sendable {
 
 struct RunConfiguration: Equatable, Sendable {
     let workflowID: UUID
+    let deliveryOverride: WorkflowDeliveryOverride
     let workflowName: String
     let dictationLocaleID: String
     let instruction: String
