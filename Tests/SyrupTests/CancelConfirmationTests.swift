@@ -176,7 +176,7 @@ struct CancelConfirmationTests {
         #expect(state.pipelineState == .idle)
         #expect(state.isConfirmingCancel == false)
         #expect(cue.cancelConfirmations.isEmpty)
-        await state.waitForPendingWork()
+        await cleanupRun(state)
     }
 
     @Test
@@ -187,7 +187,7 @@ struct CancelConfirmationTests {
         let state = makeCancelState(recorder: recorder, clock: clock, cue: cue)
 
         state.triggerPressed()
-        await eventually { recorder.startCount == 1 }
+        await eventually(timeout: .seconds(1)) { recorder.startCount == 1 }
         clock.advance(by: .seconds(30))
 
         // First Esc arms confirmation without stopping recording.
@@ -196,7 +196,7 @@ struct CancelConfirmationTests {
         #expect(state.isConfirmingCancel == true)
         #expect(state.menuBarSymbol == "escape")
         #expect(cue.cancelConfirmations == [true])
-        await eventually { clock.pendingSleeperCount == 1 }
+        await eventually(timeout: .seconds(1)) { clock.pendingSleeperCount == 1 }
 
         // Second Esc at +3.999s cancels and disarms cleanly.
         clock.advance(by: .milliseconds(3_999))
@@ -205,9 +205,9 @@ struct CancelConfirmationTests {
         #expect(state.isConfirmingCancel == false)
         #expect(state.menuBarSymbol == "waveform")
         #expect(cue.cancelConfirmations == [true, false])
-        let sleeperCancelled = await eventually { clock.cancelledSleeperCount == 1 }
+        let sleeperCancelled = await eventually(timeout: .seconds(1)) { clock.cancelledSleeperCount == 1 }
         #expect(sleeperCancelled)
-        await state.waitForPendingWork()
+        await cleanupRun(state)
     }
 
     @Test
@@ -218,15 +218,15 @@ struct CancelConfirmationTests {
         let state = makeCancelState(recorder: recorder, clock: clock, cue: cue)
 
         state.triggerPressed()
-        await eventually { recorder.startCount == 1 }
+        await eventually(timeout: .seconds(1)) { recorder.startCount == 1 }
         clock.advance(by: .seconds(30))
 
         state.escapePressed()
         #expect(state.isConfirmingCancel == true)
-        await eventually { clock.pendingSleeperCount == 1 }
+        await eventually(timeout: .seconds(1)) { clock.pendingSleeperCount == 1 }
 
         clock.advance(by: .seconds(4))
-        let disarmed = await eventually { state.isConfirmingCancel == false }
+        let disarmed = await eventually(timeout: .seconds(1)) { state.isConfirmingCancel == false }
         #expect(disarmed)
         #expect(state.pipelineState == .recording)
         #expect(state.menuBarSymbol == "waveform.badge.microphone")
@@ -238,8 +238,7 @@ struct CancelConfirmationTests {
         #expect(state.isConfirmingCancel == true)
         #expect(cue.cancelConfirmations == [true, false, true])
 
-        state.cancelRequested()
-        await state.waitForPendingWork()
+        await cleanupRun(state)
     }
 
     @Test
@@ -251,14 +250,14 @@ struct CancelConfirmationTests {
         let state = makeCancelState(recorder: recorder, clock: clock, cue: cue)
 
         state.triggerPressed()
-        await eventually { recorder.startCount == 1 }
+        await eventually(timeout: .seconds(1)) { recorder.startCount == 1 }
         clock.advanceTimeOnly(by: .seconds(30))
 
         // Arm window #1 (deadline = t + 34s).
         state.escapePressed()
         #expect(state.isConfirmingCancel == true)
         #expect(cue.cancelConfirmations == [true])
-        let firstSleeperRegistered = await eventually { clock.sleeperCount == 1 }
+        let firstSleeperRegistered = await eventually(timeout: .seconds(1)) { clock.sleeperCount == 1 }
         #expect(firstSleeperRegistered)
 
         // Jump to exact t + 34s WITHOUT waking sleeper #1.
@@ -269,7 +268,7 @@ struct CancelConfirmationTests {
         #expect(state.pipelineState == .recording)
         #expect(state.isConfirmingCancel == true)
         #expect(cue.cancelConfirmations == [true])
-        let secondRegisteredAndFirstCancelled = await eventually {
+        let secondRegisteredAndFirstCancelled = await eventually(timeout: .seconds(1)) {
             clock.cancelledIDs.count == 1 && clock.sleeperCount == 2
         }
         #expect(secondRegisteredAndFirstCancelled)
@@ -287,7 +286,7 @@ struct CancelConfirmationTests {
         #expect(state.pipelineState == .idle)
         #expect(state.isConfirmingCancel == false)
         #expect(cue.cancelConfirmations == [true, false])
-        await state.waitForPendingWork()
+        await cleanupRun(state)
     }
 
     @Test
@@ -298,15 +297,15 @@ struct CancelConfirmationTests {
         let state = makeCancelState(recorder: recorder, clock: clock, cue: cue)
 
         state.triggerPressed()
-        await eventually { recorder.startCount == 1 }
+        await eventually(timeout: .seconds(1)) { recorder.startCount == 1 }
         // Yield speech so releasing enters .releaseTail (pipelineState stays .recording).
         recorder.yield(dBFS: -10)
-        await eventually { state.activeRun?.lastLevelAt != nil }
+        await eventually(timeout: .seconds(1)) { state.activeRun?.lastLevelAt != nil }
 
         clock.advance(by: .seconds(35))
         state.escapePressed()
         #expect(state.isConfirmingCancel == true)
-        await eventually { clock.pendingSleeperCount == 1 }
+        await eventually(timeout: .seconds(1)) { clock.pendingSleeperCount == 1 }
 
         // Release enters .releaseTail: confirmation must disarm immediately even though pipelineState is still .recording.
         state.triggerReleased()
@@ -315,13 +314,13 @@ struct CancelConfirmationTests {
         #expect(state.isConfirmingCancel == false)
         #expect(state.menuBarSymbol == "waveform.badge.microphone")
         #expect(cue.cancelConfirmations == [true, false])
-        let cancelled = await eventually { clock.cancelledSleeperCount == 1 }
+        let cancelled = await eventually(timeout: .seconds(1)) { clock.cancelledSleeperCount == 1 }
         #expect(cancelled)
 
         // First Esc during .releaseTail cancels immediately.
         state.escapePressed()
         #expect(state.pipelineState == .idle)
-        await state.waitForPendingWork()
+        await cleanupRun(state)
     }
 
     @Test
@@ -345,16 +344,16 @@ struct CancelConfirmationTests {
                 cue: CancelConfirmationCueSpy()
             )
             state.triggerPressed()
-            await eventually { recorder.startCount == 1 }
+            await eventually(timeout: .seconds(1)) { recorder.startCount == 1 }
             recorder.yield(dBFS: -60)
-            await eventually { state.activeRun?.lastBufferWasQuiet == true }
+            await eventually(timeout: .seconds(1)) { state.activeRun?.lastBufferWasQuiet == true }
             clock.advance(by: .seconds(35))
             state.triggerReleased()
-            await eventually { state.pipelineState == .transcribing }
+            await eventually(timeout: .seconds(1)) { state.pipelineState == .transcribing }
 
             state.escapePressed()
             #expect(state.pipelineState == .idle)
-            await state.waitForPendingWork()
+            await cleanupRun(state)
         }
 
         // 3. Capturing run with run.failure != nil cancels on first Esc even after 30s.
@@ -363,13 +362,13 @@ struct CancelConfirmationTests {
             let recorder = LevelRecorder()
             let state = makeCancelState(recorder: recorder, clock: clock, cue: CancelConfirmationCueSpy())
             state.triggerPressed()
-            await eventually { recorder.startCount == 1 }
+            await eventually(timeout: .seconds(1)) { recorder.startCount == 1 }
             clock.advance(by: .seconds(35))
             state.activeRun?.failure = AudioRecordingError.audioBufferOverflow
 
             state.escapePressed()
             #expect(state.pipelineState == .idle)
-            await state.waitForPendingWork()
+            await cleanupRun(state)
         }
 
         // 4. Committed delivery ignores Esc.
@@ -394,17 +393,18 @@ struct CancelConfirmationTests {
                 captureDeliveryTarget: { _ in DeliveryTarget(checkCurrent: { true }) }
             )
             state.triggerPressed()
-            await eventually { recorder.startCount == 1 }
+            await eventually(timeout: .seconds(1)) { recorder.startCount == 1 }
             recorder.yield(dBFS: -60)
-            await eventually { state.activeRun?.lastBufferWasQuiet == true }
+            await eventually(timeout: .seconds(1)) { state.activeRun?.lastBufferWasQuiet == true }
             clock.advance(by: .seconds(35))
             state.triggerReleased()
-            await eventually { await sleeper.observedCallCount() == 1 }
+            await eventually(timeout: .seconds(1)) { await sleeper.observedCallCount() == 1 }
 
             state.escapePressed()
             #expect(state.pipelineState == .translating)
             await sleeper.resumeCall(0)
-            await eventually { state.pipelineState == .idle }
+            await eventually(timeout: .seconds(1)) { state.pipelineState == .idle }
+            await cleanupRun(state)
         }
     }
 
@@ -419,11 +419,11 @@ struct CancelConfirmationTests {
 
         // Hotkey .cancelDictation routes through escapePressed() and arms at >=30s.
         state.triggerPressed()
-        await eventually { recorder.startCount == 1 }
+        await eventually(timeout: .seconds(1)) { recorder.startCount == 1 }
         clock.advance(by: .seconds(35))
 
         registration.fireKeyDown(.cancelDictation)
-        let armed = await eventually { state.isConfirmingCancel == true }
+        let armed = await eventually(timeout: .seconds(1)) { state.isConfirmingCancel == true }
         #expect(armed)
         #expect(state.pipelineState == .recording)
 
@@ -431,8 +431,14 @@ struct CancelConfirmationTests {
         state.isHotkeyPaused = true
         #expect(state.pipelineState == .idle)
         #expect(state.isConfirmingCancel == false)
-        await state.waitForPendingWork()
+        await cleanupRun(state)
     }
+}
+
+@MainActor
+private func cleanupRun(_ state: AppState) async {
+    if state.pipelineState != .idle { state.cancelRequested() }
+    await state.waitForPendingWork()
 }
 
 @MainActor

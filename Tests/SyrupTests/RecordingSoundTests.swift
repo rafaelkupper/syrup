@@ -181,6 +181,7 @@ struct RecordingSoundTests {
         #expect(cancelled)
 
         clock.advance(by: .milliseconds(200))
+        if state.pipelineState != .idle { state.cancelRequested() }
         await state.waitForPendingWork()
         #expect(feedback.sounds.isEmpty)
     }
@@ -276,19 +277,20 @@ struct RecordingSoundTests {
             settings.hotkeyMode = .toggle
             settings.playStopSound = true
             let recorder = GatedFinishRecorder()
+            defer { recorder.completeFinish() }
             let clock = ManualRecordingClock()
             let feedback = SpyFeedback()
             let state = makeSoundState(settings: settings, recorder: recorder, feedback: feedback, clock: clock)
 
             state.triggerPressed()
-            await eventually { recorder.startCount == 1 }
+            await eventually(timeout: .seconds(1)) { recorder.startCount == 1 }
             let runID = try #require(state.activeRunID)
             state.triggerPressed()
             clock.advance(by: ReleaseTail.deadline)
-            await eventually { recorder.isFinishing }
+            await eventually(timeout: .seconds(1)) { recorder.isFinishing }
             state.recordingFailed(AudioRecordingError.audioBufferOverflow, runID: runID)
             recorder.completeFinish()
-            await eventually { state.pipelineState.isError }
+            await eventually(timeout: .seconds(1)) { state.pipelineState.isError }
             #expect(feedback.sounds.isEmpty)
         }
 

@@ -181,6 +181,7 @@ struct MenuInputTests {
     @Test func microphoneListCancelsSupersededScanAndKeepsNewestResult() async {
         let scan1Entered = Mutex(false)
         let releaseScan1 = DispatchSemaphore(value: 0)
+        defer { releaseScan1.signal() }
         let scan1ObservedCancelled = Mutex(false)
         let callCounter = Mutex(0)
 
@@ -201,17 +202,17 @@ struct MenuInputTests {
         let list = MicrophoneList(catalog: catalog, register: { _ in nil })
 
         list.refresh()
-        let entered = await eventually { scan1Entered.withLock { $0 } }
+        let entered = await eventually(timeout: .seconds(1)) { scan1Entered.withLock { $0 } }
         #expect(entered)
 
         // Trigger a second refresh while scan 1 is still blocked; scan 1 must be cancelled
         // and scan 2 must win even after scan 1 completes later.
         list.refresh()
-        let scan2Published = await eventually { list.devices == [Self.usbMic] }
+        let scan2Published = await eventually(timeout: .seconds(1)) { list.devices == [Self.usbMic] }
         #expect(scan2Published)
 
         releaseScan1.signal()
-        let scan1Checked = await eventually { scan1ObservedCancelled.withLock { $0 } }
+        let scan1Checked = await eventually(timeout: .seconds(1)) { scan1ObservedCancelled.withLock { $0 } }
         #expect(scan1Checked)
 
         // Give any stale MainActor hop a chance to land; devices must stay scan 2's result.
@@ -222,6 +223,7 @@ struct MenuInputTests {
     @Test func microphoneListStopMonitoringCancelsInFlightScan() async {
         let scanEntered = Mutex(false)
         let releaseScan = DispatchSemaphore(value: 0)
+        defer { releaseScan.signal() }
         let scanFinished = Mutex(false)
 
         let catalog = SequencedInputDeviceCatalog {
@@ -233,13 +235,13 @@ struct MenuInputTests {
 
         let list = MicrophoneList(catalog: catalog, register: { _ in { } })
         list.startMonitoring()
-        let entered = await eventually { scanEntered.withLock { $0 } }
+        let entered = await eventually(timeout: .seconds(1)) { scanEntered.withLock { $0 } }
         #expect(entered)
 
         list.stopMonitoring()
         releaseScan.signal()
 
-        let finished = await eventually { scanFinished.withLock { $0 } }
+        let finished = await eventually(timeout: .seconds(1)) { scanFinished.withLock { $0 } }
         #expect(finished)
         try? await Task.sleep(for: .milliseconds(20))
         #expect(list.devices == nil)
