@@ -124,6 +124,14 @@ enum HomeStatus {
         }
     }
 
+    static func processingLabel(for transformation: TransformationSnapshot?) -> String {
+        if case .polish = transformation {
+            "Polishing"
+        } else {
+            "Translating"
+        }
+    }
+
     static func attentionItems(_ inputs: Inputs) -> [AttentionItem] {
         var items: [AttentionItem] = []
         if inputs.usesVoice {

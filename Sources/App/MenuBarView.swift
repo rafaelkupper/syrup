@@ -36,7 +36,14 @@ struct MenuBarView: View {
 
         if controls.showsTranslationOptions {
             Picker("Target", selection: controls.targetLanguage) { controls.targetLanguageOptions }
-            Picker("Tone", selection: controls.toneInstruction) { controls.toneOptions }
+        }
+
+        if controls.showsPolishOptions {
+            Picker("Intensity", selection: controls.intensity) { controls.intensityOptions }
+        }
+
+        if controls.showsTone {
+            Picker("Tone", selection: controls.tonePreset) { controls.toneOptions }
         }
 
         Toggle("Pause Shortcuts", isOn: pauseHotkeyBinding)
@@ -140,7 +147,7 @@ struct MenuBarView: View {
         case .transcribing:
             "Transcribing"
         case .translating:
-            "Translating"
+            HomeStatus.processingLabel(for: state.activeRun?.configuration.transformation)
         case .error(let message):
             message
         }

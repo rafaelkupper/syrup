@@ -12,7 +12,7 @@ Writing from speech is slow when the desired output is not the raw transcript. Y
 
 1. User presses a global workflow hotkey (hold-to-talk or toggle, configurable).
 2. Voice workflows record and transcribe on-device; Selected text workflows capture the current selection and skip the microphone entirely.
-3. Translate and custom workflows send the finalized transcript or selected text to the chosen provider. Transcribe workflows skip transformation and optionally clean up fillers and spoken formatting locally. Voice transformation workflows may optionally attach the trigger-time selection as reference context.
+3. Translate, Polish, and custom workflows send the finalized transcript or selected text to the chosen provider. Transcribe workflows skip transformation and optionally clean up fillers and spoken formatting locally. Voice transformation workflows may optionally attach the trigger-time selection as reference context.
 4. The result lands on the clipboard and can optionally be pasted into the active app. With streaming delivery enabled, capable providers type into the pinned target as text arrives while the clipboard still updates once with the complete final result. The recording indicator also previews generated text without auto-paste. A subtle sound/icon change confirms it is ready.
 
 Releasing the key, or pressing it again in toggle mode, stops at once if the microphone was already quiet. Otherwise the microphone stays open until it hears quiet or 200 ms pass, so a word still being spoken at release is kept. In hold mode, a tap shorter than 300 ms is ignored without a sound, notification, or history entry. A provider setup error that appears before the tap ends is still shown, because the next dictation would fail the same way.
@@ -48,11 +48,12 @@ Recipe starts from this Mac's language and creates the first workflow. Choosing 
 | Fn key | Also dictate with Fn alone. With Hold to talk, hold it, or double-tap to start and double-tap again to stop. With Press to toggle, double-tap to start and tap once to stop. Needs no permission. Keyboards whose firmware keeps Fn to itself cannot use it | Off |
 | Microphone | System default or a specific macOS input device (switchable in Dictation settings and the menu bar dropdown with live hot-plug updates) | The built-in microphone on a Mac that has one, otherwise System default |
 | Target language | Any language (free text + common presets) | English |
-| Tone | Presets: Neutral, Professional, Casual, Friendly, Concise + custom prompt | Neutral |
+| Tone | Translate and Polish workflows: Neutral, Professional, Casual, Friendly, Concise + custom prompt | Neutral |
+| Polish intensity | Polish workflows: Light, Standard, or Heavy same-language cleanup | Standard |
 | Dictation language | Picker over the locales supported by on-device transcription (42 on macOS 26, incl. Português (Brasil) `pt-BR`); switchable in the menu bar dropdown for any Voice workflow | Português (Brasil) `pt-BR` |
 | Speech model | Per Voice workflow: Apple, or an opt-in download: Parakeet Ultra (25 languages, 632 MB), Parakeet Redux (25 languages, 220 MB), Nemotron Streaming 3.5 (28 languages, 640 MB), Parakeet Unified EN 0.6B (English, 595 MB), or Canary 180M Flash (English, German, Spanish, French, 256 MB) | Apple |
-| Handle self-corrections | Translate voice runs: "at 3, no wait, 4" becomes "at 4", and hesitation sounds are dropped. Not with Apple On-Device | Off |
-| Follow formatting commands | Translate voice runs: new line, new paragraph, make a list, numbered list, in quotes, open quote and close quote, period, comma, question mark, exclamation mark, in English and Portuguese. Not with Apple On-Device | Off |
+| Handle self-corrections | Translate and Polish voice runs: "at 3, no wait, 4" becomes "at 4", and hesitation sounds are dropped. Not with Apple On-Device | Off |
+| Follow formatting commands | Translate and Polish voice runs: new line, new paragraph, make a list, numbered list, in quotes, open quote and close quote, period, comma, question mark, exclamation mark, in English and Portuguese. Not with Apple On-Device | Off |
 | Keep usage stats | Word counts, speaking time, and app names for Home, on this Mac only | On |
 | Translation provider | OpenAI-compatible endpoint (base URL, model, API key), Apple On-Device, Codex CLI (path, model from the account's list), or Claude Code when installed (path, model, account folder) | OpenAI-compatible |
 | Workflows | Voice or Selected text input; Translate, Polish, Mail, Note, Write for Me, Reply Draft, Summarize, Prompt Writer, Transcribe, Summarize Selection, Translate Selection, Edit Selection by Voice, or custom one-shot instruction; per-workflow delivery override (Default, Paste, Copy only); drag to reorder | Translate (Voice) |
@@ -69,11 +70,11 @@ Recipe starts from this Mac's language and creates the first workflow. Choosing 
 | Lower other audio while recording | Turn the Mac's output down to 30% while recording, then restore it | Off |
 | Launch at login | macOS login item toggle | Off |
 
-The Translate workflow uses target-language and tone presets. Custom workflows use a user-authored instruction with an optional system-owned output contract: "Output only the result: no preamble, explanation, or quotes."
+The Translate workflow uses target-language and tone presets. The Polish workflow cleans up text in its original language without translating, using an intensity level (Light, Standard, or Heavy) and tone presets. Custom workflows use a user-authored instruction with an optional system-owned output contract: "Output only the result: no preamble, explanation, or quotes."
 
 ## Spoken edits and usage stats
 
-Translate voice runs can add two separate instructions to the default prompt, each with its own setting in a Translate workflow's Output section. The two settings apply to every Translate workflow whose provider can do them. Self-corrections keep only what the speaker settled on. Formatting commands apply line breaks, paragraphs, lists, and quotation marks, and the command words do not appear in the result. When the words are the subject of the sentence, as in "add a new paragraph to the contract", they are translated normally. The model decides which case applies, so results depend on the model. Custom instructions, Transcribe, Revise, and selected text never receive these instructions.
+Translate and Polish voice runs can add two separate instructions to the default prompt, each with its own setting in a Translate or Polish workflow's Output section. The two settings apply to every Translate and Polish workflow whose provider can do them. Self-corrections keep only what the speaker settled on. Formatting commands apply line breaks, paragraphs, lists, and quotation marks, and the command words do not appear in the result. When the words are the subject of the sentence, as in "add a new paragraph to the contract", Translate translates them normally and Polish keeps them as ordinary text in the speaker's language. The model decides which case applies, so results depend on the model. Custom instructions, Transcribe, Revise, and selected text never receive these instructions.
 
 They are advanced features, segmented by model:
 
@@ -95,7 +96,7 @@ The primary shortcut uses the workflow assigned to the frontmost app, or the act
 
 Each workflow, including Transcribe, can choose its own **Delivery** under **Output** and at the end of the workflow sentence on Home and in the editor: **Default** follows Delivery > **Paste into the active app**, **Paste** pastes even when the global switch is off, and **Copy only** never pastes even when the global switch is on. Delivery is frozen when a run starts; Revise and Retry follow the active workflow's delivery setting, onboarding's Taste page still holds paste while Syrup is in front, and **Paste last result** remains governed by the global **Paste into the active app** switch. Home and Delivery show the Accessibility warning whenever any workflow resolves to paste and Accessibility is missing, and Delivery's paste sub-options stay enabled while at least one workflow pastes.
 
-The `+` menu in Workflows offers 12 built-in templates: **Translate**, **Polish**, **Mail**, **Note**, **Write for Me**, **Reply Draft**, **Summarize**, **Prompt Writer**, **Transcribe**, **Summarize Selection**, **Translate Selection**, and **Edit Selection by Voice**. Drag rows in the Workflows list to reorder them; reordering persists without changing the active workflow, app routing, delivery overrides, or dedicated shortcuts.
+The `+` menu in Workflows offers 12 built-in templates: **Translate**, **Polish**, **Mail**, **Note**, **Write for Me**, **Reply Draft**, **Summarize**, **Prompt Writer**, **Transcribe**, **Summarize Selection**, **Translate Selection**, and **Edit Selection by Voice**. Newly created **Polish** workflows use the first-class Polish action (defaulting to Standard intensity and Neutral tone); existing saved custom workflows named Polish are left untouched. Drag rows in the Workflows list to reorder them; reordering persists without changing the active workflow, app routing, delivery overrides, or dedicated shortcuts.
 
 Models lists every speech model with accuracy and speed bars, language and live-text badges, the workflows that use it, and Download and Delete. Nemotron Streaming 3.5 and Parakeet Unified EN show their own words as you speak; Apple runs alongside them as the fallback. The bars come from synthetic clips, and real voices may differ. On those clips Parakeet Unified EN was the most accurate English streaming option, Nemotron was weaker than Apple on short Portuguese clips and stronger on long ones, and Canary was small and quick but less accurate than Parakeet in English. Apple stays the default. Canary can translate into English, but Syrup uses it only to transcribe; translation stays with your provider.
 
@@ -144,7 +145,7 @@ To prevent losing long dictations to an accidental tap, pressing Esc after 30 se
 
 ## Menu bar dropdown (quick controls)
 
-- Active workflow, global Microphone picker (with live hot-plug updates), inline Dictation language picker for any Voice workflow, and inline Target / Tone pickers for Translate workflows
+- Active workflow, global Microphone picker (with live hot-plug updates), inline Dictation language picker for any Voice workflow, inline Target picker for Translate workflows, inline Intensity picker for Polish workflows, and inline Tone picker for Translate and Polish workflows (preserving saved custom tone drafts when switching presets)
 - Add Glossary Term… quick capture, with eligible short single-line clipboard text pre-filled in the Glossary tab
 - Last result with re-copy/revise actions, plus recent history (click to re-copy or retry failures)
 - Pause/resume hotkey listening
@@ -183,7 +184,7 @@ Use **Paste last result** beside **Copy last result**, or bind its shortcut in t
 
 ## Spoken symbols in Transcribe
 
-Transcribe offers a separate **Replace spoken symbols** toggle, off by default, including in the built-in template. The toggle lists the English and Portuguese words that it always replaces, even in ordinary sentences. Enable it only when that replacement is intended. **Clean up fillers and spoken formatting** retains its previous behavior and works independently of symbols. Translate and custom workflows have no symbols option.
+Transcribe offers a separate **Replace spoken symbols** toggle, off by default, including in the built-in template. The toggle lists the English and Portuguese words that it always replaces, even in ordinary sentences. Enable it only when that replacement is intended. **Clean up fillers and spoken formatting** retains its previous behavior and works independently of symbols. Translate, Polish, and custom workflows have no symbols option.
 
 ## Smart spacing
 

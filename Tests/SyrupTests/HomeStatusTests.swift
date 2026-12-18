@@ -28,6 +28,16 @@ struct HomeStatusTests {
     }
 
     @Test
+    func processingLabelDistinguishesPolishFromOtherRuns() {
+        #expect(HomeStatus.processingLabel(for: .polish(workflowName: "Polish", intensity: .standard, toneInstruction: "")) == "Polishing")
+        #expect(HomeStatus.processingLabel(for: .translation(targetLanguage: "English", toneInstruction: "")) == "Translating")
+        #expect(HomeStatus.processingLabel(for: .custom(workflowName: "Mail", instruction: "Draft")) == "Translating")
+        #expect(HomeStatus.processingLabel(for: .revision(adjustment: "shorter", instruction: "Revise")) == "Translating")
+        #expect(HomeStatus.processingLabel(for: .contextual(workflowName: "Polish", instruction: "Polish")) == "Translating")
+        #expect(HomeStatus.processingLabel(for: nil) == "Translating")
+    }
+
+    @Test
     func polishWorkflowSummaryAndStyleMatchInputMode() {
         let localeName = TranscriberAssetManager.displayName(for: Locale(identifier: "en-US"))
         let voice = Workflow(
@@ -52,6 +62,27 @@ struct HomeStatusTests {
         #expect(voiceWithContext.summary == "Voice + selected text · Polish · Heavy · Concise")
         #expect(selection.summary == "Selected text · Polish · Light · Friendly")
         #expect(WorkflowStyle(voice.kind) == .polish)
+
+        let translateVoice = Workflow(
+            id: UUID(), name: "Translate",
+            kind: .translation(targetLanguage: "English", tonePreset: .neutral, customToneText: ""),
+            dictationLocaleID: "en-US", translationProvider: nil
+        )
+        let translateContext = Workflow(
+            id: UUID(), name: "Translate Context",
+            kind: .translation(targetLanguage: "English", tonePreset: .neutral, customToneText: ""),
+            dictationLocaleID: "en-US", translationProvider: nil,
+            input: .voice, includeSelectionContext: true
+        )
+        let translateSelection = Workflow(
+            id: UUID(), name: "Translate Selection",
+            kind: .translation(targetLanguage: "English", tonePreset: .neutral, customToneText: ""),
+            dictationLocaleID: "en-US", translationProvider: nil,
+            input: .selection
+        )
+        #expect(translateVoice.summary == "Voice · \(localeName) → English")
+        #expect(translateContext.summary == "Voice + selected text → English")
+        #expect(translateSelection.summary == "Selected text → English")
     }
 
     @Test

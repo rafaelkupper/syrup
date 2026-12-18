@@ -53,7 +53,7 @@ struct MenuInputTests {
 
     // MARK: - ActiveWorkflowBindings visibility & microphone binding
 
-    @Test func activeWorkflowBindingsShowDictationForAllVoiceWorkflowsAndTranslationOnlyForTranslate() {
+    @Test func activeWorkflowBindingsShowDictationForAllVoiceWorkflowsAndSplitTargetIntensityAndTone() {
         let settings = makeTestSettings()
         let state = makeState(settings: settings)
         let controls = ActiveWorkflowBindings(state: state)
@@ -61,21 +61,31 @@ struct MenuInputTests {
         // Default workflow is Translate (voice + translation).
         #expect(controls.showsDictationLocale == true)
         #expect(controls.showsTranslationOptions == true)
+        #expect(controls.showsPolishOptions == false)
+        #expect(controls.showsTone == true)
 
-        // Non-translation voice workflows (custom voice, transcribe-only, voice + selection context)
-        // still show Dictation, but hide Target and Tone.
+        // All voice templates show Dictation; Target is Translate-only, Intensity is Polish-only, Tone is Translate + Polish.
         for template in WorkflowTemplate.templates() where template.input == .voice {
             settings.addWorkflow(from: template)
             #expect(controls.showsDictationLocale == true, "Expected Dictation for \(template.name)")
-            if case .translation = template.kind {
+            switch template.kind {
+            case .translation:
                 #expect(controls.showsTranslationOptions == true)
-            } else {
-                #expect(controls.showsTranslationOptions == false, "Expected no Target/Tone for \(template.name)")
+                #expect(controls.showsPolishOptions == false)
+                #expect(controls.showsTone == true)
+            case .polish:
+                #expect(controls.showsTranslationOptions == false)
+                #expect(controls.showsPolishOptions == true)
+                #expect(controls.showsTone == true)
+            case .custom, .transcribeOnly:
+                #expect(controls.showsTranslationOptions == false)
+                #expect(controls.showsPolishOptions == false)
+                #expect(controls.showsTone == false)
             }
         }
 
-        // Selection-input workflow hides Dictation as well as Target/Tone.
-        let selectionWorkflow = Workflow(
+        // Selection-input custom workflow hides Dictation, Target, Intensity, and Tone.
+        let selectionCustom = Workflow(
             id: UUID(),
             name: "Rewrite Selection",
             kind: .custom(instruction: "Make clearer.", enforceOutputContract: true),
@@ -83,9 +93,99 @@ struct MenuInputTests {
             translationProvider: nil,
             input: .selection
         )
-        settings.workflowList = WorkflowList(workflows: [selectionWorkflow])
+        settings.workflowList = WorkflowList(workflows: [selectionCustom])
         #expect(controls.showsDictationLocale == false)
         #expect(controls.showsTranslationOptions == false)
+        #expect(controls.showsPolishOptions == false)
+        #expect(controls.showsTone == false)
+
+        // Selection-input Polish workflow hides Dictation and Target, but keeps Intensity and Tone.
+        let selectionPolish = Workflow(
+            id: UUID(),
+            name: "Polish Selection",
+            kind: .polish(intensity: .light, tonePreset: .concise, customToneText: ""),
+            dictationLocaleID: "en-US",
+            translationProvider: nil,
+            input: .selection
+        )
+        settings.workflowList = WorkflowList(workflows: [selectionPolish])
+        #expect(controls.showsDictationLocale == false)
+        #expect(controls.showsTranslationOptions == false)
+        #expect(controls.showsPolishOptions == true)
+        #expect(controls.showsTone == true)
+    }
+
+    @Test func activeWorkflowBindingsIntensityAndTonePreserveCustomDraftAcrossPresetSwitches() {
+        let settings = makeTestSettings()
+        let state = makeState(settings: settings)
+        let controls = ActiveWorkflowBindings(state: state)
+        let fixedPresets: [TonePreset] = [.neutral, .professional, .casual, .friendly, .concise]
+
+        // On Translate with empty custom draft: 5 fixed presets, intensity falls back to .standard and ignores writes.
+        #expect(controls.intensity.wrappedValue == .standard)
+        controls.intensity.wrappedValue = .heavy
+        #expect(settings.activeWorkflow.kind == .translation(targetLanguage: "English", tonePreset: .neutral, customToneText: ""))
+        #expect(controls.menuTonePresets == fixedPresets)
+        #expect(controls.tonePreset.wrappedValue == .neutral)
+
+        // Translate with .custom and empty draft still includes .custom in menuTonePresets.
+        settings.updateWorkflow(id: settings.activeWorkflow.id) {
+            $0.kind = .translation(targetLanguage: "English", tonePreset: .custom, customToneText: "")
+        }
+        #expect(controls.menuTonePresets == fixedPresets + [.custom])
+        #expect(controls.tonePreset.wrappedValue == .custom)
+
+        // Translate with saved custom draft preserves draft across switching to fixed preset and back.
+        settings.updateWorkflow(id: settings.activeWorkflow.id) {
+            $0.kind = .translation(targetLanguage: "English", tonePreset: .custom, customToneText: "Executive memo")
+        }
+        controls.tonePreset.wrappedValue = .casual
+        #expect(settings.activeWorkflow.kind == .translation(targetLanguage: "English", tonePreset: .casual, customToneText: "Executive memo"))
+        #expect(controls.menuTonePresets == fixedPresets + [.custom])
+        controls.tonePreset.wrappedValue = .custom
+        #expect(settings.activeWorkflow.kind == .translation(targetLanguage: "English", tonePreset: .custom, customToneText: "Executive memo"))
+
+        // On Polish: intensity updates preserve tone + draft, and tone switches preserve intensity + draft.
+        let polishWorkflow = Workflow(
+            id: UUID(),
+            name: "Polish",
+            kind: .polish(intensity: .standard, tonePreset: .neutral, customToneText: ""),
+            dictationLocaleID: "en-US",
+            translationProvider: nil
+        )
+        settings.workflowList = WorkflowList(workflows: [polishWorkflow])
+        #expect(controls.intensity.wrappedValue == .standard)
+        #expect(controls.menuTonePresets == fixedPresets)
+
+        settings.updateWorkflow(id: polishWorkflow.id) {
+            $0.kind = .polish(intensity: .light, tonePreset: .custom, customToneText: "Release notes")
+        }
+        #expect(controls.intensity.wrappedValue == .light)
+        #expect(controls.menuTonePresets == fixedPresets + [.custom])
+
+        controls.intensity.wrappedValue = .heavy
+        #expect(settings.activeWorkflow.kind == .polish(intensity: .heavy, tonePreset: .custom, customToneText: "Release notes"))
+
+        controls.tonePreset.wrappedValue = .friendly
+        #expect(settings.activeWorkflow.kind == .polish(intensity: .heavy, tonePreset: .friendly, customToneText: "Release notes"))
+        #expect(controls.menuTonePresets == fixedPresets + [.custom])
+
+        controls.tonePreset.wrappedValue = .custom
+        #expect(settings.activeWorkflow.kind == .polish(intensity: .heavy, tonePreset: .custom, customToneText: "Release notes"))
+
+        // On Custom workflow: menuTonePresets is empty and tonePreset falls back to .neutral without mutating.
+        let customWorkflow = Workflow(
+            id: UUID(),
+            name: "Custom",
+            kind: .custom(instruction: "Keep exact.", enforceOutputContract: true),
+            dictationLocaleID: "en-US",
+            translationProvider: nil
+        )
+        settings.workflowList = WorkflowList(workflows: [customWorkflow])
+        #expect(controls.menuTonePresets.isEmpty)
+        #expect(controls.tonePreset.wrappedValue == .neutral)
+        controls.tonePreset.wrappedValue = .concise
+        #expect(settings.activeWorkflow.kind == customWorkflow.kind)
     }
 
     @Test func activeWorkflowBindingsMicrophoneReadsAndWritesSelectedMicrophoneID() {
