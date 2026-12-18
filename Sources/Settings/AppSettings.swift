@@ -24,6 +24,7 @@ enum HotkeyMode: String, CaseIterable, Identifiable, Sendable {
 final class AppSettings {
     @ObservationIgnored private let userDefaults: UserDefaults
     @ObservationIgnored private let everydayWordChecker: @MainActor (String, String) -> Bool
+    @ObservationIgnored private var isApplyingConfiguration = false
     /// The only way to change `persistHistory`.
     @ObservationIgnored private(set) lazy var privacyOptIns = PrivacyOptIns(settings: self)
 
@@ -781,6 +782,202 @@ final class AppSettings {
         )
     }
 
+    var hasAnyNewerVersionBlob: Bool {
+        hasNewerVersionBlob(forKey: Self.workflowListKey, currentVersion: WorkflowList.currentVersion)
+            || hasNewerVersionBlob(forKey: Self.glossaryListKey, currentVersion: GlossaryList.currentVersion)
+            || hasNewerVersionBlob(forKey: Self.replacementListKey, currentVersion: ReplacementList.currentVersion)
+            || hasNewerVersionBlob(forKey: Self.providerProfilesKey, currentVersion: ProviderProfileList.currentVersion)
+    }
+
+    func portableConfiguration() throws -> PortableConfiguration {
+        guard hasAnyNewerVersionBlob == false else {
+            throw ConfigurationTransferError.protectedByNewerVersion
+        }
+        return PortableConfiguration(
+            workflowList: workflowList,
+            glossaryList: glossaryList,
+            replacementList: replacementList,
+            providerProfiles: providerProfileList,
+            preferences: PortablePreferences(
+                hotkeyMode: hotkeyMode.rawValue,
+                translationProvider: translationProvider.rawValue,
+                tonePreset: tonePreset.rawValue,
+                successSound: successSound.rawValue,
+                targetLanguage: targetLanguage,
+                customToneText: customToneText,
+                baseURL: baseURL,
+                modelName: modelName,
+                codexModel: codexModel,
+                claudeModel: claudeModel,
+                soundVolume: soundVolume,
+                maximumRecordingDurationSeconds: maximumRecordingDurationSeconds,
+                avoidBluetoothMicrophone: avoidBluetoothMicrophone,
+                dictateWithFnKey: dictateWithFnKey,
+                lowerOtherAudioWhileRecording: lowerOtherAudioWhileRecording,
+                preferFastTranscription: preferFastTranscription,
+                showRecordingCue: showRecordingCue,
+                showLiveTranscript: showLiveTranscript,
+                includeCommonTechTerms: includeCommonTechTerms,
+                playSounds: playSounds,
+                playStartSound: playStartSound,
+                playStopSound: playStopSound,
+                handlesSelfCorrections: handlesSelfCorrections,
+                handlesSpokenFormatting: handlesSpokenFormatting,
+                transformsOnPause: transformsOnPause,
+                autoPasteEnabled: autoPasteEnabled,
+                markClipboardTransient: markClipboardTransient,
+                streamingDeliveryEnabled: streamingDeliveryEnabled,
+                smartSpacingEnabled: smartSpacingEnabled,
+                matchesSentenceAtCaret: matchesSentenceAtCaret,
+                pinDeliveryTarget: pinDeliveryTarget
+            )
+        )
+    }
+
+    func exportConfigurationData() throws -> Data {
+        let configuration = try portableConfiguration()
+        do {
+            return try ConfigurationCodec.encode(configuration)
+        } catch let error as ConfigurationCodecError {
+            throw ConfigurationTransferError.codec(error)
+        }
+    }
+
+    func preflightConfigurationImport(
+        _ configuration: PortableConfiguration,
+        keychainStore: KeychainStore
+    ) throws -> ConfigurationImportSummary {
+        do {
+            try ConfigurationCodec.validate(configuration)
+        } catch let error as ConfigurationCodecError {
+            throw ConfigurationTransferError.codec(error)
+        }
+
+        guard hasAnyNewerVersionBlob == false else {
+            throw ConfigurationTransferError.protectedByNewerVersion
+        }
+
+        if Self.trimmedURL(configuration.preferences.baseURL) != Self.trimmedURL(baseURL),
+           try Self.hasSecretChecking(.defaultServer, in: keychainStore) {
+            throw ConfigurationTransferError.credentialConflict
+        }
+
+        var profilesNeedingKeysCount = 0
+        for profile in configuration.providerProfiles.profiles {
+            if try Self.hasSecretChecking(.profile(profile.id), in: keychainStore) {
+                guard let liveProfile = providerProfileList.profile(id: profile.id),
+                      Self.trimmedURL(profile.baseURL) == Self.trimmedURL(liveProfile.baseURL)
+                else {
+                    throw ConfigurationTransferError.credentialConflict
+                }
+            } else {
+                profilesNeedingKeysCount += 1
+            }
+        }
+
+        return ConfigurationImportSummary(
+            workflowCount: configuration.workflowList.workflows.count,
+            glossaryTermCount: configuration.glossaryList.terms.count,
+            replacementCount: configuration.replacementList.replacements.count,
+            providerProfileCount: configuration.providerProfiles.profiles.count,
+            profilesNeedingKeysCount: profilesNeedingKeysCount
+        )
+    }
+
+    @discardableResult
+    func applyConfiguration(
+        _ configuration: PortableConfiguration,
+        keychainStore: KeychainStore
+    ) throws -> ConfigurationImportSummary {
+        let summary = try preflightConfigurationImport(configuration, keychainStore: keychainStore)
+
+        let preferences = configuration.preferences
+        guard let nextHotkeyMode = HotkeyMode(rawValue: preferences.hotkeyMode),
+              let nextProvider = TranslationProvider(rawValue: preferences.translationProvider),
+              let nextTonePreset = TonePreset(rawValue: preferences.tonePreset),
+              let nextSuccessSound = SuccessSound(rawValue: preferences.successSound)
+        else {
+            throw ConfigurationTransferError.codec(.invalidDocument)
+        }
+
+        let encoder = JSONEncoder()
+        let workflowData: Data
+        let glossaryData: Data
+        let replacementData: Data
+        let profilesData: Data
+        do {
+            workflowData = try encoder.encode(configuration.workflowList)
+            glossaryData = try encoder.encode(configuration.glossaryList)
+            replacementData = try encoder.encode(configuration.replacementList)
+            profilesData = try encoder.encode(configuration.providerProfiles)
+        } catch {
+            throw ConfigurationTransferError.codec(.invalidDocument)
+        }
+
+        isApplyingConfiguration = true
+        defer { isApplyingConfiguration = false }
+
+        userDefaults.set(workflowData, forKey: Self.workflowListKey)
+        userDefaults.set(glossaryData, forKey: Self.glossaryListKey)
+        userDefaults.set(replacementData, forKey: Self.replacementListKey)
+        userDefaults.set(profilesData, forKey: Self.providerProfilesKey)
+
+        workflowList = configuration.workflowList
+        glossaryList = configuration.glossaryList
+        replacementList = configuration.replacementList
+        providerProfileList = configuration.providerProfiles
+
+        hotkeyMode = nextHotkeyMode
+        translationProvider = nextProvider
+        tonePreset = nextTonePreset
+        successSound = nextSuccessSound
+        targetLanguage = preferences.targetLanguage
+        customToneText = preferences.customToneText
+        baseURL = preferences.baseURL
+        modelName = preferences.modelName
+        codexModel = preferences.codexModel
+        claudeModel = preferences.claudeModel
+        soundVolume = preferences.soundVolume
+        maximumRecordingDurationSeconds = preferences.maximumRecordingDurationSeconds
+        avoidBluetoothMicrophone = preferences.avoidBluetoothMicrophone
+        dictateWithFnKey = preferences.dictateWithFnKey
+        lowerOtherAudioWhileRecording = preferences.lowerOtherAudioWhileRecording
+        preferFastTranscription = preferences.preferFastTranscription
+        showRecordingCue = preferences.showRecordingCue
+        showLiveTranscript = preferences.showLiveTranscript
+        includeCommonTechTerms = preferences.includeCommonTechTerms
+        playSounds = preferences.playSounds
+        playStartSound = preferences.playStartSound
+        playStopSound = preferences.playStopSound
+        handlesSelfCorrections = preferences.handlesSelfCorrections
+        handlesSpokenFormatting = preferences.handlesSpokenFormatting
+        transformsOnPause = preferences.transformsOnPause
+        autoPasteEnabled = preferences.autoPasteEnabled
+        markClipboardTransient = preferences.markClipboardTransient
+        streamingDeliveryEnabled = preferences.streamingDeliveryEnabled
+        smartSpacingEnabled = preferences.smartSpacingEnabled
+        matchesSentenceAtCaret = preferences.matchesSentenceAtCaret
+        pinDeliveryTarget = preferences.pinDeliveryTarget
+
+        configurationImportGeneration &+= 1
+        return summary
+    }
+
+    private static func trimmedURL(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func hasSecretChecking(
+        _ account: KeychainStore.Account,
+        in keychainStore: KeychainStore
+    ) throws -> Bool {
+        do {
+            return try keychainStore.hasSecret(for: account)
+        } catch {
+            throw ConfigurationTransferError.secretCheckFailed
+        }
+    }
+
     func hasNewerVersionBlob(forKey key: String, currentVersion: Int) -> Bool {
         guard let stored = userDefaults.data(forKey: key),
               let header = try? JSONDecoder().decode(BlobVersion.self, from: stored) else {
@@ -796,6 +993,9 @@ final class AppSettings {
     private func persistVersioned<Value: Encodable>(
         _ value: Value, version: Int, forKey key: String, name: String
     ) -> Bool {
+        guard isApplyingConfiguration == false else {
+            return false
+        }
         if let stored = userDefaults.data(forKey: key),
            let header = try? JSONDecoder().decode(BlobVersion.self, from: stored),
            header.version > version {

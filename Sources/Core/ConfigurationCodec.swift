@@ -12,10 +12,7 @@ enum ConfigurationCodec {
     static let maximumWorkflowCorrections = 5_000
     static let maximumMishearings = 20_000
 
-    static func encode(
-        _ configuration: PortableConfiguration,
-        maximumBytes: Int = maximumBytes
-    ) throws -> Data {
+    static func validate(_ configuration: PortableConfiguration) throws {
         guard configuration.format == PortableConfiguration.formatIdentifier,
               configuration.schemaVersion == PortableConfiguration.currentSchemaVersion
         else {
@@ -43,6 +40,13 @@ enum ConfigurationCodec {
             profiles: configuration.providerProfiles.profiles,
             preferences: configuration.preferences
         )
+    }
+
+    static func encode(
+        _ configuration: PortableConfiguration,
+        maximumBytes: Int = maximumBytes
+    ) throws -> Data {
+        try validate(configuration)
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
