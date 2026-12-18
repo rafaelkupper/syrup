@@ -127,6 +127,14 @@ struct DictationSettingsPane: View {
                 Text("Avoid Bluetooth microphones")
                 Text("With System default, uses the built-in or another non-Bluetooth mic when there is one. A Bluetooth mic picked above is kept.")
             }
+
+            LabeledContent {
+                Toggle("Enhance quiet audio and trim silence", isOn: $settings.enhanceBatchAudio)
+                    .labelsHidden()
+            } label: {
+                Text("Enhance quiet audio and trim silence")
+                Text("Boosts quiet speech and trims silence at the edges for downloaded models without live text. Apple speech and live-text models stay unchanged.")
+            }
         }
     }
 

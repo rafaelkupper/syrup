@@ -48,6 +48,7 @@ final class PipelineRun {
     var lastLoudAt: ContinuousClock.Instant
     var transformationInstruction: String
     let preferFastTranscription: Bool
+    let enhanceBatchAudio: Bool
     let glossaryBlock: String?
     let smartSpacingEnabled: Bool
     let matchesSentenceAtCaret: Bool
@@ -103,6 +104,7 @@ final class PipelineRun {
         showRecordingCue = settings.showRecordingCue
         showLiveTranscript = settings.showLiveTranscript
         preferFastTranscription = settings.preferFastTranscription
+        enhanceBatchAudio = settings.enhanceBatchAudio
         transformsOnPause = settings.transformsOnPause
         self.providerSnapshot = providerSnapshot
         self.speechModel = speechModel

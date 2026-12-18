@@ -190,7 +190,8 @@ extension AppState {
                 defer { releaseModel?() }
                 modelText = try await modelTranscriber.transcribe(finalAudio, request: TranscriptionRequest(
                     locale: locale, vocabulary: configuration.speechVocabulary,
-                    onPartialTranscript: streams ? onPartialTranscript : nil
+                    onPartialTranscript: streams ? onPartialTranscript : nil,
+                    enhanceBatchAudio: run.enhanceBatchAudio && !streams
                 ))
             } catch is CancellationError {
                 throw CancellationError()
