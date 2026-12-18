@@ -6,6 +6,7 @@ import Observation
 final class SettingsNavigation {
     enum Tab: String, Hashable, CaseIterable, Identifiable {
         case home
+        case history
         case workflows
         case dictation
         case delivery
@@ -20,6 +21,8 @@ final class SettingsNavigation {
             switch self {
             case .home:
                 "Home"
+            case .history:
+                "History"
             case .workflows:
                 "Workflows"
             case .dictation:
@@ -41,6 +44,8 @@ final class SettingsNavigation {
             switch self {
             case .home:
                 "house"
+            case .history:
+                "clock"
             case .workflows:
                 "wand.and.sparkles"
             case .dictation:

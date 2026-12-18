@@ -32,6 +32,12 @@ struct SettingsView: View {
                     onPasteEnabled: requestPasteTrustIfNeeded
                 )
             }
+            tab(.history) {
+                HistorySettingsPane(
+                    state: state,
+                    navigation: navigation
+                )
+            }
             tab(.workflows, size: Self.workflowsSize) {
                 WorkflowsSettingsPane(
                     settings: settings,

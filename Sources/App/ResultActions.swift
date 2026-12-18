@@ -164,6 +164,27 @@ final class ResultActions {
         copyToClipboard(record.output ?? record.transcript)
     }
 
+    func copyHistoryOutput(recordID: UUID) {
+        guard acceptsNewRun,
+              let record = history.records.first(where: { $0.id == recordID }),
+              record.canCopyFromHistory,
+              let output = record.output,
+              output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
+            return
+        }
+        copyToClipboard(output)
+    }
+
+    func copyHistoryTranscript(recordID: UUID) {
+        guard acceptsNewRun,
+              let record = history.records.first(where: { $0.id == recordID }),
+              record.canCopyFromHistory,
+              record.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
+            return
+        }
+        copyToClipboard(record.transcript)
+    }
+
     func copyLastResult() {
         guard canCopyLastResult, let text = lastSuccessfulResult else { return }
         copyToClipboard(text)

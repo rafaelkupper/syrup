@@ -119,6 +119,7 @@ struct MenuBarView: View {
 
         if let message = state.history.persistenceError { Text(message) }
         Divider()
+        Button("Show History…", action: openHistory)
         Button("Add Glossary Term…", action: openGlossary)
         Button("Open Syrup…", action: openSyrupWindow)
             .keyboardShortcut(",")
@@ -151,6 +152,11 @@ struct MenuBarView: View {
         case .error(let message):
             message
         }
+    }
+
+    private func openHistory() {
+        settingsNavigation.selectedTab = .history
+        openSyrupWindow()
     }
 
     private func openGlossary() {

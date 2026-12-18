@@ -113,6 +113,21 @@ struct PrivacySettingsPane: View {
                 Text("Keep history across restarts")
                 Text(settings.persistHistory ? "Results from now on are stored on this Mac" : "Off: the last \(HistoryStore.defaultCapacity) results stay in memory until Syrup quits. Turning it on keeps only later results.")
             }
+            if settings.persistHistory {
+                Picker("Maximum results", selection: historyCapacityBinding) {
+                    ForEach(HistoryBrowser.capacityChoices(including: settings.historyCapacity), id: \.self) { count in
+                        Text("\(count)").tag(count)
+                    }
+                }
+                .disabled(history.isChangingPersistence)
+
+                Picker("Keep for", selection: historyRetentionDaysBinding) {
+                    ForEach(HistoryBrowser.retentionDayChoices(including: settings.historyRetentionDays), id: \.self) { days in
+                        Text(HistoryBrowser.retentionTitle(for: days)).tag(days)
+                    }
+                }
+                .disabled(history.isChangingPersistence)
+            }
             if let message = history.persistenceError {
                 HStack(spacing: 8) {
                     Text(message)
@@ -189,6 +204,50 @@ struct PrivacySettingsPane: View {
             settings.persistHistory
         } set: { isEnabled in
             Task { await settings.privacyOptIns.setPersistHistory(isEnabled) }
+        }
+    }
+
+    private var historyCapacityBinding: Binding<Int> {
+        Binding {
+            settings.historyCapacity
+        } set: { newCapacity in
+            guard newCapacity != settings.historyCapacity else { return }
+            let nextLimits = HistoryLimits(capacity: newCapacity, retentionDays: settings.historyRetentionDays)
+            let dropped = HistoryBrowser.prunedCount(
+                for: history.records,
+                limits: nextLimits,
+                now: history.currentDate()
+            )
+            if dropped > 0 {
+                guard confirmDestructiveAction(
+                    message: dropped == 1 ? "Remove 1 result from History?" : "Remove \(dropped) results from History?",
+                    detail: "Lowering the history limit removes older results immediately. This can't be undone.",
+                    confirmTitle: "Apply Limit"
+                ) else { return }
+            }
+            settings.privacyOptIns.setHistoryCapacity(newCapacity)
+        }
+    }
+
+    private var historyRetentionDaysBinding: Binding<Int> {
+        Binding {
+            settings.historyRetentionDays
+        } set: { newDays in
+            guard newDays != settings.historyRetentionDays else { return }
+            let nextLimits = HistoryLimits(capacity: settings.historyCapacity, retentionDays: newDays)
+            let dropped = HistoryBrowser.prunedCount(
+                for: history.records,
+                limits: nextLimits,
+                now: history.currentDate()
+            )
+            if dropped > 0 {
+                guard confirmDestructiveAction(
+                    message: dropped == 1 ? "Remove 1 result from History?" : "Remove \(dropped) results from History?",
+                    detail: "Shortening the retention window removes older results immediately. This can't be undone.",
+                    confirmTitle: "Apply Retention"
+                ) else { return }
+            }
+            settings.privacyOptIns.setHistoryRetentionDays(newDays)
         }
     }
 

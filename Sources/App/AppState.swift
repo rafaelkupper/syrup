@@ -472,8 +472,15 @@ final class AppState {
     func copyPendingResult() { results.copyPendingResult() }
     func copyTranscriptFallback(recordID: UUID? = nil) { results.copyTranscriptFallback(recordID: recordID) }
     func copyHistoryRecord(recordID: UUID) { results.copyHistoryRecord(recordID: recordID) }
+    func copyHistoryOutput(recordID: UUID) { results.copyHistoryOutput(recordID: recordID) }
+    func copyHistoryTranscript(recordID: UUID) { results.copyHistoryTranscript(recordID: recordID) }
     func copyLastResult() { results.copyLastResult() }
     func pasteLastResult() async { await results.pasteLastResult() }
+
+    func removeHistoryRecord(id: UUID) {
+        guard pipelineState.acceptsNewRun else { return }
+        history.remove(id: id)
+    }
 
     func showIdleAfterCopy() {
         pipelineState = .idle
@@ -713,10 +720,20 @@ final class AppState {
     func retryTranslation(recordID: UUID) {
         guard let record = history.records.first(where: { $0.id == recordID }),
               let provider = record.provider else { return }
-        retryTranslation(recordID: recordID, using: provider)
+        startRetry(recordID: recordID, using: provider, holdsPaste: holdsPasteNow)
     }
 
     func retryTranslation(recordID: UUID, using provider: TranslationProvider) {
+        startRetry(recordID: recordID, using: provider, holdsPaste: holdsPasteNow)
+    }
+
+    func retryFromSettings(recordID: UUID, using provider: TranslationProvider? = nil) {
+        guard let record = history.records.first(where: { $0.id == recordID }),
+              let resolvedProvider = provider ?? record.provider else { return }
+        startRetry(recordID: recordID, using: resolvedProvider, holdsPaste: true)
+    }
+
+    private func startRetry(recordID: UUID, using provider: TranslationProvider, holdsPaste: Bool) {
         guard pipelineState.acceptsNewRun,
               let record = history.records.first(where: { $0.id == recordID }),
               record.canRetry,
@@ -733,7 +750,7 @@ final class AppState {
             triggerWorkflowID: nil,
             triggeredAt: recordingClock.now,
             settings: settings,
-            holdsPaste: holdsPasteNow,
+            holdsPaste: holdsPaste,
             activities: processActivity
         )
         beginRun(run, state: .translating)
