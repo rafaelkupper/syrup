@@ -156,6 +156,10 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
         normalizeInput()
     }
 
+    var acceptsStoredTranscript: Bool {
+        input == .voice && includeSelectionContext == false && kind.isTranscribeOnly == false
+    }
+
     fileprivate mutating func normalizeInput() {
         if kind.isTranscribeOnly {
             input = .voice

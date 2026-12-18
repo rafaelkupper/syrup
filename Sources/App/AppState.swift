@@ -751,7 +751,8 @@ final class AppState {
             triggeredAt: recordingClock.now,
             settings: settings,
             holdsPaste: holdsPaste,
-            activities: processActivity
+            activities: processActivity,
+            forcesMemoryOnlyHistory: history.isMemoryOnly(id: record.id)
         )
         beginRun(run, state: .translating)
         let runID = run.id
@@ -771,6 +772,49 @@ final class AppState {
         }
     }
 
+    func runAgain(recordID: UUID, workflowID: UUID) {
+        guard pipelineState.acceptsNewRun,
+              history.isChangingPersistence == false,
+              let record = history.records.first(where: { $0.id == recordID }),
+              let transcript = record.reprocessableTranscript,
+              let workflow = settings.workflowList.workflows.first(where: { $0.id == workflowID }) else {
+            return
+        }
+        let provider = settings.provider(for: workflow)
+        let dictation = settings.dictationOptions(input: .voice, provider: provider)
+        guard let configuration = RunConfigurationBuilder.reprocess(
+            workflow: workflow,
+            provider: provider,
+            glossary: settings.glossaryList,
+            dictation: dictation
+        ) else {
+            return
+        }
+
+        let run = PipelineRun(
+            configuration: configuration,
+            triggerWorkflowID: nil,
+            triggeredAt: recordingClock.now,
+            settings: settings,
+            holdsPaste: true,
+            activities: processActivity,
+            isVoiceInput: false,
+            providerSnapshot: transformerProvider.snapshot(for: provider),
+            forcesMemoryOnlyHistory: history.isMemoryOnly(id: record.id)
+        )
+        beginRun(run, state: .translating)
+        let runID = run.id
+        prepareTransformer(for: run)
+        launch(run) { state in
+            await state.retryPipeline(
+                record: record,
+                inputText: transcript,
+                configuration: configuration,
+                runID: runID
+            )
+        }
+    }
+
     @discardableResult
     func appendRecord(
         transcript: String,
@@ -780,22 +824,25 @@ final class AppState {
         provider: TranslationProvider? = nil
     ) -> UUID {
         let id = UUID()
-        history.append(DictationRecord(
-            id: id,
-            finishedAt: Date.now,
-            transcript: transcript,
-            output: output,
-            transformation: transformation,
-            outcome: outcome,
-            provider: {
-                if case .transcribeOnly? = activeRun?.configuration.purpose { return nil }
-                return provider ?? activeRun?.configuration.provider
-            }(),
-            duration: outcome == .success ? activeRun?.releasedAt.map { released in
-                let elapsed = released.duration(to: recordingClock.now).components
-                return Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
-            } : nil
-        ))
+        history.append(
+            DictationRecord(
+                id: id,
+                finishedAt: Date.now,
+                transcript: transcript,
+                output: output,
+                transformation: transformation,
+                outcome: outcome,
+                provider: {
+                    if case .transcribeOnly? = activeRun?.configuration.purpose { return nil }
+                    return provider ?? activeRun?.configuration.provider
+                }(),
+                duration: outcome == .success ? activeRun?.releasedAt.map { released in
+                    let elapsed = released.duration(to: recordingClock.now).components
+                    return Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+                } : nil
+            ),
+            forceMemoryOnly: activeRun?.forcesMemoryOnlyHistory == true
+        )
         return id
     }
 

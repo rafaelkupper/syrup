@@ -57,6 +57,9 @@ final class PipelineRun {
     /// Opt-ins frozen at the trigger, so turning one on mid-run never applies to that run. Turning one
     /// off mid-run still wins: the run checks the live setting again before it keeps anything.
     let keepsUsageStats: Bool
+    /// When true, records produced by this run stay in memory even if history persistence is enabled
+    /// (for example, reprocessing or retrying a pre-opt-in volatile record).
+    let forcesMemoryOnlyHistory: Bool
     var deliveryTarget: DeliveryTarget?
     var task: Task<Void, Never>?
     var startSoundTask: Task<Void, Never>?
@@ -87,7 +90,8 @@ final class PipelineRun {
         activities: any ProcessActivityControlling,
         isVoiceInput: Bool = true,
         providerSnapshot: TransformerSnapshot? = nil,
-        speechModel: (transcriber: (any Transcriber)?, fallbackNotice: String?) = (nil, nil)
+        speechModel: (transcriber: (any Transcriber)?, fallbackNotice: String?) = (nil, nil),
+        forcesMemoryOnlyHistory: Bool = false
     ) {
         self.configuration = configuration
         self.triggerWorkflowID = triggerWorkflowID
@@ -116,6 +120,7 @@ final class PipelineRun {
         pinsDeliveryTarget = settings.pinDeliveryTarget
         lowersOtherAudio = settings.lowerOtherAudioWhileRecording
         keepsUsageStats = settings.keepsUsageStats
+        self.forcesMemoryOnlyHistory = forcesMemoryOnlyHistory
         if case .transcribeOnly = configuration.purpose {
             glossaryBlock = nil
         } else {

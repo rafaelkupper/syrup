@@ -169,6 +169,35 @@ enum RunConfigurationBuilder {
         return (configuration, inputText)
     }
 
+    /// Reprocesses a stored dictation transcript through another workflow. Always copies only
+    /// and leaves corrections empty because `record.transcript` already holds the post-correction text.
+    static func reprocess(
+        workflow: Workflow,
+        provider: TranslationProvider,
+        glossary: GlossaryList,
+        dictation: DictationOptions
+    ) -> RunConfiguration? {
+        guard workflow.acceptsStoredTranscript else { return nil }
+        let instruction = PromptBuilder.instruction(
+            for: workflow.kind,
+            glossary: glossary,
+            dictation: dictation
+        )
+        return RunConfiguration(
+            workflowID: workflow.id,
+            deliveryOverride: .copyOnly,
+            workflowName: workflow.name,
+            dictationLocaleID: workflow.dictationLocaleID,
+            instruction: instruction,
+            provider: provider,
+            transformation: snapshot(for: workflow, instruction: instruction, isContextual: false),
+            purpose: .dictation,
+            speechVocabulary: [],
+            speechEngine: workflow.speechEngine,
+            corrections: []
+        )
+    }
+
     /// A revision's instruction: the adjustment, the glossary block, and the output contract.
     private static func revisionInstruction(adjustment: String, glossaryBlock: String?) -> String {
         PromptBuilder.compose(

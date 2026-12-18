@@ -166,6 +166,14 @@ struct HistoryRowView: View {
 
     private var actionsBar: some View {
         HStack(spacing: 10) {
+            if canRunAgain {
+                Menu("Run again with workflow…") {
+                    runAgainMenuItems
+                }
+                .controlSize(.small)
+                .fixedSize()
+                .disabled(state.pipelineState.isActive || state.history.isChangingPersistence)
+            }
             Spacer()
             if confirmingDelete {
                 HStack(spacing: 8) {
@@ -232,11 +240,34 @@ struct HistoryRowView: View {
             }
             .disabled(state.pipelineState.isActive)
         }
+        if canRunAgain {
+            Menu("Run again with workflow…") {
+                runAgainMenuItems
+            }
+            .disabled(state.pipelineState.isActive || state.history.isChangingPersistence)
+        }
         Divider()
         Button("Delete", role: .destructive) {
             state.removeHistoryRecord(id: record.id)
         }
         .disabled(state.pipelineState.isActive || state.history.isChangingPersistence)
+    }
+
+    @ViewBuilder
+    private var runAgainMenuItems: some View {
+        ForEach(eligibleReprocessWorkflows) { workflow in
+            Button(workflow.name) {
+                state.runAgain(recordID: record.id, workflowID: workflow.id)
+            }
+        }
+    }
+
+    private var eligibleReprocessWorkflows: [Workflow] {
+        state.settings.workflowList.workflows.filter(\.acceptsStoredTranscript)
+    }
+
+    private var canRunAgain: Bool {
+        record.reprocessableTranscript != nil && eligibleReprocessWorkflows.isEmpty == false
     }
 
     private var isRevision: Bool {
