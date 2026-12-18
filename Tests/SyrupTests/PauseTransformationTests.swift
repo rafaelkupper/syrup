@@ -425,6 +425,21 @@ struct PauseTransformationTests {
         await f.pause()
         f.state.cancelRequested()
     }
+
+    @Test func globalReplacementsMatchAcrossPauseAndFinalTranscript() async {
+        let f = PauseFixture(final: "  my email  ")
+        defer { f.cleanUp() }
+        f.settings.replacementList.replacements = [Correction(heard: "my email", replacement: "me@example.com")]
+        await f.transcriber.setOfflineText("my email")
+        await f.start()
+        await f.pause()
+        #expect(await f.attempt.receivedText == "me@example.com")
+        f.release()
+        await f.attempt.succeed("result")
+        await f.completed()
+        #expect(f.pasteboard.writes == ["result"])
+        #expect(f.metrics.pauseOutcomes.map(\.0) == [.hit])
+    }
 }
 
 private actor PartialPauseTranscriber: Transcriber {

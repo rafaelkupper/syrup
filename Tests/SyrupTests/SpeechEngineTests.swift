@@ -9,6 +9,12 @@ struct SpeechEngineTests {
         #expect(SpeechEngine.canaryLanguageCodes == CanaryModel.languages)
     }
 
+    @Test func onlyAppleAcceptsCustomVocabulary() {
+        for engine in SpeechEngine.allCases {
+            #expect(engine.takesVocabulary == (engine == .apple))
+        }
+    }
+
     @Test(arguments: ["pt-BR", "pt_BR", "pt-PT", "en-US", "uk-UA", "bg-BG", "mt-MT"])
     func parakeetSupportsTheModelCardLanguages(localeID: String) {
         #expect(SpeechEngine.parakeetUltra.supports(localeID: localeID))

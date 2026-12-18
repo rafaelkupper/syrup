@@ -94,6 +94,48 @@ struct GlossaryList: Equatable, Codable {
         return isDuplicate ? .duplicate : .valid
     }
 
+    /// Deterministic local replacements derived from the first `maximumUsedTerms` glossary entries.
+    /// Skips canonical terms, `protecting` vocabulary entries, and everyday words in `excluding`
+    /// unless the heard form is a compound split of its target term (e.g. "type script" -> "TypeScript").
+    func mishearingCorrections(
+        protecting: [String] = [],
+        excluding: Set<String> = [],
+        limit: Int = ReplacementList.maximumUsed
+    ) -> [Correction] {
+        guard limit > 0 else { return [] }
+        let usedTerms = terms.prefix(Self.maximumUsedTerms)
+        let protectedKeys = Set(usedTerms.map { $0.term.lowercased() })
+            .union(protecting.map { GlossaryTerm.normalizedText($0).lowercased() })
+        let excludedKeys = Set(excluding.map { GlossaryTerm.normalizedText($0).lowercased() })
+        var seenHeard: Set<String> = []
+        var result: [Correction] = []
+        for term in usedTerms {
+            for rawForm in term.mishearings {
+                let form = GlossaryTerm.normalizedText(rawForm)
+                guard form.isEmpty == false else { continue }
+                let key = form.lowercased()
+                guard protectedKeys.contains(key) == false else { continue }
+                if excludedKeys.contains(key),
+                   Self.isCompoundSplit(form, of: term.term) == false {
+                    continue
+                }
+                guard seenHeard.insert(key).inserted else { continue }
+                result.append(Correction(heard: form, replacement: term.term))
+                if result.count == limit {
+                    return result
+                }
+            }
+        }
+        return result
+    }
+
+    static func isCompoundSplit(_ form: String, of term: String) -> Bool {
+        let strip: (String) -> String = { text in
+            text.filter { $0 != " " && $0 != "-" }.lowercased()
+        }
+        return strip(form) == strip(term)
+    }
+
     private static func normalize(_ terms: [GlossaryTerm]) -> [GlossaryTerm] {
         var seenTerms: Set<String> = []
 

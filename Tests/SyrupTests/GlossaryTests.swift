@@ -385,4 +385,153 @@ struct GlossaryTests {
         userDefaults.set(Data(#"{"version":2,"replacements":[]}"#.utf8), forKey: "replacementsV1")
         #expect(settings.hasNewerVersionBlob(forKey: "replacementsV1", currentVersion: 1))
     }
+
+    @Test
+    func mishearingCorrectionsDeduplicatesProtectsAndPreservesCompoundSplits() {
+        var glossary = GlossaryList(terms: [
+            GlossaryTerm(term: "Syrup", mishearings: ["sirup", "Syrup", "deploy", "shared"]),
+            GlossaryTerm(term: "OAuth", mishearings: ["those", "oh off", "SHARED"]),
+            GlossaryTerm(term: "TypeScript", mishearings: ["type script"]),
+            GlossaryTerm(term: "OpenCode", mishearings: ["open-code"]),
+            GlossaryTerm(term: "Baz", mishearings: ["foo-bar"]),
+            GlossaryTerm(term: "Other", mishearings: ["syrup"]),
+        ])
+        glossary.terms[0].mishearings.append("   ")
+
+        let corrections = glossary.mishearingCorrections(
+            protecting: ["Deploy"],
+            excluding: ["Those", "Type Script", "open-code", "foo-bar"]
+        )
+
+        #expect(corrections == [
+            Correction(heard: "sirup", replacement: "Syrup"),
+            Correction(heard: "shared", replacement: "Syrup"),
+            Correction(heard: "oh off", replacement: "OAuth"),
+            Correction(heard: "type script", replacement: "TypeScript"),
+            Correction(heard: "open-code", replacement: "OpenCode"),
+        ])
+        #expect(glossary.mishearingCorrections(limit: 0).isEmpty)
+        #expect(
+            glossary.mishearingCorrections(
+                protecting: ["Deploy"],
+                excluding: ["Those", "Type Script", "open-code", "foo-bar"],
+                limit: 2
+            ) == Array(corrections.prefix(2))
+        )
+    }
+
+    @Test
+    func mishearingCorrectionsRespects100TermCapAnd500RuleCap() {
+        let terms = (0..<105).map { index in
+            GlossaryTerm(term: "Term\(index)", mishearings: (0..<6).map { "m\(index)_\($0)" })
+        }
+        let glossary = GlossaryList(terms: terms)
+
+        let corrections = glossary.mishearingCorrections()
+        #expect(corrections.count == ReplacementList.maximumUsed)
+        #expect(corrections.allSatisfy { $0.replacement != "Term100" && $0.replacement != "Term104" })
+
+        let onePerTerm = GlossaryList(terms: (0..<105).map {
+            GlossaryTerm(term: "Word\($0)", mishearings: ["heard\($0)"])
+        })
+        let cappedTerms = onePerTerm.mishearingCorrections()
+        #expect(cappedTerms.count == GlossaryList.maximumUsedTerms)
+        #expect(cappedTerms.last == Correction(heard: "heard99", replacement: "Word99"))
+    }
+
+    @Test
+    func runInputsEvaluatesEverydayCheckerOnlyWhenLocalHintsAreNeeded() throws {
+        let suiteName = testDomainName("SyrupTests")
+        let userDefaults = try #require(TestDefaults(suiteName: suiteName))
+        defer { userDefaults.removePersistentDomain(forName: suiteName) }
+
+        var checked: [(String, String)] = []
+        let settings = AppSettings(
+            userDefaults: userDefaults,
+            defaultMicrophoneIDProvider: { "" },
+            everydayWordChecker: { phrase, localeID in
+                checked.append((phrase, localeID))
+                return phrase.lowercased() == "those" || phrase.lowercased() == "type script"
+            }
+        )
+        settings.glossaryList = GlossaryList(terms: [
+            GlossaryTerm(term: "OAuth", mishearings: ["those", "oh off"]),
+            GlossaryTerm(term: "TypeScript", mishearings: ["type script"]),
+        ])
+        settings.replacementList.replacements = (0..<505).map {
+            Correction(heard: "r\($0)", replacement: "R\($0)")
+        }
+
+        let appleLLM = Workflow(
+            id: UUID(), name: "Translate",
+            kind: .translation(targetLanguage: "English", tonePreset: .neutral, customToneText: ""),
+            dictationLocaleID: "en-US", translationProvider: nil, speechEngine: .apple,
+            corrections: [Correction(heard: "wf", replacement: "WF")]
+        )
+        let appleConfig = RunConfigurationBuilder.configuration(for: settings.runInputs(for: appleLLM))
+        #expect(checked.isEmpty)
+        #expect(appleConfig.corrections.count == 1 + ReplacementList.maximumUsed)
+        #expect(appleConfig.corrections.first == Correction(heard: "wf", replacement: "WF"))
+        #expect(appleConfig.corrections.last == Correction(heard: "r499", replacement: "R499"))
+
+        let selectionWorkflow = Workflow(
+            id: UUID(), name: "Summarize Selection",
+            kind: .custom(instruction: "Summarize", enforceOutputContract: true),
+            dictationLocaleID: "en-US", translationProvider: nil, input: .selection,
+            corrections: [Correction(heard: "hidden", replacement: "Leak")]
+        )
+        let selectionConfig = RunConfigurationBuilder.configuration(for: settings.runInputs(for: selectionWorkflow))
+        #expect(checked.isEmpty)
+        #expect(selectionConfig.corrections.isEmpty)
+
+        let transcribeWorkflow = Workflow(
+            id: UUID(), name: "Transcribe",
+            kind: .transcribeOnly(cleanup: true),
+            dictationLocaleID: "en-US", translationProvider: nil, speechEngine: .apple
+        )
+        let transcribeConfig = RunConfigurationBuilder.configuration(for: settings.runInputs(for: transcribeWorkflow))
+        #expect(checked.map(\.0) == ["those", "oh off", "type script"])
+        #expect(checked.allSatisfy { $0.1 == "en-US" })
+        #expect(transcribeConfig.corrections.suffix(2) == [
+            Correction(heard: "oh off", replacement: "OAuth"),
+            Correction(heard: "type script", replacement: "TypeScript"),
+        ])
+
+        checked.removeAll()
+        let parakeetLLM = Workflow(
+            id: UUID(), name: "Parakeet Translate",
+            kind: .translation(targetLanguage: "English", tonePreset: .neutral, customToneText: ""),
+            dictationLocaleID: "en-US", translationProvider: nil, speechEngine: .parakeetUltra
+        )
+        let parakeetConfig = RunConfigurationBuilder.configuration(for: settings.runInputs(for: parakeetLLM))
+        #expect(checked.map(\.0) == ["those", "oh off", "type script"])
+        #expect(parakeetConfig.corrections.suffix(2) == [
+            Correction(heard: "oh off", replacement: "OAuth"),
+            Correction(heard: "type script", replacement: "TypeScript"),
+        ])
+    }
+
+    @Test
+    func defaultEverydayWordCheckerProtectsOrdinaryEnglishWordsWhileKeepingCompoundSplits() throws {
+        let suiteName = testDomainName("SyrupTests")
+        let userDefaults = try #require(TestDefaults(suiteName: suiteName))
+        defer { userDefaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = AppSettings(userDefaults: userDefaults, defaultMicrophoneIDProvider: { "" })
+        settings.glossaryList = GlossaryList(terms: [
+            GlossaryTerm(term: "OAuth", mishearings: ["those"]),
+            GlossaryTerm(term: "Grafana", mishearings: ["graffana"]),
+            GlossaryTerm(term: "TypeScript", mishearings: ["type script"]),
+        ])
+        let transcribe = Workflow(
+            id: UUID(), name: "Transcribe",
+            kind: .transcribeOnly(cleanup: false),
+            dictationLocaleID: "en-US", translationProvider: nil, speechEngine: .apple
+        )
+        let config = RunConfigurationBuilder.configuration(for: settings.runInputs(for: transcribe))
+        #expect(config.corrections == [
+            Correction(heard: "graffana", replacement: "Grafana"),
+            Correction(heard: "type script", replacement: "TypeScript"),
+        ])
+    }
 }

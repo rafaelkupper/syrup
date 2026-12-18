@@ -50,4 +50,19 @@ struct CorrectionTests {
         updated.corrections = [.init(heard: "open code", replacement: "OpenCode")]
         #expect(try JSONDecoder().decode(Workflow.self, from: JSONEncoder().encode(updated)) == updated)
     }
+
+    @Test func composedTiersRespectPrecedenceAndSinglePass() {
+        let workflowRules = [Correction(heard: "sirup", replacement: "WorkflowSyrup")]
+        let globalRules = [
+            Correction(heard: "SIRUP", replacement: "GlobalSyrup"),
+            Correction(heard: "WorkflowSyrup", replacement: "Cascaded"),
+            Correction(heard: "my email", replacement: "a@b.test"),
+        ]
+        let glossaryRules = [
+            Correction(heard: "sirup", replacement: "GlossarySyrup"),
+            Correction(heard: "graffana", replacement: "Grafana"),
+        ]
+        let composed = workflowRules + globalRules + glossaryRules
+        #expect(Correction.apply(composed, to: "sirup my email graffana") == "WorkflowSyrup a@b.test Grafana")
+    }
 }

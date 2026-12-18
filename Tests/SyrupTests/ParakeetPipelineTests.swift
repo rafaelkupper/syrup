@@ -283,6 +283,32 @@ struct ParakeetPipelineTests {
         #expect(harness.clipboard.writes == ["parakeet words"])
     }
 
+    @Test func downloadedSpeechModelAppliesGlobalReplacementsAndLocalGlossaryMishearings() async throws {
+        let transformer = FakeTextTransformer(.success("transformed output"))
+        let harness = try Harness(
+            apple: FakeTranscriber(.success("apple words")),
+            parakeet: FakeTranscriber(.success("graffana type script those my email")),
+            kind: .translation(targetLanguage: "English", tonePreset: .neutral, customToneText: ""),
+            engine: .parakeetUltra,
+            locale: "en-US",
+            transformer: transformer
+        )
+        harness.state.settings.replacementList.replacements = [
+            Correction(heard: "my email", replacement: "dev@example.com"),
+        ]
+        harness.state.settings.glossaryList = GlossaryList(terms: [
+            GlossaryTerm(term: "Grafana", mishearings: ["graffana"]),
+            GlossaryTerm(term: "TypeScript", mishearings: ["type script"]),
+            GlossaryTerm(term: "OAuth", mishearings: ["those"]),
+        ])
+
+        await harness.dictate()
+
+        #expect(await transformer.receivedText == "Grafana TypeScript those dev@example.com")
+        #expect(harness.clipboard.writes == ["transformed output"])
+        #expect(harness.state.usageStats.stats.totalFixes == 3)
+    }
+
     @Test func fanOutKeepsFeedingOneOutputAfterTheOtherConsumerIsCancelled() async throws {
         let source = AudioBufferStream.make()
         let (first, second) = AudioFanOut.split(source.stream)

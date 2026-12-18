@@ -23,6 +23,7 @@ enum HotkeyMode: String, CaseIterable, Identifiable, Sendable {
 @Observable
 final class AppSettings {
     @ObservationIgnored private let userDefaults: UserDefaults
+    @ObservationIgnored private let everydayWordChecker: @MainActor (String, String) -> Bool
     /// The only way to change `persistHistory`.
     @ObservationIgnored private(set) lazy var privacyOptIns = PrivacyOptIns(settings: self)
 
@@ -203,9 +204,13 @@ final class AppSettings {
 
     init(
         userDefaults: UserDefaults = .standard,
-        defaultMicrophoneIDProvider: (() -> String)? = nil
+        defaultMicrophoneIDProvider: (() -> String)? = nil,
+        everydayWordChecker: @escaping @MainActor (String, String) -> Bool = { phrase, localeID in
+            SystemMishearingWordChecker().isEverydayPhrase(phrase, localeID: localeID)
+        }
     ) {
         self.userDefaults = userDefaults
+        self.everydayWordChecker = everydayWordChecker
         self.hotkeyMode = HotkeyMode(rawValue: userDefaults.string(forKey: Self.hotkeyModeKey) ?? "")
             ?? .hold
         self.dictationLocaleID = Self.resolvedDictationLocaleID(in: userDefaults)
@@ -507,7 +512,21 @@ final class AppSettings {
 
     /// The settings a run of `workflow` is built from, read at the trigger.
     func runInputs(for workflow: Workflow) -> RunInputs {
-        RunInputs(
+        let excludedMishearings: Set<String>
+        if workflow.input == .voice,
+           workflow.kind.isTranscribeOnly || workflow.speechEngine.takesVocabulary == false {
+            let localeID = workflow.dictationLocaleID
+            var excluded: Set<String> = []
+            for term in glossaryList.terms.prefix(GlossaryList.maximumUsedTerms) {
+                for form in term.mishearings where everydayWordChecker(form, localeID) {
+                    excluded.insert(GlossaryTerm.normalizedText(form).lowercased())
+                }
+            }
+            excludedMishearings = excluded
+        } else {
+            excludedMishearings = []
+        }
+        return RunInputs(
             workflow: workflow,
             provider: provider(for: workflow),
             glossary: glossaryList,
@@ -515,7 +534,9 @@ final class AppSettings {
             speechVocabulary: Self.composedSpeechVocabulary(
                 glossary: glossaryList,
                 includeCommonTechTerms: includeCommonTechTerms
-            )
+            ),
+            replacements: replacementList.replacements,
+            excludedMishearings: excludedMishearings
         )
     }
 

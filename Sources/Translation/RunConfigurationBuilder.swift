@@ -7,6 +7,8 @@ struct RunInputs: Sendable {
     let glossary: GlossaryList
     let dictation: DictationOptions
     let speechVocabulary: [String]
+    var replacements: [Correction] = []
+    var excludedMishearings: Set<String> = []
 }
 
 /// The only place a `RunConfiguration` is assembled. Each kind of run has one entry point:
@@ -42,8 +44,21 @@ enum RunConfigurationBuilder {
             contextText: contextText,
             speechVocabulary: inputs.speechVocabulary,
             speechEngine: workflow.speechEngine,
-            corrections: workflow.corrections
+            corrections: composedCorrections(for: inputs)
         )
+    }
+
+    private static func composedCorrections(for inputs: RunInputs) -> [Correction] {
+        guard inputs.workflow.input == .voice else { return [] }
+        var corrections = inputs.workflow.corrections
+        corrections.append(contentsOf: inputs.replacements.prefix(ReplacementList.maximumUsed))
+        if inputs.workflow.kind.isTranscribeOnly || inputs.workflow.speechEngine.takesVocabulary == false {
+            corrections.append(contentsOf: inputs.glossary.mishearingCorrections(
+                protecting: inputs.speechVocabulary,
+                excluding: inputs.excludedMishearings
+            ))
+        }
+        return corrections
     }
 
     /// A revision at its trigger: the active workflow's speech settings and provider, and the captured
