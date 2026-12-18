@@ -49,6 +49,7 @@ enum HomeStatus {
         var microphone = PermissionStatusModel.Status.unknown
         var speech = PermissionStatusModel.Status.unknown
         var accessibility = PermissionStatusModel.Status.unknown
+        /// Whether any workflow pastes its result (globally or via a per-workflow Paste override).
         var autoPasteEnabled = false
         var usesVoice = true
         var localeState = TranscriberAssetManager.AssetState.unknown

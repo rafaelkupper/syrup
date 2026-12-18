@@ -242,10 +242,26 @@ struct WorkflowBindings {
         }
     }
 
-    // MARK: Delivery (shared by every workflow)
+    // MARK: Delivery
 
-    var pastesResult: Binding<Bool> {
-        Binding { settings.autoPasteEnabled } set: { settings.autoPasteEnabled = $0 }
+    var pastesResult: Bool {
+        settings.pastesResult(workflowID: workflow.id)
+    }
+
+    func deliveryOverride(onPasteEnabled: @escaping () -> Void) -> Binding<WorkflowDeliveryOverride> {
+        Binding {
+            workflow.deliveryOverride
+        } set: { override in
+            guard let existing = settings.workflowList.workflows.first(where: { $0.id == workflowID }),
+                  override != existing.deliveryOverride
+            else { return }
+            settings.updateWorkflow(id: workflowID) { $0.deliveryOverride = override }
+            if override == .paste
+                || (override == .inherit && settings.autoPasteEnabled
+                    && existing.deliveryOverride.resolvesPaste(global: settings.autoPasteEnabled) == false) {
+                onPasteEnabled()
+            }
+        }
     }
 
     static let targetLanguages = ActiveWorkflowBindings.targetLanguages
@@ -255,5 +271,51 @@ struct WorkflowBindings {
         let custom = Self.targetLanguages.contains(current) == false && current.isEmpty == false
         return (custom ? [MenuChoice(value: current, title: current)] : [])
             + Self.targetLanguages.map { MenuChoice(value: $0, title: $0) }
+    }
+}
+
+/// Copy and Accessibility checks for per-workflow delivery controls.
+enum WorkflowDeliveryRow {
+    static let accessibilityCue = "Needs Accessibility. Until it's allowed, results are only copied."
+    static let selectionReplaceNote = "Pasting can replace highlighted text."
+
+    static func sentenceLabel(_ override: WorkflowDeliveryOverride, globalPastes: Bool) -> String {
+        switch override {
+        case .inherit:
+            globalPastes ? "paste it" : "copy it"
+        case .paste:
+            "always paste it"
+        case .copyOnly:
+            "only copy it"
+        }
+    }
+
+    static func sentenceChoices(globalPastes: Bool) -> [MenuChoice<WorkflowDeliveryOverride>] {
+        [
+            MenuChoice(value: .inherit, title: globalPastes ? "Default (paste it)" : "Default (copy it)"),
+            MenuChoice(value: .paste, title: "always paste it", startsGroup: true),
+            MenuChoice(value: .copyOnly, title: "only copy it"),
+        ]
+    }
+
+    static func defaultTitle(globalPastes: Bool) -> String {
+        globalPastes ? "Default (Paste)" : "Default (Copy only)"
+    }
+
+    static func caption(_ override: WorkflowDeliveryOverride, replacesSelection: Bool, pastes: Bool) -> String {
+        let base = switch override {
+        case .inherit:
+            "Follows the Delivery tab"
+        case .paste:
+            "Pastes even when the Delivery tab only copies"
+        case .copyOnly:
+            "Only copied, even when the Delivery tab pastes"
+        }
+        guard replacesSelection && pastes else { return base }
+        return "\(base). \(selectionReplaceNote)"
+    }
+
+    static func needsAccessibility(pastes: Bool, accessibility: PermissionStatusModel.Status) -> Bool {
+        pastes && accessibility != .granted
     }
 }

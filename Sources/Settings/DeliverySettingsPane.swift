@@ -19,41 +19,37 @@ struct DeliverySettingsPane: View {
         .formStyle(.grouped)
     }
 
-    private var pastes: Bool {
-        settings.autoPasteEnabled && permissions.accessibility == .granted
-    }
-
     /// Where a result goes, in one line.
     private var route: some View {
-        HStack(spacing: 10) {
+        let summary = DeliveryRouteCopy.summary(
+            globalPastes: settings.autoPasteEnabled,
+            anyWorkflowPastes: settings.pastesForAnyWorkflow,
+            pinDeliveryTarget: settings.pinDeliveryTarget,
+            accessibility: permissions.accessibility
+        )
+        return HStack(spacing: 10) {
             Label("Clipboard, always", systemImage: "doc.on.clipboard")
             Image(systemName: "arrow.right")
                 .foregroundStyle(.tertiary)
                 .accessibilityHidden(true)
-            if pastes {
-                Label(
-                    settings.pinDeliveryTarget ? "Pasted into the editor you started in" : "Pasted into the app in front",
-                    systemImage: "text.insert"
-                )
-            } else {
-                Label(
-                    settings.autoPasteEnabled ? "Not pasted until Accessibility is allowed" : "Not pasted. Press ⌘V yourself.",
-                    systemImage: "text.insert"
-                )
-                .foregroundStyle(.secondary)
-            }
+            Label(summary.text, systemImage: "text.insert")
+                .foregroundStyle(summary.isPrimary ? .primary : .secondary)
         }
         .font(.callout)
         .accessibilityElement(children: .combine)
     }
 
     private var resultSection: some View {
-        Section("The result") {
+        let needsAccessibility = WorkflowDeliveryRow.needsAccessibility(
+            pastes: settings.pastesForAnyWorkflow,
+            accessibility: permissions.accessibility
+        )
+        return Section {
             caretFitRow
 
             LabeledContent {
                 HStack(spacing: 8) {
-                    if settings.autoPasteEnabled, permissions.accessibility != .granted {
+                    if needsAccessibility {
                         Button("Allow…") {
                             autoPaster.requestTrust()
                             onPermissionAction()
@@ -64,8 +60,8 @@ struct DeliverySettingsPane: View {
                 }
             } label: {
                 Text("Paste into the active app")
-                if settings.autoPasteEnabled, permissions.accessibility != .granted {
-                    Text("Needs Accessibility. Until it's allowed, results are only copied.")
+                if needsAccessibility {
+                    Text(WorkflowDeliveryRow.accessibilityCue)
                         .foregroundStyle(.orange)
                 } else {
                     Text("The result is also copied")
@@ -87,6 +83,11 @@ struct DeliverySettingsPane: View {
                 detail: "If you switch apps before the result arrives, it's only copied",
                 isOn: $settings.pinDeliveryTarget
             )
+        } header: {
+            Text("The result")
+        } footer: {
+            Text("Workflows set to Default follow this switch. Workflows can always paste or only copy under Workflows.")
+                .font(.caption)
         }
     }
 
@@ -138,7 +139,7 @@ struct DeliverySettingsPane: View {
             Text(detail)
         }
         .padding(.leading, 20)
-        .disabled(settings.autoPasteEnabled == false)
+        .disabled(settings.pastesForAnyWorkflow == false)
     }
 
     private var soundSection: some View {
@@ -198,6 +199,35 @@ struct DeliverySettingsPane: View {
                 onPermissionAction()
             }
         }
+    }
+}
+
+/// One-line summary of where results go in Delivery settings.
+enum DeliveryRouteCopy {
+    struct Summary: Equatable {
+        let text: String
+        let isPrimary: Bool
+    }
+
+    static func summary(
+        globalPastes: Bool,
+        anyWorkflowPastes: Bool,
+        pinDeliveryTarget: Bool,
+        accessibility: PermissionStatusModel.Status
+    ) -> Summary {
+        if globalPastes && accessibility == .granted {
+            return Summary(
+                text: pinDeliveryTarget ? "Pasted into the editor you started in" : "Pasted into the app in front",
+                isPrimary: true
+            )
+        }
+        if anyWorkflowPastes && accessibility != .granted {
+            return Summary(text: "Not pasted until Accessibility is allowed", isPrimary: false)
+        }
+        if anyWorkflowPastes {
+            return Summary(text: "Pasted only by workflows set to Paste", isPrimary: true)
+        }
+        return Summary(text: "Not pasted. Press ⌘V yourself.", isPrimary: false)
     }
 }
 

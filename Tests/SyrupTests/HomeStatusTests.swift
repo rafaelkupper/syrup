@@ -32,6 +32,57 @@ struct HomeStatusTests {
     }
 
     @Test
+    func missingAccessibilityFollowsPastesForAnyWorkflowAcrossCombinations() throws {
+        let suite = testDomainName("HomePastesForAnyWorkflow")
+        let defaults = try #require(TestDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+        let defaultFlow = Workflow(
+            id: UUID(), name: "Default", kind: .custom(instruction: "D", enforceOutputContract: true),
+            dictationLocaleID: "en-US", translationProvider: nil, deliveryOverride: .inherit
+        )
+        let pasteFlow = Workflow(
+            id: UUID(), name: "Paste", kind: .custom(instruction: "P", enforceOutputContract: true),
+            dictationLocaleID: "en-US", translationProvider: nil, deliveryOverride: .paste
+        )
+        let copyFlow = Workflow(
+            id: UUID(), name: "Copy", kind: .custom(instruction: "C", enforceOutputContract: true),
+            dictationLocaleID: "en-US", translationProvider: nil, deliveryOverride: .copyOnly
+        )
+
+        func items(accessibility: PermissionStatusModel.Status = .notRequested) -> [HomeStatus.AttentionItem] {
+            HomeStatus.attentionItems(HomeStatus.Inputs(
+                accessibility: accessibility,
+                autoPasteEnabled: settings.pastesForAnyWorkflow
+            ))
+        }
+
+        // Global off, all Default -> no warning
+        settings.autoPasteEnabled = false
+        settings.workflowList = WorkflowList(workflows: [defaultFlow])
+        #expect(items().isEmpty)
+
+        // Global off, inactive Paste -> warning appears
+        settings.workflowList = WorkflowList(workflows: [defaultFlow, pasteFlow], activeWorkflowID: defaultFlow.id)
+        #expect(items() == [HomeStatus.AttentionItem(
+            message: "Pasting is off until Accessibility is allowed",
+            severity: .warning,
+            action: .open(.privacy)
+        )])
+        #expect(items(accessibility: .granted).isEmpty)
+
+        // Global on, all Copy only -> no warning
+        settings.autoPasteEnabled = true
+        settings.workflowList = WorkflowList(workflows: [copyFlow])
+        #expect(items().isEmpty)
+
+        // Global on, active Copy only + inactive Default -> warning appears
+        settings.workflowList = WorkflowList(workflows: [copyFlow, defaultFlow], activeWorkflowID: copyFlow.id)
+        #expect(items().map(\.action) == [.open(.privacy)])
+    }
+
+    @Test
     func voicePermissionsAndLanguageDoNotMatterForSelectionWorkflows() {
         var inputs = HomeStatus.Inputs(
             microphone: .denied,

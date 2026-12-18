@@ -8,6 +8,7 @@ struct WorkflowEditorView: View {
     @Bindable var settings: AppSettings
     @Bindable var assetManager: TranscriberAssetManager
     let speechModels: SpeechModelCatalog
+    let permissions: PermissionStatusModel
     let onPasteEnabled: () -> Void
     let shortcutChangeHandler: () -> Void
 
@@ -263,12 +264,51 @@ struct WorkflowEditorView: View {
                     Text(providerCaption)
                 }
             }
+
+            deliveryRow
         } header: {
             Text("Output")
         } footer: {
             if case .translation = workflow.kind, workflow.input == .voice {
                 Text("Self-corrections and formatting commands are shared by every Translate workflow whose provider can do them.")
                     .font(.caption)
+            }
+        }
+    }
+
+    private var deliveryRow: some View {
+        let needsAccessibility = WorkflowDeliveryRow.needsAccessibility(
+            pastes: bindings.pastesResult,
+            accessibility: permissions.accessibility
+        )
+        return LabeledContent {
+            HStack(spacing: 8) {
+                if needsAccessibility {
+                    Button("Allow…", action: onPasteEnabled)
+                }
+                Picker("Delivery", selection: bindings.deliveryOverride(onPasteEnabled: onPasteEnabled)) {
+                    Text(WorkflowDeliveryRow.defaultTitle(globalPastes: settings.autoPasteEnabled))
+                        .tag(WorkflowDeliveryOverride.inherit)
+                    Divider()
+                    Text("Paste")
+                        .tag(WorkflowDeliveryOverride.paste)
+                    Text("Copy only")
+                        .tag(WorkflowDeliveryOverride.copyOnly)
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
+        } label: {
+            Text("Delivery")
+            if needsAccessibility {
+                Text(WorkflowDeliveryRow.accessibilityCue)
+                    .foregroundStyle(.orange)
+            } else {
+                Text(WorkflowDeliveryRow.caption(
+                    workflow.deliveryOverride,
+                    replacesSelection: workflow.input == .selection || workflow.includeSelectionContext,
+                    pastes: bindings.pastesResult
+                ))
             }
         }
     }

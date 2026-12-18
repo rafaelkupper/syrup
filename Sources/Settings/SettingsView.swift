@@ -36,6 +36,7 @@ struct SettingsView: View {
                     settings: settings,
                     assetManager: assetManager,
                     speechModels: speechModels,
+                    permissions: permissions,
                     navigation: navigation,
                     onPasteEnabled: requestPasteTrustIfNeeded,
                     shortcutChangeHandler: workflowChangeHandler

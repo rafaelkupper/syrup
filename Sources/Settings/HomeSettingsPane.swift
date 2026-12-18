@@ -416,7 +416,7 @@ struct HomeSettingsPane: View {
             microphone: permissions.microphone,
             speech: permissions.speech,
             accessibility: permissions.accessibility,
-            autoPasteEnabled: state.settings.autoPasteEnabled,
+            autoPasteEnabled: state.settings.pastesForAnyWorkflow,
             usesVoice: workflow.input == .voice,
             localeState: state.transcriberAssetManager.selectedLocaleAssetState,
             localeMessage: state.transcriberAssetManager.selectedLocaleAssetMessage,

@@ -107,16 +107,14 @@ struct WorkflowSentence: View {
     private var deliveryMenu: some View {
         SentenceMenu(
             title: "Delivery",
-            label: bindings.pastesResult.wrappedValue ? "paste it" : "copy it",
-            selection: Binding {
-                bindings.pastesResult.wrappedValue
-            } set: { pastes in
-                bindings.pastesResult.wrappedValue = pastes
-                if pastes { onPasteEnabled() }
-            },
-            choices: [MenuChoice(value: true, title: "paste it"), MenuChoice(value: false, title: "copy it")]
+            label: WorkflowDeliveryRow.sentenceLabel(
+                workflow.deliveryOverride,
+                globalPastes: bindings.settings.autoPasteEnabled
+            ),
+            selection: bindings.deliveryOverride(onPasteEnabled: onPasteEnabled),
+            choices: WorkflowDeliveryRow.sentenceChoices(globalPastes: bindings.settings.autoPasteEnabled)
         )
-        .help("Results always reach the clipboard. Pasting applies to every workflow.")
+        .help("Changes only this workflow. Set the default in Delivery.")
     }
 
     /// One view per word, so the sentence wraps between words.

@@ -345,3 +345,176 @@ struct RetiredLearningCopyTests {
             == "A comparison model from an earlier version may still be on this Mac. Syrup could not delete it yet and tries again at each launch.")
     }
 }
+
+@MainActor
+struct WorkflowDeliveryUITests {
+    @Test func workflowDeliveryRowLabelsChoicesTitlesCaptionsAndAccessibility() {
+        #expect(WorkflowDeliveryRow.accessibilityCue == "Needs Accessibility. Until it's allowed, results are only copied.")
+        #expect(WorkflowDeliveryRow.selectionReplaceNote == "Pasting can replace highlighted text.")
+
+        // Sentence labels across all 6 combinations
+        #expect(WorkflowDeliveryRow.sentenceLabel(.inherit, globalPastes: false) == "copy it")
+        #expect(WorkflowDeliveryRow.sentenceLabel(.inherit, globalPastes: true) == "paste it")
+        #expect(WorkflowDeliveryRow.sentenceLabel(.paste, globalPastes: false) == "always paste it")
+        #expect(WorkflowDeliveryRow.sentenceLabel(.paste, globalPastes: true) == "always paste it")
+        #expect(WorkflowDeliveryRow.sentenceLabel(.copyOnly, globalPastes: false) == "only copy it")
+        #expect(WorkflowDeliveryRow.sentenceLabel(.copyOnly, globalPastes: true) == "only copy it")
+
+        // Sentence choices including startsGroup divider before explicit overrides
+        let offChoices = WorkflowDeliveryRow.sentenceChoices(globalPastes: false)
+        #expect(offChoices.map(\.value) == [.inherit, .paste, .copyOnly])
+        #expect(offChoices.map(\.title) == ["Default (copy it)", "always paste it", "only copy it"])
+        #expect(offChoices.map(\.startsGroup) == [false, true, false])
+
+        let onChoices = WorkflowDeliveryRow.sentenceChoices(globalPastes: true)
+        #expect(onChoices.map(\.value) == [.inherit, .paste, .copyOnly])
+        #expect(onChoices.map(\.title) == ["Default (paste it)", "always paste it", "only copy it"])
+        #expect(onChoices.map(\.startsGroup) == [false, true, false])
+
+        // Picker Default title
+        #expect(WorkflowDeliveryRow.defaultTitle(globalPastes: false) == "Default (Copy only)")
+        #expect(WorkflowDeliveryRow.defaultTitle(globalPastes: true) == "Default (Paste)")
+
+        // Captions with and without selection-replace warning
+        #expect(WorkflowDeliveryRow.caption(.inherit, replacesSelection: false, pastes: false) == "Follows the Delivery tab")
+        #expect(WorkflowDeliveryRow.caption(.inherit, replacesSelection: false, pastes: true) == "Follows the Delivery tab")
+        #expect(WorkflowDeliveryRow.caption(.inherit, replacesSelection: true, pastes: false) == "Follows the Delivery tab")
+        #expect(WorkflowDeliveryRow.caption(.inherit, replacesSelection: true, pastes: true)
+            == "Follows the Delivery tab. Pasting can replace highlighted text.")
+
+        #expect(WorkflowDeliveryRow.caption(.paste, replacesSelection: false, pastes: true)
+            == "Pastes even when the Delivery tab only copies")
+        #expect(WorkflowDeliveryRow.caption(.paste, replacesSelection: true, pastes: false)
+            == "Pastes even when the Delivery tab only copies")
+        #expect(WorkflowDeliveryRow.caption(.paste, replacesSelection: true, pastes: true)
+            == "Pastes even when the Delivery tab only copies. Pasting can replace highlighted text.")
+
+        #expect(WorkflowDeliveryRow.caption(.copyOnly, replacesSelection: false, pastes: false)
+            == "Only copied, even when the Delivery tab pastes")
+        #expect(WorkflowDeliveryRow.caption(.copyOnly, replacesSelection: true, pastes: false)
+            == "Only copied, even when the Delivery tab pastes")
+
+        // Accessibility matrix
+        #expect(WorkflowDeliveryRow.needsAccessibility(pastes: true, accessibility: .granted) == false)
+        #expect(WorkflowDeliveryRow.needsAccessibility(pastes: false, accessibility: .granted) == false)
+        for status in [PermissionStatusModel.Status.notRequested, .denied, .restricted, .unknown] {
+            #expect(WorkflowDeliveryRow.needsAccessibility(pastes: true, accessibility: status))
+            #expect(WorkflowDeliveryRow.needsAccessibility(pastes: false, accessibility: status) == false)
+        }
+    }
+
+    @Test func workflowBindingsDeliveryOverrideMutatesOnlyTargetAndFiresCallbackAccurately() throws {
+        let suite = testDomainName("WorkflowDeliveryBindings")
+        let defaults = try #require(TestDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+        let active = Workflow(
+            id: UUID(), name: "Active", kind: .custom(instruction: "A", enforceOutputContract: true),
+            dictationLocaleID: "en-US", translationProvider: nil, deliveryOverride: .inherit
+        )
+        let target = Workflow(
+            id: UUID(), name: "Target", kind: .custom(instruction: "T", enforceOutputContract: true),
+            dictationLocaleID: "en-US", translationProvider: nil, deliveryOverride: .inherit
+        )
+        settings.workflowList = WorkflowList(workflows: [active, target], activeWorkflowID: active.id)
+        settings.autoPasteEnabled = false
+
+        let assetManager = TranscriberAssetManager(prepare: { .installed($0) })
+        let catalog = SpeechModelCatalog(managers: [:], transcribers: [:])
+        let bindings = WorkflowBindings(settings: settings, workflowID: target.id, assetManager: assetManager, speechModels: catalog)
+
+        var pastePrompts = 0
+        let binding = bindings.deliveryOverride { pastePrompts += 1 }
+
+        #expect(binding.wrappedValue == .inherit)
+        #expect(bindings.pastesResult == false)
+
+        // Setting .paste with global off updates only target, leaves active and global untouched, prompts once
+        binding.wrappedValue = .paste
+        #expect(settings.workflow(id: target.id).deliveryOverride == .paste)
+        #expect(settings.workflow(id: active.id).deliveryOverride == .inherit)
+        #expect(settings.autoPasteEnabled == false)
+        #expect(bindings.pastesResult)
+        #expect(pastePrompts == 1)
+
+        // Re-selecting same override (.paste -> .paste) does not prompt again
+        binding.wrappedValue = .paste
+        #expect(pastePrompts == 1)
+
+        // Switching .paste -> .copyOnly updates without prompting
+        binding.wrappedValue = .copyOnly
+        #expect(settings.workflow(id: target.id).deliveryOverride == .copyOnly)
+        #expect(bindings.pastesResult == false)
+        #expect(pastePrompts == 1)
+
+        // Switching .copyOnly -> .inherit while global is off does NOT prompt
+        binding.wrappedValue = .inherit
+        #expect(settings.workflow(id: target.id).deliveryOverride == .inherit)
+        #expect(pastePrompts == 1)
+
+        // Switching .inherit -> .copyOnly while global is on does NOT prompt
+        settings.autoPasteEnabled = true
+        binding.wrappedValue = .copyOnly
+        #expect(settings.workflow(id: target.id).deliveryOverride == .copyOnly)
+        #expect(bindings.pastesResult == false)
+        #expect(pastePrompts == 1)
+
+        // Switching .copyOnly -> .inherit while global is on DOES prompt once
+        binding.wrappedValue = .inherit
+        #expect(settings.workflow(id: target.id).deliveryOverride == .inherit)
+        #expect(bindings.pastesResult)
+        #expect(pastePrompts == 2)
+
+        // Switching .inherit -> .paste while global is on DOES prompt once
+        binding.wrappedValue = .paste
+        #expect(settings.workflow(id: target.id).deliveryOverride == .paste)
+        #expect(pastePrompts == 3)
+
+        // Switching .paste -> .inherit while global is on does NOT prompt (was already resolving to paste)
+        binding.wrappedValue = .inherit
+        #expect(settings.workflow(id: target.id).deliveryOverride == .inherit)
+        #expect(pastePrompts == 3)
+
+        // Stale / deleted workflowID never mutates active workflow and never prompts
+        settings.deleteWorkflow(id: target.id)
+        settings.autoPasteEnabled = false
+        binding.wrappedValue = .paste
+        #expect(settings.workflow(id: active.id).deliveryOverride == .inherit)
+        #expect(pastePrompts == 3)
+    }
+
+    @Test func deliveryRouteCopyCoversGlobalOverridesPinningAndAccessibility() {
+        #expect(DeliveryRouteCopy.summary(
+            globalPastes: true, anyWorkflowPastes: true, pinDeliveryTarget: true, accessibility: .granted
+        ) == .init(text: "Pasted into the editor you started in", isPrimary: true))
+
+        #expect(DeliveryRouteCopy.summary(
+            globalPastes: true, anyWorkflowPastes: true, pinDeliveryTarget: false, accessibility: .granted
+        ) == .init(text: "Pasted into the app in front", isPrimary: true))
+
+        #expect(DeliveryRouteCopy.summary(
+            globalPastes: true, anyWorkflowPastes: true, pinDeliveryTarget: true, accessibility: .notRequested
+        ) == .init(text: "Not pasted until Accessibility is allowed", isPrimary: false))
+
+        #expect(DeliveryRouteCopy.summary(
+            globalPastes: false, anyWorkflowPastes: true, pinDeliveryTarget: true, accessibility: .denied
+        ) == .init(text: "Not pasted until Accessibility is allowed", isPrimary: false))
+
+        #expect(DeliveryRouteCopy.summary(
+            globalPastes: false, anyWorkflowPastes: true, pinDeliveryTarget: true, accessibility: .granted
+        ) == .init(text: "Pasted only by workflows set to Paste", isPrimary: true))
+
+        #expect(DeliveryRouteCopy.summary(
+            globalPastes: false, anyWorkflowPastes: false, pinDeliveryTarget: true, accessibility: .granted
+        ) == .init(text: "Not pasted. Press ⌘V yourself.", isPrimary: false))
+
+        #expect(DeliveryRouteCopy.summary(
+            globalPastes: false, anyWorkflowPastes: false, pinDeliveryTarget: true, accessibility: .denied
+        ) == .init(text: "Not pasted. Press ⌘V yourself.", isPrimary: false))
+
+        #expect(DeliveryRouteCopy.summary(
+            globalPastes: true, anyWorkflowPastes: false, pinDeliveryTarget: true, accessibility: .denied
+        ) == .init(text: "Not pasted. Press ⌘V yourself.", isPrimary: false))
+    }
+}
