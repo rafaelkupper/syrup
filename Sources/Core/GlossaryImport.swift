@@ -300,8 +300,8 @@ enum GlossaryImport {
             var hadInvalidEntry = false
 
             if let termIndex = columns[.term] {
-                let rawTerm = termIndex < row.count ? row[termIndex] : ""
-                let rawMishearings = columns[.mishearings].map { $0 < row.count ? row[$0] : "" } ?? ""
+                let rawTerm = row.indices.contains(termIndex) ? row[termIndex] : ""
+                let rawMishearings = columns[.mishearings].map { row.indices.contains($0) ? row[$0] : "" } ?? ""
                 let term = GlossaryTerm.normalizedText(rawTerm)
                 let hasTermInput = term.isEmpty == false
                     || GlossaryTerm.normalizedText(rawMishearings).isEmpty == false
@@ -317,8 +317,8 @@ enum GlossaryImport {
             }
 
             if let heardIndex = columns[.heard], let replacementIndex = columns[.replacement] {
-                let rawHeard = heardIndex < row.count ? row[heardIndex] : ""
-                let rawReplacement = replacementIndex < row.count ? row[replacementIndex] : ""
+                let rawHeard = row.indices.contains(heardIndex) ? row[heardIndex] : ""
+                let rawReplacement = row.indices.contains(replacementIndex) ? row[replacementIndex] : ""
                 let heard = GlossaryTerm.normalizedText(rawHeard)
                 let replacement = ReplacementList.normalizedReplacement(rawReplacement)
                 let hasReplacementInput = heard.isEmpty == false || replacement.isEmpty == false
@@ -378,28 +378,20 @@ enum GlossaryImport {
 
     private static func detectDelimiter(in text: String) -> UnicodeScalar {
         let scalars = Array(text.unicodeScalars)
-        var index = 0
-        while index < scalars.count {
-            var lineEnd = index
-            var hasNonWhitespace = false
-            while lineEnd < scalars.count, scalars[lineEnd] != "\n", scalars[lineEnd] != "\r" {
-                if scalars[lineEnd] != " " && scalars[lineEnd] != "\t" {
-                    hasNonWhitespace = true
-                }
-                lineEnd += 1
-            }
-            if hasNonWhitespace {
+        var lineStart = scalars.startIndex
+        while let nonBlank = scalars[lineStart...].firstIndex(where: { $0 != " " && $0 != "\t" }) {
+            if scalars[nonBlank] == "\n" || scalars[nonBlank] == "\r" {
+                lineStart = scalars.index(after: nonBlank)
+            } else {
                 break
             }
-            index = lineEnd + 1
         }
 
         var commas = 0
         var semicolons = 0
         var tabs = 0
         var inQuotes = false
-        while index < scalars.count {
-            let scalar = scalars[index]
+        for scalar in scalars[lineStart...] {
             if scalar == "\"" {
                 inQuotes.toggle()
             } else if inQuotes == false {
@@ -417,7 +409,6 @@ enum GlossaryImport {
                     break
                 }
             }
-            index += 1
         }
 
         if semicolons > commas, semicolons >= tabs {
@@ -441,12 +432,12 @@ enum GlossaryImport {
             if row.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }) {
                 rows.append(row)
             }
-            row.removeAll(keepingCapacity: true)
+            row.removeAll()
         }
 
         func commitField() {
             row.append(String(field))
-            field.removeAll(keepingCapacity: true)
+            field.removeAll()
         }
 
         while index < scalars.count {

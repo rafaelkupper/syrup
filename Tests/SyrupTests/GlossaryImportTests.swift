@@ -170,6 +170,16 @@ struct GlossaryImportTests {
         let tabBeatsSemicolon = "Term\tSounds like\tNotes;extra\nSyrup\tsirup\tok"
         let tabBeatsPayload = try GlossaryImport.parse(data: Data(tabBeatsSemicolon.utf8))
         #expect(tabBeatsPayload.terms == [ImportedTerm(term: "Syrup", mishearings: ["sirup"])])
+
+        // Delimiter detection must stop at the first non-blank line's LF or CR even if later lines contain commas.
+        let stopAtLF = "Term;Sounds like\nSyrup;a,b,c,d"
+        #expect(try GlossaryImport.parse(data: Data(stopAtLF.utf8)).terms == [
+            ImportedTerm(term: "Syrup", mishearings: ["a", "b", "c", "d"]),
+        ])
+        let stopAtCR = "\rTerm;Sounds like\rSyrup;a,b,c,d"
+        #expect(try GlossaryImport.parse(data: Data(stopAtCR.utf8)).terms == [
+            ImportedTerm(term: "Syrup", mishearings: ["a", "b", "c", "d"]),
+        ])
     }
 
     @Test func csvStrictParserHandlesBOMQuotesCRLFAndRejectsMalformedQuotes() throws {
@@ -184,6 +194,20 @@ struct GlossaryImportTests {
         let quotedAtEOF = "\"Syrup\",\"sirup\""
         #expect(try GlossaryImport.parse(data: Data(quotedAtEOF.utf8)).terms == [
             ImportedTerm(term: "Syrup", mishearings: ["sirup"]),
+        ])
+
+        // Trailing delimiters before LF, CR, and EOF flush the row in fieldStart state; CR-separated unquoted rows split cleanly.
+        let trailingDelimiters = "Syrup,\nGrafana,\rOAuth,"
+        #expect(try GlossaryImport.parse(data: Data(trailingDelimiters.utf8)).terms == [
+            ImportedTerm(term: "Syrup"),
+            ImportedTerm(term: "Grafana"),
+            ImportedTerm(term: "OAuth"),
+        ])
+        let crUnquoted = "Syrup\rGrafana\nOAuth"
+        #expect(try GlossaryImport.parse(data: Data(crUnquoted.utf8)).terms == [
+            ImportedTerm(term: "Syrup"),
+            ImportedTerm(term: "Grafana"),
+            ImportedTerm(term: "OAuth"),
         ])
 
         let unclosedQuote = "\"Syrup,sirup"
@@ -246,6 +270,8 @@ struct GlossaryImportTests {
         let csv = """
         Spelling,Mishearings,Notes,Heard,Replacement
         Syrup,"sirup, cyrup",keep,,
+        123456789012,123456789012,keep,123456789012,123456789012
+        ShortRow
         ,,keep,open code,"Open  Code"
         Syrup,too_long_mishearing,keep,bad_empty,""
         ,orphan_m,keep,my email,a@b.test
@@ -258,9 +284,12 @@ struct GlossaryImportTests {
 
         #expect(payload.terms == [
             ImportedTerm(term: "Syrup", mishearings: ["sirup", "cyrup"]),
+            ImportedTerm(term: "123456789012", mishearings: ["123456789012"]),
+            ImportedTerm(term: "ShortRow", mishearings: []),
             ImportedTerm(term: "Syrup", mishearings: []),
         ])
         #expect(payload.replacements == [
+            Correction(heard: "123456789012", replacement: "123456789012"),
             Correction(heard: "open code", replacement: "Open  Code"),
             Correction(heard: "my email", replacement: "a@b.test"),
         ])
