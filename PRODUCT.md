@@ -46,10 +46,10 @@ Recipe starts from this Mac's language and creates the first workflow. Choosing 
 | Trigger hotkey | Any key combo; hold-to-talk or press-to-toggle | ⌥ + ` (hold) |
 | Revise hotkey | Any key combo; uses the global hold-to-talk or press-to-toggle mode | ⌥ + ⇧ + ` |
 | Fn key | Also dictate with Fn alone. With Hold to talk, hold it, or double-tap to start and double-tap again to stop. With Press to toggle, double-tap to start and tap once to stop. Needs no permission. Keyboards whose firmware keeps Fn to itself cannot use it | Off |
-| Microphone | System default or a specific macOS input device | The built-in microphone on a Mac that has one, otherwise System default |
+| Microphone | System default or a specific macOS input device (switchable in Dictation settings and the menu bar dropdown with live hot-plug updates) | The built-in microphone on a Mac that has one, otherwise System default |
 | Target language | Any language (free text + common presets) | English |
 | Tone | Presets: Neutral, Professional, Casual, Friendly, Concise + custom prompt | Neutral |
-| Dictation language | Picker over the locales supported by on-device transcription (42 on macOS 26, incl. Português (Brasil) `pt-BR`) | Português (Brasil) `pt-BR` |
+| Dictation language | Picker over the locales supported by on-device transcription (42 on macOS 26, incl. Português (Brasil) `pt-BR`); switchable in the menu bar dropdown for any Voice workflow | Português (Brasil) `pt-BR` |
 | Speech model | Per Voice workflow: Apple, or an opt-in download: Parakeet Ultra (25 languages, 632 MB), Parakeet Redux (25 languages, 220 MB), Nemotron Streaming 3.5 (28 languages, 640 MB), Parakeet Unified EN 0.6B (English, 595 MB), or Canary 180M Flash (English, German, Spanish, French, 256 MB) | Apple |
 | Handle self-corrections | Translate voice runs: "at 3, no wait, 4" becomes "at 4", and hesitation sounds are dropped. Not with Apple On-Device | Off |
 | Follow formatting commands | Translate voice runs: new line, new paragraph, make a list, numbered list, in quotes, open quote and close quote, period, comma, question mark, exclamation mark, in English and Portuguese. Not with Apple On-Device | Off |
@@ -63,7 +63,8 @@ Recipe starts from this Mac's language and creates the first workflow. Choosing 
 | Match the sentence at the cursor | Fit the clipboard to the sentence at the cursor: lowercase mid-sentence, no final period before more text; needs Accessibility | Off |
 | Start writing during a pause | Start the transformation during a quiet hold, with Apple speech and a provider on this Mac | Off |
 | History | Recent dictations in memory; optional local persistence | In-memory only |
-| Feedback | Success sound on/off; error notifications follow macOS notification permission | Sound on |
+| Ask clipboard managers to skip Syrup copies | Marks Syrup's clipboard writes with `org.nspasteboard.TransientType` so compatible clipboard managers skip history; you can still paste | Off |
+| Feedback | Optional start/stop recording cues (off by default), completion sound choice or No sound (independently mutable), and a shared sound volume slider; error notifications follow macOS notification permission | Completion sound on (Chime), start/stop cues off, volume 100% |
 | Maximum recording duration | 1 second to 1 hour (non-linear detent slider) | 120 seconds |
 | Lower other audio while recording | Turn the Mac's output down to 30% while recording, then restore it | Off |
 | Launch at login | macOS login item toggle | Off |
@@ -137,9 +138,13 @@ Streaming delivery is the narrow exception to cancellation leaving no visible tr
 
 The menu bar icon reflects the pipeline state: idle → recording (filled/red tint) → processing (spinner/pulse) → success flash. Errors (no mic permission, endpoint unreachable, empty transcript) show a non-intrusive notification with the reason. While a run is in progress, the Mac does not idle-sleep and macOS does not nap Syrup.
 
+Recording start and stop cues are opt-in in Delivery settings (off by default) alongside the completion sound picker and a shared sound volume slider (default 100%). In hold mode, the start cue waits 300 ms so short accidental taps stay silent. Stopping normally plays the stop cue after capture finishes and any lowered system audio begins restoring; cancelling, failing, or quitting never plays it.
+
+To prevent losing long dictations to an accidental tap, pressing Esc after 30 seconds of active recording arms a 4-second confirmation window instead of cancelling immediately: the cue switches to "Press Esc again to cancel" (keeping the live transcript), the menu bar icon changes to `escape`, and a second Esc within 4 seconds cancels. Recordings under 30 seconds, release tails, transcription, and transformation still cancel on a single Esc, and Pause Shortcuts cancels unconditionally.
+
 ## Menu bar dropdown (quick controls)
 
-- Active workflow, with inline dictation language / target / tone quick controls for Translate workflows
+- Active workflow, global Microphone picker (with live hot-plug updates), inline Dictation language picker for any Voice workflow, and inline Target / Tone pickers for Translate workflows
 - Add Glossary Term… quick capture, with eligible short single-line clipboard text pre-filled in the Glossary tab
 - Last result with re-copy/revise actions, plus recent history (click to re-copy or retry failures)
 - Pause/resume hotkey listening
