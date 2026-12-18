@@ -136,7 +136,7 @@ struct MenuBarView: View {
         case .idle:
             "Ready"
         case .recording:
-            "Recording"
+            state.isConfirmingCancel ? "Press Esc again to cancel" : "Recording"
         case .transcribing:
             "Transcribing"
         case .translating:

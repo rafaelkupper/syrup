@@ -35,7 +35,10 @@ final class AppState {
 
     private(set) var pipelineState: PipelineState = .idle {
         willSet {
-            if newValue != .recording { isFnRecordingLatched = false }
+            if newValue != .recording {
+                isFnRecordingLatched = false
+                disarmCancelConfirmation()
+            }
         }
         didSet {
             hotkeyController?.pipelineStateChanged()
@@ -103,6 +106,15 @@ final class AppState {
     @ObservationIgnored let recordingCue: (any RecordingCuePresenting)?
 
     // MARK: - Run tracking
+
+    private struct CancelConfirmationWindow: Equatable {
+        let runID: UUID
+        let deadline: ContinuousClock.Instant
+    }
+
+    private var cancelConfirmationWindow: CancelConfirmationWindow?
+    var isConfirmingCancel: Bool { cancelConfirmationWindow != nil }
+    @ObservationIgnored private var cancelConfirmationTask: Task<Void, Never>?
 
     @ObservationIgnored var activeRun: PipelineRun?
     var activeRunID: UUID? { activeRun?.id }
@@ -272,11 +284,23 @@ final class AppState {
     }
 
     var menuBarSymbol: String {
-        Self.menuBarSymbol(for: pipelineState, showingSuccess: status.isShowingSuccess)
+        Self.menuBarSymbol(
+            for: pipelineState,
+            showingSuccess: status.isShowingSuccess,
+            confirmingCancel: isConfirmingCancel
+        )
     }
 
-    static func menuBarSymbol(for state: PipelineState, showingSuccess: Bool) -> String {
-        StatusIndicator.menuBarSymbol(for: state, showingSuccess: showingSuccess)
+    static func menuBarSymbol(
+        for state: PipelineState,
+        showingSuccess: Bool,
+        confirmingCancel: Bool = false
+    ) -> String {
+        StatusIndicator.menuBarSymbol(
+            for: state,
+            showingSuccess: showingSuccess,
+            confirmingCancel: confirmingCancel
+        )
     }
 
     // MARK: - Events
@@ -337,6 +361,62 @@ final class AppState {
 
     func cancelRequested() {
         perform(command(for: .cancel))
+    }
+
+    func escapePressed() {
+        guard command(for: .cancel) == .cancelRun else { return }
+        guard pipelineState == .recording,
+              let run = activeRun,
+              run.recordingPhase == .capturing,
+              run.failure == nil
+        else {
+            cancelRequested()
+            return
+        }
+        let existingDeadline = cancelConfirmationWindow?.runID == run.id
+            ? cancelConfirmationWindow?.deadline
+            : nil
+        switch CancelConfirmation.decision(
+            startedAt: run.triggeredAt,
+            now: recordingClock.now,
+            currentDeadline: existingDeadline
+        ) {
+        case .cancelNow:
+            cancelRequested()
+        case .arm(let deadline):
+            armCancelConfirmation(runID: run.id, deadline: deadline)
+        }
+    }
+
+    private func armCancelConfirmation(runID: UUID, deadline: ContinuousClock.Instant) {
+        let wasConfirming = isConfirmingCancel
+        cancelConfirmationTask?.cancel()
+        let window = CancelConfirmationWindow(runID: runID, deadline: deadline)
+        cancelConfirmationWindow = window
+        if wasConfirming == false {
+            recordingCue?.setCancelConfirmation(true)
+        }
+        let clock = recordingClock
+        cancelConfirmationTask = Task { [weak self] in
+            do {
+                try await clock.sleep(until: deadline)
+            } catch {
+                return
+            }
+            self?.disarmCancelConfirmation(matching: window)
+        }
+    }
+
+    private func disarmCancelConfirmation(matching window: CancelConfirmationWindow) {
+        guard cancelConfirmationWindow == window else { return }
+        disarmCancelConfirmation()
+    }
+
+    func disarmCancelConfirmation() {
+        guard cancelConfirmationWindow != nil else { return }
+        cancelConfirmationTask?.cancel()
+        cancelConfirmationWindow = nil
+        recordingCue?.setCancelConfirmation(false)
     }
 
     /// Revises the newest successful result, like Copy Last: a failed retry of an older revision keeps

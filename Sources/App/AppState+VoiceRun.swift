@@ -372,6 +372,7 @@ extension AppState {
             && run.triggeredAt.duration(to: recordingClock.now) < Self.minimumHold:
             cancelRequested()
         case (.capturing, _):
+            disarmCancelConfirmation()
             run.startSoundTask?.cancel()
             metrics.begin(.releaseToRecorderStopped, runID: run.id)
             metrics.begin(.releaseToTranscript, runID: run.id)

@@ -121,7 +121,7 @@ final class HotkeyController {
 
         registration.onKeyDown(for: .cancelDictation) { [weak appState] in
             Task { @MainActor in
-                appState?.cancelRequested()
+                appState?.escapePressed()
             }
         }
 
