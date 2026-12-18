@@ -11,7 +11,7 @@ import Foundation
 /// always runs, because a Delete the person made must take the files.
 struct SpeechModelMachine: Equatable, Sendable {
     enum Operation: Equatable, Sendable {
-        case download, load, removal
+        case download, load, unload, removal
     }
 
     struct Job: Equatable, Sendable {
@@ -34,6 +34,7 @@ struct SpeechModelMachine: Equatable, Sendable {
         case replace
         case retry(modelOnDisk: Bool)
         case loadIfDownloaded
+        case unloadIfIdle
         case remove
         case progress(Double, generation: Int)
         /// A job's task has begun, which can be after later clicks.
@@ -97,6 +98,11 @@ struct SpeechModelMachine: Equatable, Sendable {
         case .loadIfDownloaded:
             guard state == .downloaded else { return [] }
             return startLoad()
+        case .unloadIfIdle:
+            guard state == .ready else { return [] }
+            generation += 1
+            state = .downloaded
+            return enqueue(Job(operation: .unload, generation: generation))
         case .remove:
             return remove()
         case .progress(let fraction, let jobGeneration):
@@ -180,6 +186,8 @@ struct SpeechModelMachine: Equatable, Sendable {
             state = .ready
         case (.load, .failed) where isCurrent:
             fail(.load, Self.loadFailed)
+        case (.unload, _):
+            return startNext()
         case (.removal, .succeeded) where isCurrent && state != .unsupported:
             state = .notDownloaded
         case (.removal, .failed) where isCurrent && state != .unsupported:

@@ -95,6 +95,11 @@ final class SpeechModelManager: SpeechModelProviding {
         send(.loadIfDownloaded)
     }
 
+    /// Unloads a loaded model from memory while keeping its files on disk.
+    func unloadIfIdle() {
+        send(.unloadIfIdle)
+    }
+
     /// Deletes the model, its unfinished download, and any folder it was replacing. A download in
     /// progress is cancelled first, and a load in progress is let finish without becoming ready; the
     /// folders go once they have stopped. The model shows as not downloaded at once, so nothing can
@@ -164,6 +169,8 @@ final class SpeechModelManager: SpeechModelProviding {
                 }
             case .load:
                 try await operations.load(directory)
+            case .unload:
+                await operations.unload()
             case .removal:
                 await operations.unload()
                 for folder in [directory, Self.stagingDirectory(for: directory)]

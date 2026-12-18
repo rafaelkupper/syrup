@@ -14,13 +14,14 @@ import Testing
 @Suite(.timeLimit(.minutes(1)))
 struct SpeechModelExplorerTests {
     enum Step: String, Hashable, Sendable {
-        case download, cancel, delete, load, retry
+        case download, cancel, delete, load, unload, retry
         /// `report`: the running download reports progress, which the conformance test does not replay.
         case begin, report, land, succeed, fail, failKeepingModel, failRemovingModel
     }
 
     struct World: Equatable {
         var modelOnDisk: Bool
+        var loadedInMemory = false
         var replacedOnDisk = false
         /// The job the simulated disk is running, which must be the machine's `running` job.
         var executing: SpeechModelMachine.Job?
@@ -66,6 +67,30 @@ struct SpeechModelExplorerTests {
         _ = Self.apply(&machine, &world, effects: [])
         let result = Self.explore(from: [Node(machine: machine, world: world, trace: [], origin: "unsupported")])
         #expect(result.violations.isEmpty, "\(result.violations.prefix(5).joined(separator: "\n"))")
+    }
+
+    @Test func unloadIfIdleAdvancesGenerationAndFinishesWithoutDiskCheck() {
+        var machine = SpeechModelMachine(state: .downloaded)
+        let loadEffects = machine.handle(.loadIfDownloaded)
+        guard case .start(let loadJob) = loadEffects.first else {
+            Issue.record("Expected load job to start")
+            return
+        }
+        #expect(machine.handle(.began(loadJob)) == [.perform(loadJob)])
+        #expect(machine.handle(.finished(loadJob, .succeeded)) == [.checkDisk])
+        #expect(machine.state == .ready)
+        let readyGeneration = machine.generation
+
+        let unloadEffects = machine.handle(.unloadIfIdle)
+        let expectedUnloadJob = SpeechModelMachine.Job(operation: .unload, generation: readyGeneration + 1)
+        #expect(machine.state == .downloaded)
+        #expect(machine.generation == readyGeneration + 1)
+        #expect(unloadEffects == [.start(expectedUnloadJob)])
+        #expect(machine.handle(.began(expectedUnloadJob)) == [.perform(expectedUnloadJob)])
+        // Completing an idle unload must not trigger .checkDisk.
+        #expect(machine.handle(.finished(expectedUnloadJob, .succeeded)) == [])
+        #expect(machine.state == .downloaded)
+        #expect(machine.isIdle)
     }
 
     // MARK: - Exploration
@@ -114,12 +139,18 @@ struct SpeechModelExplorerTests {
     }
 
     static func enabledSteps(_ node: Node) -> [Step] {
-        var steps: [Step] = [.download, .cancel, .delete, .load, .retry]
+        var steps: [Step] = [.download, .cancel, .delete, .load, .unload, .retry]
         if let job = node.world.executing {
             guard node.world.performing else { return steps + [.begin] }
             switch job.operation {
             case .download: steps += node.world.landed ? [.succeed] : [.report, .land, .fail]
-            case .load: steps += node.world.modelOnDisk ? [.succeed, .fail] : [.fail]
+            case .load:
+                if node.world.loadedInMemory {
+                    steps += [.succeed]
+                } else {
+                    steps += node.world.modelOnDisk ? [.succeed, .fail] : [.fail]
+                }
+            case .unload: steps += [.succeed]
             case .removal: steps += [.succeed, .failKeepingModel, .failRemovingModel]
             }
         }
@@ -138,6 +169,7 @@ struct SpeechModelExplorerTests {
         case .cancel: effects = machine.handle(.cancelDownload)
         case .delete: effects = machine.handle(.remove)
         case .load: effects = machine.handle(.loadIfDownloaded)
+        case .unload: effects = machine.handle(.unloadIfIdle)
         case .retry: effects = machine.handle(.retry(modelOnDisk: world.modelOnDisk))
         case .begin:
             guard let job = world.executing, world.performing == false else { return ["nothing to begin"] }
@@ -159,11 +191,19 @@ struct SpeechModelExplorerTests {
             effects = []
         case .succeed, .fail, .failKeepingModel, .failRemovingModel:
             guard let job = world.executing else { return ["no job to finish"] }
-            if job.operation == .removal, step == .succeed || step == .failRemovingModel { world.modelOnDisk = false }
+            if job.operation == .load, step == .succeed { world.loadedInMemory = true }
+            if job.operation == .unload { world.loadedInMemory = false }
+            if job.operation == .removal {
+                world.loadedInMemory = false
+                if step == .succeed || step == .failRemovingModel { world.modelOnDisk = false }
+            }
             world.executing = nil
             world.performing = false
             finishedCurrentDownload = step == .succeed && job.operation == .download && job.generation == before.generation
             effects = machine.handle(.finished(job, step == .succeed ? .succeeded : .failed))
+            if job.operation == .unload, effects.contains(.checkDisk) {
+                problems.append("finishing an idle unload checked the disk")
+            }
         }
         // Delete, and Retry after a failed removal, must each queue a removal of their own, which
         // carries the generation they set. Checked from the step, not inferred from the queue, so a
@@ -250,14 +290,19 @@ struct SpeechModelExplorerTests {
         guard machine.isIdle else { return problems }
         if world.deletesPending > 0 { problems.append("idle with an accepted Delete that never ran") }
         switch machine.state {
-        case .downloaded, .ready:
-            if world.modelOnDisk == false { problems.append("idle and \(machine.state) without the model on disk") }
+        case .ready:
+            if world.modelOnDisk == false { problems.append("idle and ready without the model on disk") }
+            if world.loadedInMemory == false { problems.append("idle and ready without the model loaded in memory") }
+        case .downloaded:
+            if world.modelOnDisk == false { problems.append("idle and downloaded without the model on disk") }
+            if world.loadedInMemory { problems.append("idle and downloaded with the model still loaded in memory") }
         case .notDownloaded:
             if world.modelOnDisk { problems.append("idle and not downloaded with the model on disk") }
+            if world.loadedInMemory { problems.append("idle and not downloaded with the model still loaded in memory") }
         case .downloading, .loading:
             problems.append("idle and still \(machine.state)")
         case .failed, .unsupported:
-            break
+            if world.loadedInMemory { problems.append("idle and \(machine.state) with the model still loaded in memory") }
         }
         return problems
     }
@@ -272,7 +317,7 @@ struct SpeechModelExplorerTests {
         return [
             "\(machine.state)", "\(String(describing: machine.failure))", job(machine.running),
             machine.queue.map { job($0) }.joined(separator: ","), "\(machine.handoverPending)",
-            "\(node.world.modelOnDisk)", "\(node.world.replacedOnDisk)", "\(node.world.performing)", "\(node.world.landed)", "\(node.world.deletesPending)",
+            "\(node.world.modelOnDisk)", "\(node.world.loadedInMemory)", "\(node.world.replacedOnDisk)", "\(node.world.performing)", "\(node.world.landed)", "\(node.world.deletesPending)",
         ].joined(separator: "|")
     }
 }

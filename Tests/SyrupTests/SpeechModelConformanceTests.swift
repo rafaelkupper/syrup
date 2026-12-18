@@ -59,6 +59,7 @@ struct SpeechModelConformanceTests {
             case .cancel: fixture.manager.cancelDownload()
             case .delete: fixture.manager.remove()
             case .load: fixture.manager.loadIfDownloaded()
+            case .unload: fixture.manager.unloadIfIdle()
             case .retry: fixture.manager.retry()
             case .begin, .land, .succeed, .fail, .failKeepingModel, .failRemovingModel: fixture.script.send(step)
             case .report: return "progress steps are not replayed"
@@ -82,12 +83,18 @@ final class OperationScript: Sendable {
         var closed = false
         /// Two operations waited at the same time, which one job at a time never allows.
         var overlapped = false
+        var loadedInMemory = false
         var waiter: CheckedContinuation<SpeechModelExplorerTests.Step?, Never>?
     }
 
     private let state = Mutex(State())
     var waits: Int { state.withLock { $0.waits } }
     var overlapped: Bool { state.withLock { $0.overlapped } }
+    var loadedInMemory: Bool { state.withLock { $0.loadedInMemory } }
+
+    func setLoadedInMemory(_ value: Bool) {
+        state.withLock { $0.loadedInMemory = value }
+    }
 
     func next() async -> SpeechModelExplorerTests.Step? {
         await withCheckedContinuation { continuation in
@@ -154,9 +161,12 @@ final class ConformanceFixture {
                     guard await script.next() == .succeed, RegressionFixture.isComplete(directory) else {
                         throw CocoaError(.fileReadCorruptFile)
                     }
+                    script.setLoadedInMemory(true)
                 },
                 unload: {
-                    guard let step = await script.next(), step != .succeed else { return }
+                    let step = await script.next()
+                    script.setLoadedInMemory(false)
+                    guard let step, step != .succeed else { return }
                     Self.makeRemovalFail(keepingModel: step == .failKeepingModel, root: root, directory: directory, staging: staging)
                 },
                 willBeginJob: {
@@ -192,6 +202,7 @@ final class ConformanceFixture {
         if script.overlapped { problems.append("two operations ran at once") }
         if manager.state != machine.state { problems.append("manager is \(manager.state), machine is \(machine.state)") }
         if RegressionFixture.isComplete(directory) != world.modelOnDisk { problems.append("model on disk is \(RegressionFixture.isComplete(directory)), expected \(world.modelOnDisk)") }
+        if script.loadedInMemory != world.loadedInMemory { problems.append("model loaded in memory is \(script.loadedInMemory), expected \(world.loadedInMemory)") }
         let olderExists = FileManager.default.fileExists(atPath: older.path(percentEncoded: false))
         if olderExists != world.replacedOnDisk { problems.append("older folder exists is \(olderExists), expected \(world.replacedOnDisk)") }
         return problems.isEmpty ? nil : problems.joined(separator: "; ")
