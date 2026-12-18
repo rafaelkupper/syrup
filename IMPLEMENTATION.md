@@ -41,7 +41,7 @@ There is no hosted CI. Run `script/ci_test.sh` locally for the production compil
 | `Sources/Audio/`, `Sources/Transcription/` | Input devices, bounded live buffers, speech permission/assets, Apple transcription |
 | `Sources/Translation/` | Prompt composition, the one `RunConfiguration` builder, provider configuration, atomic and streamed output |
 | `Sources/Context/`, `Sources/Paste/`, `Sources/Clipboard/` | Opt-in selection, editor identity, paste/typing, clipboard commit/recovery |
-| `Sources/Core/` | Domain types and text rules that use nothing from another folder: workflows and run configuration, providers, tones, speech engines, history snapshots, glossary, corrections, transcript cleanup, operation timeouts, the API-key store |
+| `Sources/Core/` | Domain types and text rules that use nothing from another folder: workflows and run configuration, providers, tones, speech engines, history snapshots, glossary, JSON/CSV glossary import, workflow and global replacements, transcript cleanup, operation timeouts, the API-key store |
 | `Sources/Settings/`, `Sources/Hotkey/` | Preferences (`AppSettings`), settings panes, shortcuts |
 | `Sources/History/`, `Sources/Learning/` | Opt-in history, glossary proposals, mishearing checks, cleanup of the retired learning flow |
 | `Sources/Stats/`, `Sources/Onboarding/` | Usage counts for Home (on by default, no content), first-run window |

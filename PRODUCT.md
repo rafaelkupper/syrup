@@ -57,7 +57,7 @@ Recipe starts from this Mac's language and creates the first workflow. Choosing 
 | Translation provider | OpenAI-compatible endpoint (base URL, model, API key), Apple On-Device, Codex CLI (path, model from the account's list), or Claude Code when installed (path, model, account folder) | OpenAI-compatible |
 | Workflows | Voice or Selected text input; Transcribe, Translate, Polish, Reply Draft, Summarize, Prompt Writer, selection templates, or custom one-shot instruction | Translate (Voice) |
 | Per-app routing | Choose a workflow automatically for each application with the primary shortcut | No routes |
-| Personal glossary | Exact spellings with optional mishearing hints, sent with every transformation | Empty |
+| Personal glossary | Exact spellings with optional Sounds like hints, global replacements across all voice workflows, and JSON/CSV bulk import & export | Empty |
 | Auto-paste | Copy-only or paste result into the active app after clipboard write | Off |
 | Streaming delivery | Type capable-provider output into the active app as it arrives; requires Auto-paste | Off |
 | Match the sentence at the cursor | Fit the clipboard to the sentence at the cursor: lowercase mid-sentence, no final period before more text; needs Accessibility | Off |
@@ -158,9 +158,15 @@ Updates are inactive in source builds until a publisher supplies both the update
 
 Choose **Check for Updates…** in the menu, or enable automatic checks in the General tab. Checks and installation wait for dictation to finish. Scheduled reminders temporarily show Syrup in the Dock with an Update badge. Update checks do not send system profiles.
 
-## Workflow corrections
+## Replacements and workflow corrections
 
-Voice workflows can replace misheard words or phrases before transformation or Transcribe cleanup. Add **Heard** and **Replace with** pairs in the workflow editor. Matching ignores case and respects word boundaries, including unspaced scripts. A hyphen is a boundary. An apostrophe is a boundary before a possessive `s`, so corrections can precede possessives while leaving contractions such as "don't" intact. Longer overlapping phrases win, with editor order breaking ties. Output is literal and cannot trigger another correction. Empty lists leave the transcript unchanged. Corrections stay in local workflow settings and are never logged.
+Voice workflows apply deterministic word and phrase replacements in one non-cascading pass before transformation or Transcribe cleanup, in priority order:
+
+1. **Workflow Corrections** — per-workflow **Heard** → **Replace with** pairs in the workflow editor.
+2. **Global Replacements** — **Heard** → **Replace with** pairs in **Glossary > Replacements** (up to 500 rules), applied across every voice workflow.
+3. **Glossary Sounds like** — for **Transcribe** workflows and downloaded speech models (which ignore Apple's speech vocabulary hints), Syrup also turns the first 100 glossary terms' non-everyday **Sounds like** hints into local replacements (up to 500 rules). Everyday dictionary words are skipped unless they are a space- or hyphen-split form of the term itself (such as “type script” → “TypeScript”). Apple Speech with an AI provider keeps **Sounds like** hints prompt-side only.
+
+Matching ignores case and respects word boundaries, including unspaced scripts. A hyphen is a boundary. An apostrophe is a boundary before a possessive `s`, so replacements can precede possessives while leaving contractions such as "don't" intact. Longer overlapping phrases win, with priority order breaking ties. Output is literal and cannot trigger another replacement. Selected-text workflows do not apply corrections. Personal glossary terms and global replacements can be bulk imported from JSON or CSV (comma, semicolon, or tab separated, with or without headers) and exported together as JSON from the Glossary tab; all glossary and replacement data stays in local settings and is never logged.
 
 ## Paste last result
 
@@ -188,4 +194,4 @@ Models offers **Start writing during a pause**, off by default. When you go quie
 
 ## Check how dictation hears your terms
 
-In Glossary, a term's check button or **Check All** has a system voice say each term in up to three of your workflows' dictation languages, and on-device dictation writes down what it hears. Each row shows the result, and suggestions appear under the table, where you can add one to the term's Sounds like list or dismiss it. Forms made only of everyday words ask first, because as hints they can make the AI rewrite ordinary sentences. A check needs an installed voice, the language's speech model, and Speech Recognition access, and says how to get whichever is missing; it never downloads or asks for permission on its own. Checks stop when a dictation starts. Results stay in memory, audio is never saved, nothing leaves the Mac, and nothing is kept until you add a suggestion. A system voice isn't your voice, so suggestions are hints to review.
+In Glossary, a term's check button or **Check All** has a system voice say each term in up to three of your workflows' dictation languages, and on-device dictation writes down what it hears. Each row shows the result, and suggestions appear under the table, where you can add one to the term's Sounds like list or dismiss it. Forms made only of everyday words ask first, because as hints they can make the AI rewrite ordinary sentences (Transcribe and downloaded speech models skip everyday words and replace other forms directly). A check needs an installed voice, the language's speech model, and Speech Recognition access, and says how to get whichever is missing; it never downloads or asks for permission on its own. Checks stop when a dictation starts. Results stay in memory, audio is never saved, nothing leaves the Mac, and nothing is kept until you add a suggestion. A system voice isn't your voice, so suggestions are hints to review.
