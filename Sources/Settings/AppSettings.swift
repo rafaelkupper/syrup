@@ -466,6 +466,49 @@ final class AppSettings {
         glossaryList.remove(id: id)
     }
 
+    func importGlossary(from url: URL) throws -> GlossaryImportResult {
+        let payload = try GlossaryImport.parse(fileAt: url)
+        return try applyGlossaryImport(payload)
+    }
+
+    func importGlossary(data: Data, fileExtension: String? = nil) throws -> GlossaryImportResult {
+        let payload = try GlossaryImport.parse(data: data, fileExtension: fileExtension)
+        return try applyGlossaryImport(payload)
+    }
+
+    private func applyGlossaryImport(_ payload: GlossaryImport.Payload) throws -> GlossaryImportResult {
+        if payload.terms.isEmpty == false,
+           hasNewerVersionBlob(forKey: Self.glossaryListKey, currentVersion: GlossaryList.currentVersion) {
+            throw GlossaryImportError.protectedByNewerVersion
+        }
+        if payload.replacements.isEmpty == false,
+           hasNewerVersionBlob(forKey: Self.replacementListKey, currentVersion: ReplacementList.currentVersion) {
+            throw GlossaryImportError.protectedByNewerVersion
+        }
+
+        var nextGlossary = glossaryList
+        let termCounts = nextGlossary.merge(payload.terms)
+
+        var nextReplacements = replacementList
+        let replacementCounts = nextReplacements.merge(payload.replacements)
+
+        if nextGlossary != glossaryList {
+            glossaryList = nextGlossary
+        }
+        if nextReplacements != replacementList {
+            replacementList = nextReplacements
+        }
+
+        return GlossaryImportResult(
+            addedTerms: termCounts.addedTerms,
+            updatedTerms: termCounts.updatedTerms,
+            existingTerms: termCounts.existingTerms,
+            addedReplacements: replacementCounts.added,
+            existingReplacements: replacementCounts.existing,
+            skippedRows: payload.skippedRows
+        )
+    }
+
     @discardableResult
     func addGlossaryProposal(_ proposal: GlossaryProposal) -> Bool {
         glossaryProposals.addIfNew(proposal, existingGlossary: glossaryList)

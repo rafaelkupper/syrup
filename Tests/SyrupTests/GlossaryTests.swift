@@ -9,12 +9,24 @@ struct GlossaryTests {
         let glossary = GlossaryList(terms: [
             GlossaryTerm(term: "Syrup", mishearings: ["sirup"]),
         ])
-        let document = GlossaryExportDocument(glossary: glossary)
+        let replacements = [Correction(heard: "open code", replacement: "OpenCode")]
+        let document = GlossaryExportDocument(glossary: glossary, replacements: replacements)
 
         let data = try document.encodedData()
-        let decoded = try JSONDecoder().decode(GlossaryList.self, from: data)
+        let jsonText = String(decoding: data, as: UTF8.self)
+        #expect(jsonText.contains("\n"))
+        let replacementsRange = try #require(jsonText.range(of: #""replacements""#))
+        let termsRange = try #require(jsonText.range(of: #""terms""#))
+        let versionRange = try #require(jsonText.range(of: #""version""#))
+        #expect(replacementsRange.lowerBound < termsRange.lowerBound)
+        #expect(termsRange.lowerBound < versionRange.lowerBound)
 
+        let decoded = try JSONDecoder().decode(GlossaryList.self, from: data)
         #expect(decoded == glossary)
+
+        let reimported = try GlossaryImport.parse(data: data, fileExtension: "json")
+        #expect(reimported.terms == [ImportedTerm(term: "Syrup", mishearings: ["sirup"])])
+        #expect(reimported.replacements == replacements)
     }
 
     @Test
@@ -533,5 +545,91 @@ struct GlossaryTests {
             Correction(heard: "graffana", replacement: "Grafana"),
             Correction(heard: "type script", replacement: "TypeScript"),
         ])
+    }
+
+    @Test
+    func importGlossaryFromFilePersistsMergesAndSkipsUserDefaultsWritesOnNoOp() throws {
+        let suiteName = testDomainName("SyrupTests")
+        let userDefaults = try #require(TestDefaults(suiteName: suiteName))
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "GlossaryImportSettings-\(UUID())", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            userDefaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        let file = directory.appending(path: "export.json")
+        let exported = try GlossaryExportDocument(
+            glossary: GlossaryList(terms: [GlossaryTerm(term: "Syrup", mishearings: ["sirup"])]),
+            replacements: [Correction(heard: "open code", replacement: "OpenCode")]
+        ).encodedData()
+        try exported.write(to: file)
+
+        let settings = AppSettings(userDefaults: userDefaults, defaultMicrophoneIDProvider: { "" })
+        let first = try settings.importGlossary(from: file)
+        #expect(first == GlossaryImportResult(addedTerms: 1, addedReplacements: 1))
+        #expect(settings.glossaryList.terms.map(\.term) == ["Syrup"])
+        #expect(settings.replacementList.replacements == [Correction(heard: "open code", replacement: "OpenCode")])
+
+        // Store custom-formatted valid blobs, reload, and verify a no-op import does not rewrite UserDefaults.
+        let spacedGlossary = Data(
+            #"{  "version" : 1 , "terms" : [ { "id" : "00000000-0000-0000-0000-000000000001" , "term" : "Syrup" , "mishearings" : [ "sirup" ] } ]  }"#.utf8
+        )
+        let spacedReplacements = Data(
+            #"{  "version" : 1 , "replacements" : [ { "heard" : "open code" , "replacement" : "OpenCode" } ]  }"#.utf8
+        )
+        userDefaults.set(spacedGlossary, forKey: "glossaryV1")
+        userDefaults.set(spacedReplacements, forKey: "replacementsV1")
+
+        let reloaded = AppSettings(userDefaults: userDefaults, defaultMicrophoneIDProvider: { "" })
+        let second = try reloaded.importGlossary(from: file)
+        #expect(second == GlossaryImportResult(existingTerms: 1, existingReplacements: 1))
+        #expect(userDefaults.data(forKey: "glossaryV1") == spacedGlossary)
+        #expect(userDefaults.data(forKey: "replacementsV1") == spacedReplacements)
+    }
+
+    @Test
+    func importGlossaryRefusesProtectedNewerVersionBlobsAtomically() throws {
+        let suiteName = testDomainName("SyrupTests")
+        let userDefaults = try #require(TestDefaults(suiteName: suiteName))
+        defer { userDefaults.removePersistentDomain(forName: suiteName) }
+
+        let futureGlossary = Data(#"{"version":99,"terms":"newer"}"#.utf8)
+        userDefaults.set(futureGlossary, forKey: "glossaryV1")
+        let settings = AppSettings(userDefaults: userDefaults, defaultMicrophoneIDProvider: { "" })
+
+        let combined = Data("Term,Sounds like,Heard,Replace with\nSyrup,sirup,open code,OpenCode".utf8)
+        #expect(throws: GlossaryImportError.protectedByNewerVersion) {
+            _ = try settings.importGlossary(data: combined, fileExtension: "csv")
+        }
+        #expect(userDefaults.data(forKey: "glossaryV1") == futureGlossary)
+        #expect(settings.replacementList.replacements.isEmpty)
+
+        // Importing only replacements still succeeds when only glossaryV1 is protected.
+        let replacementsOnly = Data("Heard,Replace with\nopen code,OpenCode".utf8)
+        let replacementResult = try settings.importGlossary(data: replacementsOnly, fileExtension: "csv")
+        #expect(replacementResult == GlossaryImportResult(addedReplacements: 1))
+        #expect(userDefaults.data(forKey: "glossaryV1") == futureGlossary)
+
+        // Conversely, when replacementsV1 is protected, combined import refuses atomically without mutating glossaryV1.
+        let suite2 = testDomainName("SyrupTests")
+        let defaults2 = try #require(TestDefaults(suiteName: suite2))
+        defer { defaults2.removePersistentDomain(forName: suite2) }
+        let futureReplacements = Data(#"{"version":99,"replacements":"newer"}"#.utf8)
+        defaults2.set(futureReplacements, forKey: "replacementsV1")
+        let settings2 = AppSettings(userDefaults: defaults2, defaultMicrophoneIDProvider: { "" })
+
+        #expect(throws: GlossaryImportError.protectedByNewerVersion) {
+            _ = try settings2.importGlossary(data: combined, fileExtension: "csv")
+        }
+        #expect(defaults2.data(forKey: "replacementsV1") == futureReplacements)
+        #expect(settings2.glossaryList.terms.isEmpty)
+
+        // Terms-only CSV succeeds when only replacementsV1 is protected.
+        let termsOnly = Data("Term,Sounds like\nSyrup,sirup".utf8)
+        let termResult = try settings2.importGlossary(data: termsOnly, fileExtension: "csv")
+        #expect(termResult == GlossaryImportResult(addedTerms: 1))
+        #expect(defaults2.data(forKey: "replacementsV1") == futureReplacements)
     }
 }

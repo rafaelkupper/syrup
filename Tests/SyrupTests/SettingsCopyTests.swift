@@ -270,6 +270,65 @@ struct MishearingCheckCopyTests {
         let copy = MishearingCheckCopy.everydayConfirmation(form: "those", term: "OAuth")
         #expect(copy.message == "Add “those” as a sounds-like for OAuth?")
         #expect(copy.detail.contains("ordinary sentences"))
+        #expect(copy.detail.contains("Transcribe and downloaded speech models"))
+        #expect(MishearingCheckCopy.everydayHelp().contains("Transcribe and downloaded speech models"))
+    }
+}
+
+struct GlossaryImportCopyTests {
+    @Test func summaryCoversSingularPluralExtrasAndNoOpStates() {
+        #expect(
+            GlossaryImportCopy.alert(for: GlossaryImportResult(addedTerms: 1))
+                == .init(title: "Glossary imported", message: "1 term added.")
+        )
+        #expect(
+            GlossaryImportCopy.alert(for: GlossaryImportResult(
+                addedTerms: 2, updatedTerms: 1, addedReplacements: 3
+            )) == .init(
+                title: "Glossary imported",
+                message: "2 terms added, 1 term updated, 3 replacements added."
+            )
+        )
+        #expect(
+            GlossaryImportCopy.alert(for: GlossaryImportResult(
+                updatedTerms: 2, existingTerms: 1, addedReplacements: 1, existingReplacements: 2, skippedRows: 1
+            )) == .init(
+                title: "Glossary imported",
+                message: "2 terms updated, 1 replacement added (3 already present, 1 unusable row skipped)."
+            )
+        )
+        #expect(
+            GlossaryImportCopy.alert(for: GlossaryImportResult(existingTerms: 2, skippedRows: 3))
+                == .init(
+                    title: "Nothing new to import",
+                    message: "Nothing new was added (2 already present, 3 unusable rows skipped)."
+                )
+        )
+        #expect(
+            GlossaryImportCopy.alert(for: GlossaryImportResult())
+                == .init(
+                    title: "Nothing new to import",
+                    message: "Everything in this file is already in your glossary."
+                )
+        )
+    }
+
+    @Test func everyImportErrorMapsToAClearMessage() {
+        let expected: [(GlossaryImportError, String)] = [
+            (.unreadableFile, "The file couldn't be read."),
+            (.tooLarge, "The file is larger than 1 MB."),
+            (.notUTF8, "The file isn't UTF-8 text."),
+            (.malformedCSV, "The CSV file has malformed quotes."),
+            (.unusableHeader, "The CSV header has duplicate or incomplete columns. Use Term/Sounds like, Heard/Replace with, or no header."),
+            (.tooManyRows, "The file has more than 5,000 entries."),
+            (.unreadableJSON, "The JSON file isn't a valid glossary export."),
+            (.newerVersion, "This file was exported by a newer version of Syrup."),
+            (.nothingToImport, "The file has no usable terms or replacements to import."),
+            (.protectedByNewerVersion, "Your saved glossary data was written by a newer version of Syrup and can't be modified by this build."),
+        ]
+        for (error, message) in expected {
+            #expect(GlossaryImportCopy.alert(for: error) == .init(title: "Couldn't import glossary", message: message))
+        }
     }
 }
 

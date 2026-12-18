@@ -328,7 +328,7 @@ struct WorkflowEditorView: View {
             HStack {
                 Text("Corrections")
                 Spacer()
-                Text("Fixes a word before anything else runs")
+                Text("Fixes a word ahead of Glossary replacements")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
