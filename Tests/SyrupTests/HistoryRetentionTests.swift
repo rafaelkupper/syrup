@@ -94,6 +94,26 @@ struct HistoryRetentionTests {
         await cleanStore.flush()
         #expect(cleanStore.persistenceError == nil)
 
+        // Fresh store with no history.json on disk must start non-stale and not write on prune.
+        let emptyLockedDirectory = temporaryDirectory("SyrupEmptyNonStale")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: emptyLockedDirectory.path)
+            try? FileManager.default.removeItem(at: emptyLockedDirectory)
+        }
+        try FileManager.default.createDirectory(at: emptyLockedDirectory, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: emptyLockedDirectory.path)
+        let emptyStore = HistoryStore(
+            capacity: 50,
+            retentionDays: 7,
+            persistenceEnabled: true,
+            storageDirectory: emptyLockedDirectory,
+            now: { clock }
+        )
+        emptyStore.prune()
+        await emptyStore.flush()
+        #expect(emptyStore.persistenceError == nil)
+        #expect(FileManager.default.fileExists(atPath: emptyLockedDirectory.appending(path: "history.json").path) == false)
+
         // Advance clock past retention: prune removes fresh record, notifies listener, and rewrites file.
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         clock = baseNow.addingTimeInterval(7 * 86_400)

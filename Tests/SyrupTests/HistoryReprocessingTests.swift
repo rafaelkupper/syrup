@@ -149,6 +149,7 @@ struct HistoryReprocessingTests {
             streamingTypistFactory: { typist },
             maximumRecordingDurationNanoseconds: 0,
             recordingClock: FastForwardClock(),
+            frontmostApplication: { _ in (nil, 4242) },
             captureDeliveryTarget: { _ in
                 captureCount += 1
                 return DeliveryTarget(checkCurrent: { true })
@@ -185,7 +186,7 @@ struct HistoryReprocessingTests {
     }
 
     @Test
-    func runAgainRejectsIneligibleRecordsUnknownWorkflowsAndSupportsCancel() async {
+    func runAgainRejectsIneligibleRecordsUnknownWorkflowsAndSupportsCancel() async throws {
         let settings = makeTestSettings()
         let activeWorkflowID = settings.activeWorkflow.id
         let selectionWorkflow = Workflow(
@@ -225,26 +226,34 @@ struct HistoryReprocessingTests {
             pasteboard: pasteboard,
             history: history
         )
+        defer {
+            if state.pipelineState != .idle { state.cancelRequested() }
+        }
 
         // All ineligible invocations must be no-ops.
         state.runAgain(recordID: UUID(), workflowID: activeWorkflowID)
+        try #require(state.pipelineState == .idle)
         state.runAgain(recordID: goodRecord.id, workflowID: UUID())
+        try #require(state.pipelineState == .idle)
         state.runAgain(recordID: goodRecord.id, workflowID: selectionWorkflow.id)
+        try #require(state.pipelineState == .idle)
         state.runAgain(recordID: goodRecord.id, workflowID: transcribeWorkflow.id)
+        try #require(state.pipelineState == .idle)
         state.runAgain(recordID: revisionRecord.id, workflowID: activeWorkflowID)
+        try #require(state.pipelineState == .idle)
         state.runAgain(recordID: contextualRecord.id, workflowID: activeWorkflowID)
-        #expect(state.pipelineState == .idle)
+        try #require(state.pipelineState == .idle)
         #expect(await suspendedTransformer.callCount == 0)
 
         // Eligible invocation starts translating, blocks duplicate triggers while active, and cancels cleanly.
         state.runAgain(recordID: goodRecord.id, workflowID: activeWorkflowID)
-        await suspendedTransformer.waitForCall()
-        #expect(state.pipelineState == .translating)
+        try #require(state.pipelineState == .translating)
+        try #require(await waitFor { await suspendedTransformer.callCount == 1 })
         state.runAgain(recordID: goodRecord.id, workflowID: activeWorkflowID)
         #expect(await suspendedTransformer.callCount == 1)
 
         state.cancelRequested()
-        await suspendedTransformer.waitForCancellation()
+        try #require(await waitFor { await suspendedTransformer.cancellationCount == 1 })
         await settleRun(state)
         #expect(state.pipelineState == .idle)
         #expect(pasteboard.writes.isEmpty)
@@ -333,6 +342,15 @@ struct HistoryReprocessingTests {
             persistedFailed.id,
             livePersisted.id,
         ])
+    }
+
+    private func waitFor(_ predicate: @escaping @MainActor () async -> Bool, timeout: Duration = .seconds(1)) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if await predicate() { return true }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return await predicate()
     }
 }
 

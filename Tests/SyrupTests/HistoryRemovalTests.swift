@@ -43,6 +43,13 @@ struct HistoryRemovalTests {
         #expect(store.isMemoryOnly(id: volatile.id) == false)
         #expect(removedBatches == [[deleted.id], [volatile.id]])
         #expect(store.persistenceError == nil)
+
+        // Removing the only remaining record works cleanly too.
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        store.remove(id: kept.id)
+        await store.flush()
+        #expect(store.records.isEmpty)
+        #expect(removedBatches == [[deleted.id], [volatile.id], [kept.id]])
     }
 
     @Test
@@ -63,17 +70,22 @@ struct HistoryRemovalTests {
     }
 
     @Test
-    func removingRecordCancelsInFlightPasteLastWhileEmptyRemovalDoesNot() async {
+    func removingRecordCancelsInFlightPasteLastWhileEmptyRemovalDoesNot() async throws {
         let settings = makeTestSettings()
         settings.autoPasteEnabled = true
         settings.pinDeliveryTarget = true
 
-        let first = makeRecord("first")
+        // Keep two records so deleting the newest still leaves canCopyLastResult == true;
+        // only onRecordsRemoved -> handleRecordsRemoved prevents pasting the deleted text.
+        let older = makeRecord("older")
+        let newer = makeRecord("newer")
         let history = HistoryStore()
-        history.append(first)
+        history.append(older)
+        history.append(newer)
         let pasteboard = SpyPasteboard()
         let paster = SpyAutoPaster()
         var gate: CheckedContinuation<DeliveryTarget?, Never>?
+        defer { gate?.resume(returning: nil) }
 
         let state = makeState(
             settings: settings,
@@ -85,10 +97,11 @@ struct HistoryRemovalTests {
             }
         )
 
-        // Removing a record while Paste Last is waiting cancels delivery.
+        // Removing the newest record while Paste Last is waiting cancels delivery.
         let cancelledTask = Task { await state.pasteLastResult() }
-        await eventually { gate != nil }
-        history.remove(id: first.id)
+        try #require(await eventually(timeout: .seconds(1)) { gate != nil })
+        history.remove(id: newer.id)
+        #expect(state.canCopyLastResult)
         gate?.resume(returning: DeliveryTarget(checkCurrent: { true }))
         gate = nil
         await cancelledTask.value
@@ -96,15 +109,13 @@ struct HistoryRemovalTests {
         #expect(paster.pasteCount == 0)
 
         // An empty removal set must NOT cancel an in-flight Paste Last.
-        let second = makeRecord("second")
-        history.append(second)
         let completedTask = Task { await state.pasteLastResult() }
-        await eventually { gate != nil }
+        try #require(await eventually(timeout: .seconds(1)) { gate != nil })
         state.results.handleRecordsRemoved([])
         gate?.resume(returning: DeliveryTarget(checkCurrent: { true }))
         gate = nil
         await completedTask.value
-        #expect(pasteboard.writes == ["out second"])
+        #expect(pasteboard.writes == ["out older"])
         #expect(paster.pasteCount == 1)
     }
 

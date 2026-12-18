@@ -718,9 +718,7 @@ final class AppState {
     // MARK: - Retry
 
     func retryTranslation(recordID: UUID) {
-        guard let record = history.records.first(where: { $0.id == recordID }),
-              let provider = record.provider else { return }
-        startRetry(recordID: recordID, using: provider, holdsPaste: holdsPasteNow)
+        startRetry(recordID: recordID, using: nil, holdsPaste: holdsPasteNow)
     }
 
     func retryTranslation(recordID: UUID, using provider: TranslationProvider) {
@@ -728,19 +726,18 @@ final class AppState {
     }
 
     func retryFromSettings(recordID: UUID, using provider: TranslationProvider? = nil) {
-        guard let record = history.records.first(where: { $0.id == recordID }),
-              let resolvedProvider = provider ?? record.provider else { return }
-        startRetry(recordID: recordID, using: resolvedProvider, holdsPaste: true)
+        startRetry(recordID: recordID, using: provider, holdsPaste: true)
     }
 
-    private func startRetry(recordID: UUID, using provider: TranslationProvider, holdsPaste: Bool) {
+    private func startRetry(recordID: UUID, using provider: TranslationProvider?, holdsPaste: Bool) {
         guard pipelineState.acceptsNewRun,
               let record = history.records.first(where: { $0.id == recordID }),
               record.canRetry,
+              let resolvedProvider = provider ?? record.provider,
               let (configuration, inputText) = RunConfigurationBuilder.retry(
                   transformation: record.transformation, transcript: record.transcript, output: record.output,
-                  provider: provider, activeWorkflow: settings.activeWorkflow, glossary: settings.glossaryList,
-                  dictation: settings.dictationOptions(input: .voice, provider: provider)
+                  provider: resolvedProvider, activeWorkflow: settings.activeWorkflow, glossary: settings.glossaryList,
+                  dictation: settings.dictationOptions(input: .voice, provider: resolvedProvider)
               ) else {
             return
         }

@@ -145,6 +145,7 @@ struct HistoryActionTests {
         // Missing record or nil provider without explicit override is a no-op.
         state.retryFromSettings(recordID: UUID())
         state.retryFromSettings(recordID: noProvider.id)
+        await settleRun(state)
         #expect(await transformer.callCount == 0)
 
         // Retrying with original provider from Settings copies only and never pastes or captures target.
