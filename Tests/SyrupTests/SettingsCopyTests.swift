@@ -198,6 +198,31 @@ struct EarlyTransformationNoteTests {
             providerProfiles: profiles
         )
         #expect(missingResult == EarlyTransformationNote(isAvailable: false, message: cue, detail: nil))
+
+        // Two skipped workflows using local providers and downloaded speech models report only the speech model reason.
+        let speechOnlySkipped = EarlyTransformationNote.make(
+            provider: .openAICompatible,
+            baseURL: cloudURL,
+            workflows: [
+                localWorkflow,
+                Workflow(
+                    id: UUID(), name: "Local Speech A", kind: translate, dictationLocaleID: "pt-BR",
+                    translationProvider: .openAICompatible, openAIProfileID: localProfile.id,
+                    speechEngine: .parakeetUltra
+                ),
+                Workflow(
+                    id: UUID(), name: "Local Speech B", kind: translate, dictationLocaleID: "pt-BR",
+                    translationProvider: .openAICompatible, openAIProfileID: localProfile.id,
+                    speechEngine: .nemotronStreaming
+                ),
+            ],
+            providerProfiles: profiles
+        )
+        #expect(speechOnlySkipped == EarlyTransformationNote(
+            isAvailable: true,
+            message: "Works for Local Flow.",
+            detail: "Not for the other 2, which use a downloaded speech model."
+        ))
     }
 }
 
