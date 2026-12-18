@@ -36,7 +36,8 @@ final class ResultActions {
         let delivered: String
         let transcript: String
         let transformation: DictationRecord.TransformationSnapshot
-        let provider: TranslationProvider
+        let provider: TranslationProvider?
+        let isTranscribeOnly: Bool
     }
 
     /// Set by the commit point when the clipboard refused a finished result, cleared when it took one.
@@ -130,7 +131,7 @@ final class ResultActions {
                 output: result.output,
                 transformation: result.transformation,
                 outcome: .success,
-                provider: result.provider
+                provider: result.isTranscribeOnly ? nil : result.provider
             )
             pendingClipboardResult = nil
         }

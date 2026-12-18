@@ -210,6 +210,185 @@ struct HistoryStoreTests {
         #expect(polish.canCopyFromHistory)
     }
 
+    @Test
+    func transcribeProvenanceDistinguishesLocalTranscribeFromUnknownProviderContextual() throws {
+        let transcribe = DictationRecord(
+            id: UUID(),
+            finishedAt: Date(timeIntervalSince1970: 1_234),
+            transcript: "bom dia",
+            output: "Bom dia.",
+            transformation: .contextual(workflowName: "Transcribe", instruction: ""),
+            outcome: .success,
+            provider: nil
+        )
+        #expect(transcribe.isTranscribeOnly)
+        #expect(transcribe.reprocessableTranscript == "bom dia")
+
+        let roundTripped = try JSONDecoder().decode(DictationRecord.self, from: JSONEncoder().encode(transcribe))
+        #expect(roundTripped == transcribe)
+        #expect(roundTripped.isTranscribeOnly)
+
+        // Legacy Transcribe record (no isTranscribeOnly key, no provider key) infers true.
+        var legacyTranscribe = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(transcribe)) as? [String: Any])
+        legacyTranscribe.removeValue(forKey: "isTranscribeOnly")
+        legacyTranscribe.removeValue(forKey: "provider")
+        let decodedLegacy = try JSONDecoder().decode(
+            DictationRecord.self,
+            from: JSONSerialization.data(withJSONObject: legacyTranscribe)
+        )
+        #expect(decodedLegacy.isTranscribeOnly)
+        #expect(decodedLegacy.reprocessableTranscript == "bom dia")
+
+        // Unknown future provider on an empty-instruction contextual record must not become Transcribe.
+        var unknownProvider = legacyTranscribe
+        unknownProvider["provider"] = "some_future_provider"
+        let decodedUnknown = try JSONDecoder().decode(
+            DictationRecord.self,
+            from: JSONSerialization.data(withJSONObject: unknownProvider)
+        )
+        #expect(decodedUnknown.provider == nil)
+        #expect(decodedUnknown.isTranscribeOnly == false)
+        #expect(decodedUnknown.reprocessableTranscript == nil)
+
+        // Even with explicit isTranscribeOnly true, a raw provider key disqualifies it.
+        var unknownWithExplicitTrue = unknownProvider
+        unknownWithExplicitTrue["isTranscribeOnly"] = true
+        let decodedUnknownExplicit = try JSONDecoder().decode(
+            DictationRecord.self,
+            from: JSONSerialization.data(withJSONObject: unknownWithExplicitTrue)
+        )
+        #expect(decodedUnknownExplicit.isTranscribeOnly == false)
+
+        // Explicit isTranscribeOnly false without a provider key stays false.
+        var explicitFalse = legacyTranscribe
+        explicitFalse["isTranscribeOnly"] = false
+        let decodedExplicitFalse = try JSONDecoder().decode(
+            DictationRecord.self,
+            from: JSONSerialization.data(withJSONObject: explicitFalse)
+        )
+        #expect(decodedExplicitFalse.isTranscribeOnly == false)
+
+        // Legacy non-contextual record with no provider key and no isTranscribeOnly key stays false.
+        let legacyTranslate = Data(
+            #"{"id":"00000000-0000-0000-0000-000000000002","finishedAt":0,"transcript":"bom dia","output":"good morning","transformation":{"translation":{"targetLanguage":"English","toneInstruction":""}},"outcome":{"success":{}}}"#.utf8
+        )
+        #expect(try JSONDecoder().decode(DictationRecord.self, from: legacyTranslate).isTranscribeOnly == false)
+
+        // Explicit init shapes.
+        let explicitFalseInit = DictationRecord(
+            id: UUID(), finishedAt: .now, transcript: "oi", output: "oi",
+            transformation: .contextual(workflowName: "Transcribe", instruction: ""),
+            outcome: .success, provider: nil, isTranscribeOnly: false
+        )
+        #expect(explicitFalseInit.isTranscribeOnly == false)
+
+        let explicitTrueWrongProvider = DictationRecord(
+            id: UUID(), finishedAt: .now, transcript: "oi", output: "oi",
+            transformation: .contextual(workflowName: "Transcribe", instruction: ""),
+            outcome: .success, provider: .openAICompatible, isTranscribeOnly: true
+        )
+        #expect(explicitTrueWrongProvider.isTranscribeOnly == false)
+
+        let failedContextual = DictationRecord(
+            id: UUID(), finishedAt: .now, transcript: "oi", output: "oi",
+            transformation: .contextual(workflowName: "Transcribe", instruction: ""),
+            outcome: .failed(message: "err"), provider: nil, isTranscribeOnly: true
+        )
+        #expect(failedContextual.isTranscribeOnly == false)
+
+        let nonEmptyInstruction = DictationRecord(
+            id: UUID(), finishedAt: .now, transcript: "oi", output: "oi",
+            transformation: .contextual(workflowName: "Reply", instruction: "Draft reply"),
+            outcome: .success, provider: nil, isTranscribeOnly: true
+        )
+        #expect(nonEmptyInstruction.isTranscribeOnly == false)
+
+        let blankTranscript = DictationRecord(
+            id: UUID(), finishedAt: .now, transcript: "   \n ", output: "oi",
+            transformation: .contextual(workflowName: "Transcribe", instruction: ""),
+            outcome: .success, provider: nil, isTranscribeOnly: true
+        )
+        #expect(blankTranscript.isTranscribeOnly == false)
+
+        let blankOutput = DictationRecord(
+            id: UUID(), finishedAt: .now, transcript: "oi", output: "  ",
+            transformation: .contextual(workflowName: "Transcribe", instruction: ""),
+            outcome: .success, provider: nil, isTranscribeOnly: true
+        )
+        #expect(blankOutput.isTranscribeOnly == false)
+    }
+
+    @Test
+    func copyableAndReprocessableAccessorsRespectRecordShapeAndOutcome() {
+        let successTranslation = DictationRecord(
+            id: UUID(), finishedAt: .now, transcript: "bom dia", output: "Good morning",
+            transformation: .translation(targetLanguage: "English", toneInstruction: ""),
+            outcome: .success, provider: .openAICompatible
+        )
+        #expect(successTranslation.copyableOutput == "Good morning")
+        #expect(successTranslation.copyableTranscript == "bom dia")
+        #expect(successTranslation.reprocessableTranscript == "bom dia")
+
+        let failedTranslation = DictationRecord(
+            id: UUID(), finishedAt: .now, transcript: "bom dia", output: nil,
+            transformation: .translation(targetLanguage: "English", toneInstruction: ""),
+            outcome: .failed(message: "err"), provider: .openAICompatible
+        )
+        #expect(failedTranslation.copyableOutput == nil)
+        #expect(failedTranslation.copyableTranscript == "bom dia")
+        #expect(failedTranslation.reprocessableTranscript == "bom dia")
+
+        let polish = DictationRecord(
+            id: UUID(), finishedAt: .now, transcript: "uh oi", output: "Oi.",
+            transformation: .polish(workflowName: "Polish", intensity: .standard, toneInstruction: ""),
+            outcome: .success, provider: .openAICompatible
+        )
+        #expect(polish.reprocessableTranscript == "uh oi")
+
+        let custom = DictationRecord(
+            id: UUID(), finishedAt: .now, transcript: "draft this", output: "Drafted.",
+            transformation: .custom(workflowName: "Mail", instruction: "Draft"),
+            outcome: .success, provider: .openAICompatible
+        )
+        #expect(custom.reprocessableTranscript == "draft this")
+
+        let failedRevision = DictationRecord(
+            id: UUID(), finishedAt: .now, transcript: "shorter", output: "Previous output",
+            transformation: .revision(adjustment: "shorter", instruction: "Revise"),
+            outcome: .failed(message: "err"), provider: .openAICompatible
+        )
+        #expect(failedRevision.copyableOutput == "Previous output")
+        #expect(failedRevision.copyableTranscript == "shorter")
+        #expect(failedRevision.reprocessableTranscript == nil)
+
+        let failedContextual = DictationRecord(
+            id: UUID(), finishedAt: .now, transcript: "context voice", output: "ignored",
+            transformation: .contextual(workflowName: "Reply Draft", instruction: "Reply"),
+            outcome: .failed(message: "err"), provider: .openAICompatible
+        )
+        #expect(failedContextual.copyableOutput == nil)
+        #expect(failedContextual.copyableTranscript == nil)
+        #expect(failedContextual.reprocessableTranscript == nil)
+
+        let selectionOnly = DictationRecord(
+            id: UUID(), finishedAt: .now, transcript: "", output: "Summary",
+            transformation: .contextual(workflowName: "Summarize Selection", instruction: "Summarize"),
+            outcome: .success, provider: .openAICompatible
+        )
+        #expect(selectionOnly.copyableOutput == "Summary")
+        #expect(selectionOnly.copyableTranscript == nil)
+        #expect(selectionOnly.reprocessableTranscript == nil)
+
+        let blankFields = DictationRecord(
+            id: UUID(), finishedAt: .now, transcript: " \t\n", output: "  ",
+            transformation: .translation(targetLanguage: "English", toneInstruction: ""),
+            outcome: .success, provider: .openAICompatible
+        )
+        #expect(blankFields.copyableOutput == nil)
+        #expect(blankFields.copyableTranscript == nil)
+        #expect(blankFields.reprocessableTranscript == nil)
+    }
+
     private func record(transcript: String) -> DictationRecord {
         DictationRecord(
             id: UUID(),

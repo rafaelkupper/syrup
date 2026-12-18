@@ -231,6 +231,11 @@ struct HomeStatusTests {
         #expect(WorkflowStyle(record(.custom(workflowName: "Polish", instruction: "Fix it"))) == .custom)
         #expect(WorkflowStyle(record(.contextual(workflowName: "Summarize", instruction: "Summarize"))) == .custom)
         #expect(WorkflowStyle(record(.contextual(workflowName: "Transcribe", instruction: ""), provider: nil)) == .transcribe)
+        #expect(WorkflowStyle(DictationRecord(
+            id: UUID(), finishedAt: .now, transcript: "oi", output: "hi",
+            transformation: .contextual(workflowName: "Future", instruction: ""),
+            outcome: .success, provider: nil, isTranscribeOnly: false
+        )) == .custom)
         #expect(WorkflowStyle(record(.revision(adjustment: "shorter", instruction: "Make it shorter"))) == .revise)
     }
 
@@ -243,6 +248,13 @@ struct HomeStatusTests {
         )
         #expect(HomeSettingsPane.recentDetail(transcribed).contains("on this Mac"))
         #expect(HomeSettingsPane.recentDetail(transcribed).hasSuffix(HomeStatus.durationLabel(0.6)))
+
+        let unknownProvider = DictationRecord(
+            id: UUID(), finishedAt: .now, transcript: "oi", output: "hi",
+            transformation: .translation(targetLanguage: "English", toneInstruction: ""),
+            outcome: .success, provider: nil, duration: 0.6
+        )
+        #expect(HomeSettingsPane.recentDetail(unknownProvider).contains("on this Mac") == false)
     }
 
     @Test

@@ -119,12 +119,14 @@ extension AppState {
             try pasteboard.write(completed.fitted.text)
             results.pendingClipboardResult = nil
         } catch {
+            let isTranscribeOnly = completed.configuration.purpose.isTransformation == false
             results.pendingClipboardResult = ResultActions.PendingClipboardResult(
                 output: completed.output,
                 delivered: completed.fitted.text,
                 transcript: completed.transcript,
                 transformation: completed.configuration.transformation,
-                provider: completed.configuration.provider
+                provider: isTranscribeOnly ? nil : completed.configuration.provider,
+                isTranscribeOnly: isTranscribeOnly
             )
             throw error
         }

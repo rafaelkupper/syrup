@@ -337,7 +337,7 @@ struct HomeSettingsPane: View {
             parts.append("your transcript was kept")
         } else if let provider = record.provider {
             parts.append(provider.displayName)
-        } else if record.outcome == .success {
+        } else if record.isTranscribeOnly {
             parts.append("on this Mac")
         }
         if let duration = record.duration {

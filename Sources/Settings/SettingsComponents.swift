@@ -110,6 +110,10 @@ enum WorkflowStyle {
     }
 
     init(_ record: DictationRecord) {
+        if record.isTranscribeOnly {
+            self = .transcribe
+            return
+        }
         switch record.transformation {
         case .translation:
             self = .translate
@@ -117,8 +121,6 @@ enum WorkflowStyle {
             self = .polish
         case .revision:
             self = .revise
-        case .contextual(_, let instruction) where instruction.isEmpty:
-            self = .transcribe
         case .custom, .contextual:
             self = .custom
         }

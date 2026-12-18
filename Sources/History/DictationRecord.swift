@@ -17,6 +17,8 @@ struct DictationRecord: Identifiable, Equatable, Sendable, Codable {
     let provider: TranslationProvider?
     /// Seconds from releasing the hotkey to the clipboard write. Nil for runs without a release, and for history saved by older builds.
     let duration: TimeInterval?
+    /// True only when this record came from a local Transcribe-only run (not a contextual workflow with an unknown provider).
+    let isTranscribeOnly: Bool
 
     init(
         id: UUID,
@@ -26,7 +28,8 @@ struct DictationRecord: Identifiable, Equatable, Sendable, Codable {
         transformation: TransformationSnapshot,
         outcome: Outcome,
         provider: TranslationProvider? = nil,
-        duration: TimeInterval? = nil
+        duration: TimeInterval? = nil,
+        isTranscribeOnly: Bool? = nil
     ) {
         self.id = id
         self.finishedAt = finishedAt
@@ -36,6 +39,13 @@ struct DictationRecord: Identifiable, Equatable, Sendable, Codable {
         self.outcome = outcome
         self.provider = provider
         self.duration = duration
+        self.isTranscribeOnly = (isTranscribeOnly ?? true) && Self.matchesTranscribeShape(
+            outcome: outcome,
+            transcript: transcript,
+            output: output,
+            transformation: transformation,
+            provider: provider
+        )
     }
 
     var canUseTranscriptFallback: Bool {
@@ -69,6 +79,56 @@ struct DictationRecord: Identifiable, Equatable, Sendable, Codable {
     var canRetryWithOriginalProvider: Bool {
         canRetry && provider != nil
     }
+
+    var copyableOutput: String? {
+        guard canCopyFromHistory,
+              let output,
+              output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
+            return nil
+        }
+        return output
+    }
+
+    var copyableTranscript: String? {
+        guard canCopyFromHistory,
+              transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
+            return nil
+        }
+        return transcript
+    }
+
+    var reprocessableTranscript: String? {
+        guard transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
+            return nil
+        }
+        return switch transformation {
+        case .translation, .polish, .custom:
+            transcript
+        case .contextual:
+            isTranscribeOnly ? transcript : nil
+        case .revision:
+            nil
+        }
+    }
+
+    private static func matchesTranscribeShape(
+        outcome: Outcome,
+        transcript: String,
+        output: String?,
+        transformation: TransformationSnapshot,
+        provider: TranslationProvider?
+    ) -> Bool {
+        guard outcome == .success,
+              provider == nil,
+              case .contextual(_, let instruction) = transformation,
+              instruction.isEmpty,
+              transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+              let output,
+              output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
+            return false
+        }
+        return true
+    }
 }
 
 extension DictationRecord {
@@ -82,6 +142,17 @@ extension DictationRecord {
         outcome = try container.decode(Outcome.self, forKey: .outcome)
         provider = try container.decodeProviderIfPresent(forKey: .provider)
         duration = try container.decodeIfPresent(TimeInterval.self, forKey: .duration)
+        let hasRawProviderKey = container.contains(.provider)
+        let explicitTranscribeOnly = try container.decodeIfPresent(Bool.self, forKey: .isTranscribeOnly)
+        isTranscribeOnly = (explicitTranscribeOnly ?? true)
+            && hasRawProviderKey == false
+            && Self.matchesTranscribeShape(
+                outcome: outcome,
+                transcript: transcript,
+                output: output,
+                transformation: transformation,
+                provider: provider
+            )
     }
 }
 
