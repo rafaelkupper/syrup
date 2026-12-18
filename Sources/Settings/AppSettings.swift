@@ -254,6 +254,12 @@ final class AppSettings {
             persistGlossaryProposals()
         }
     }
+    var providerProfileList: ProviderProfileList {
+        didSet {
+            persistProviderProfileList()
+        }
+    }
+    var configurationImportGeneration: Int = 0
 
     init(
         userDefaults: UserDefaults = .standard,
@@ -334,6 +340,7 @@ final class AppSettings {
         self.glossaryList = Self.resolvedGlossaryList(in: userDefaults)
         self.replacementList = Self.resolvedReplacementList(in: userDefaults)
         self.glossaryProposals = Self.resolvedGlossaryProposals(in: userDefaults)
+        self.providerProfileList = Self.resolvedProviderProfileList(in: userDefaults)
         if userDefaults.object(forKey: Self.selectedMicrophoneIDKey) == nil,
            selectedMicrophoneID.isEmpty == false {
             userDefaults.set(selectedMicrophoneID, forKey: Self.selectedMicrophoneIDKey)
@@ -420,6 +427,7 @@ final class AppSettings {
     private static let glossaryListKey = "glossaryV1"
     private static let replacementListKey = "replacementsV1"
     private static let glossaryProposalsKey = "glossaryProposalsV1"
+    private static let providerProfilesKey = "providerProfilesV1"
     private static let logger = Logger(
         subsystem: "org.syrup.SyrupApp",
         category: "Settings"
@@ -519,6 +527,7 @@ final class AppSettings {
             kind: workflow.kind,
             dictationLocaleID: workflow.dictationLocaleID,
             translationProvider: workflow.translationProvider,
+            openAIProfileID: workflow.openAIProfileID,
             input: workflow.input,
             includeSelectionContext: workflow.includeSelectionContext,
             speechEngine: workflow.speechEngine,
@@ -614,6 +623,50 @@ final class AppSettings {
 
     func dismissGlossaryProposal(id: UUID) {
         glossaryProposals.dismiss(id: id)
+    }
+
+    var providerProfilesAreEditable: Bool {
+        hasNewerVersionBlob(
+            forKey: Self.providerProfilesKey,
+            currentVersion: ProviderProfileList.currentVersion
+        ) == false
+    }
+
+    @discardableResult
+    func addProviderProfile(_ profile: ProviderProfile) -> Bool {
+        guard providerProfilesAreEditable else { return false }
+        var updated = providerProfileList
+        guard updated.add(profile) else { return false }
+        providerProfileList = updated
+        return true
+    }
+
+    @discardableResult
+    func updateProviderProfile(_ profile: ProviderProfile) -> Bool {
+        guard providerProfilesAreEditable else { return false }
+        var updated = providerProfileList
+        guard updated.update(profile) else { return false }
+        providerProfileList = updated
+        return true
+    }
+
+    @discardableResult
+    func deleteProviderProfile(id: UUID, keychainStore: KeychainStore) throws -> Bool {
+        guard providerProfilesAreEditable,
+              hasNewerVersionBlob(
+                  forKey: Self.workflowListKey,
+                  currentVersion: WorkflowList.currentVersion
+              ) == false,
+              providerProfileList.profile(id: id) != nil
+        else {
+            return false
+        }
+        try keychainStore.delete(for: .profile(id))
+        var updatedWorkflows = workflowList
+        if updatedWorkflows.clearProviderProfile(id: id) {
+            workflowList = updatedWorkflows
+        }
+        return providerProfileList.remove(id: id)
     }
 
     static func composedSpeechVocabulary(
@@ -719,6 +772,15 @@ final class AppSettings {
         )
     }
 
+    private func persistProviderProfileList() {
+        persistVersioned(
+            providerProfileList,
+            version: ProviderProfileList.currentVersion,
+            forKey: Self.providerProfilesKey,
+            name: "provider_profiles"
+        )
+    }
+
     func hasNewerVersionBlob(forKey key: String, currentVersion: Int) -> Bool {
         guard let stored = userDefaults.data(forKey: key),
               let header = try? JSONDecoder().decode(BlobVersion.self, from: stored) else {
@@ -801,6 +863,24 @@ final class AppSettings {
         preserveUnusableBlob(data, forKey: glossaryProposalsKey, currentVersion: GlossaryProposalList.currentVersion,
                              name: "glossary_proposals", in: userDefaults)
         return GlossaryProposalList()
+    }
+
+    private static func resolvedProviderProfileList(in userDefaults: UserDefaults) -> ProviderProfileList {
+        guard let data = userDefaults.data(forKey: providerProfilesKey) else {
+            return ProviderProfileList()
+        }
+        if let decoded = try? JSONDecoder().decode(ProviderProfileList.self, from: data),
+           decoded.version == ProviderProfileList.currentVersion {
+            return decoded
+        }
+        preserveUnusableBlob(
+            data,
+            forKey: providerProfilesKey,
+            currentVersion: ProviderProfileList.currentVersion,
+            name: "provider_profiles",
+            in: userDefaults
+        )
+        return ProviderProfileList()
     }
 
     /// Copies a blob this build cannot use (an older version, or data that does not decode) to a backup

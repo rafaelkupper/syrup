@@ -14,6 +14,11 @@ enum KeychainStoreError: Error, Equatable {
 /// Unchecked because `FileManager` is not `Sendable`; every file access happens inside the lock.
 final class KeychainStore: @unchecked Sendable {
 
+    enum Account: Hashable, Sendable {
+        case defaultServer
+        case profile(UUID)
+    }
+
     private static let defaultService = "org.syrup.SyrupApp"
     private static let defaultAccount = "apiKey"
 
@@ -43,31 +48,62 @@ final class KeychainStore: @unchecked Sendable {
     }
 
     func save(_ key: String) throws {
-        try lock.withLock { _ in try saveLocked(key) }
+        try save(key, for: .defaultServer)
     }
 
     func load() throws -> String? {
-        try lock.withLock { _ in try loadLocked() }
+        try load(for: .defaultServer)
     }
 
     func delete() throws {
-        try lock.withLock { _ in try deleteLocked() }
+        try delete(for: .defaultServer)
     }
 
-    private func saveLocked(_ key: String) throws {
+    func save(_ key: String, for account: Account) throws {
+        try lock.withLock { _ in try saveLocked(key, for: account) }
+    }
+
+    func load(for account: Account) throws -> String? {
+        try lock.withLock { _ in try loadLocked(for: account) }
+    }
+
+    func delete(for account: Account) throws {
+        try lock.withLock { _ in try deleteLocked(for: account) }
+    }
+
+    func hasSecret(for account: Account) throws -> Bool {
+        try lock.withLock { _ in try hasSecretLocked(for: account) }
+    }
+
+    private func fileURL(for account: Account) -> URL {
+        switch account {
+        case .defaultServer:
+            fileURL
+        case .profile(let id):
+            directoryURL
+                .appendingPathComponent(
+                    Self.safePathComponent("profile-\(id.uuidString.lowercased())"),
+                    isDirectory: false
+                )
+                .appendingPathExtension("secret")
+        }
+    }
+
+    private func saveLocked(_ key: String, for account: Account) throws {
+        let targetURL = fileURL(for: account)
         do {
             try prepareDirectoryLocked()
-            try Data(key.utf8).write(to: fileURL, options: .atomic)
-            try setPOSIXPermissions(0o600, at: fileURL)
+            try Data(key.utf8).write(to: targetURL, options: .atomic)
+            try setPOSIXPermissions(0o600, at: targetURL)
         } catch {
             logFileError("API key save failed", error: error)
             throw KeychainStoreError.saveFailed
         }
     }
 
-    private func loadLocked() throws -> String? {
+    private func loadLocked(for account: Account) throws -> String? {
         do {
-            let data = try Data(contentsOf: fileURL)
+            let data = try Data(contentsOf: fileURL(for: account))
             guard let key = String(data: data, encoding: .utf8) else {
                 throw KeychainStoreError.readFailed
             }
@@ -80,14 +116,25 @@ final class KeychainStore: @unchecked Sendable {
         }
     }
 
-    private func deleteLocked() throws {
+    private func deleteLocked(for account: Account) throws {
         do {
-            try fileManager.removeItem(at: fileURL)
+            try fileManager.removeItem(at: fileURL(for: account))
         } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
             return
         } catch {
             logFileError("API key delete failed", error: error)
             throw KeychainStoreError.deleteFailed
+        }
+    }
+
+    private func hasSecretLocked(for account: Account) throws -> Bool {
+        do {
+            _ = try fileManager.attributesOfItem(atPath: fileURL(for: account).path)
+            return true
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return false
+        } catch {
+            throw KeychainStoreError.readFailed
         }
     }
 

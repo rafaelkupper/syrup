@@ -831,6 +831,125 @@ struct AppSettingsTests {
         userDefaults.set("bad-type", forKey: "soundVolume")
         #expect(AppSettings(userDefaults: userDefaults, defaultMicrophoneIDProvider: { "" }).soundVolume == 1.0)
     }
+
+    @Test
+    func providerProfilesPersistDuplicateWorkflowPreservesProfileAndSecretFirstDeletionIsSafe() throws {
+        let suiteName = testDomainName("ProviderProfilesSettings")
+        let userDefaults = try #require(TestDefaults(suiteName: suiteName))
+        let storageDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(testDomainName("ProviderProfilesSecrets"), isDirectory: true)
+        let keychain = KeychainStore(service: "org.syrup.SyrupTests", storageDirectory: storageDirectory)
+        defer {
+            let serviceDir = storageDirectory.appendingPathComponent("org.syrup.SyrupTests", isDirectory: true)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: serviceDir.path)
+            try? FileManager.default.removeItem(at: storageDirectory)
+            userDefaults.removePersistentDomain(forName: suiteName)
+        }
+
+        let settings = AppSettings(userDefaults: userDefaults, defaultMicrophoneIDProvider: { "" })
+        #expect(settings.providerProfilesAreEditable)
+        #expect(settings.providerProfileList.profiles.isEmpty)
+
+        let profile = ProviderProfile(
+            name: "Groq Fast",
+            baseURL: "https://api.groq.com/openai/v1",
+            modelName: "llama-3.3-70b-versatile"
+        )
+        let otherProfile = ProviderProfile(
+            name: "Local Ollama",
+            baseURL: "http://localhost:11434/v1",
+            modelName: "llama3.2"
+        )
+        #expect(settings.addProviderProfile(profile))
+        #expect(settings.addProviderProfile(profile) == false)
+        #expect(settings.addProviderProfile(otherProfile))
+
+        var updatedProfile = profile
+        updatedProfile.modelName = "llama-3.3-70b"
+        #expect(settings.updateProviderProfile(updatedProfile))
+        #expect(settings.updateProviderProfile(ProviderProfile(name: "Absent", baseURL: "https://x.invalid/v1", modelName: "m")) == false)
+
+        let reloaded = AppSettings(userDefaults: userDefaults, defaultMicrophoneIDProvider: { "" })
+        #expect(reloaded.providerProfileList.profiles == [updatedProfile, otherProfile])
+
+        // Duplicate workflow preserves openAIProfileID.
+        let primaryID = reloaded.activeWorkflow.id
+        reloaded.updateWorkflow(id: primaryID) {
+            $0.translationProvider = .openAICompatible
+            $0.openAIProfileID = profile.id
+        }
+        let duplicateID = try #require(reloaded.duplicateWorkflow(id: primaryID))
+        #expect(reloaded.workflow(id: duplicateID).translationProvider == .openAICompatible)
+        #expect(reloaded.workflow(id: duplicateID).openAIProfileID == profile.id)
+
+        // Attach a second workflow to otherProfile.
+        let thirdID = reloaded.addWorkflow(from: WorkflowTemplate.templates()[0])
+        reloaded.updateWorkflow(id: thirdID) {
+            $0.translationProvider = .openAICompatible
+            $0.openAIProfileID = otherProfile.id
+        }
+
+        let token = "canary-\(UUID().uuidString)"
+        let otherToken = "canary-\(UUID().uuidString)"
+        try keychain.save(token, for: .profile(profile.id))
+        try keychain.save(otherToken, for: .profile(otherProfile.id))
+
+        // Deleting an unknown profile returns false without touching unrelated secrets.
+        let unknownID = UUID()
+        let orphanToken = "canary-\(UUID().uuidString)"
+        try keychain.save(orphanToken, for: .profile(unknownID))
+        #expect(try reloaded.deleteProviderProfile(id: unknownID, keychainStore: keychain) == false)
+        #expect(try keychain.hasSecret(for: .profile(unknownID)))
+
+        // If secret deletion fails, profile and workflows stay untouched.
+        let serviceDir = storageDirectory.appendingPathComponent("org.syrup.SyrupTests", isDirectory: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: serviceDir.path)
+        #expect(throws: KeychainStoreError.deleteFailed) {
+            _ = try reloaded.deleteProviderProfile(id: profile.id, keychainStore: keychain)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: serviceDir.path)
+        #expect(reloaded.providerProfileList.profile(id: profile.id) != nil)
+        #expect(reloaded.workflow(id: primaryID).openAIProfileID == profile.id)
+        #expect(try keychain.hasSecret(for: .profile(profile.id)))
+
+        // Successful deletion unlinks secret first, clears matching workflows while keeping .openAICompatible,
+        // and leaves unrelated profiles/workflows untouched.
+        #expect(try reloaded.deleteProviderProfile(id: profile.id, keychainStore: keychain))
+        #expect(try keychain.hasSecret(for: .profile(profile.id)) == false)
+        #expect(reloaded.providerProfileList.profile(id: profile.id) == nil)
+        #expect(reloaded.workflow(id: primaryID).translationProvider == .openAICompatible)
+        #expect(reloaded.workflow(id: primaryID).openAIProfileID == nil)
+        #expect(reloaded.workflow(id: duplicateID).translationProvider == .openAICompatible)
+        #expect(reloaded.workflow(id: duplicateID).openAIProfileID == nil)
+        #expect(reloaded.workflow(id: thirdID).openAIProfileID == otherProfile.id)
+        let otherTokenMatches = try keychain.load(for: .profile(otherProfile.id)) == otherToken
+        #expect(otherTokenMatches)
+
+        // Deleting a profile when no workflow references it does not rewrite workflowListV3.
+        let unusedProfile = ProviderProfile(name: "Unused", baseURL: "https://example.com/v1", modelName: "m")
+        #expect(reloaded.addProviderProfile(unusedProfile))
+        let spacedWorkflows = Data("""
+        {  "version" : 3 , "workflows" : [ { "id" : "\(primaryID.uuidString)" , "name" : "Translate" , "kind" : { "translation" : { "targetLanguage" : "English" , "tonePreset" : "neutral" , "customToneText" : "" } } , "dictationLocaleID" : "pt-BR" , "translationProvider" : "openai_compatible" } ] , "appRouting" : {} , "activeWorkflowID" : "\(primaryID.uuidString)"  }
+        """.utf8)
+        userDefaults.set(spacedWorkflows, forKey: "workflowListV3")
+        let cleanReloaded = AppSettings(userDefaults: userDefaults, defaultMicrophoneIDProvider: { "" })
+        #expect(try cleanReloaded.deleteProviderProfile(id: unusedProfile.id, keychainStore: keychain))
+        #expect(userDefaults.data(forKey: "workflowListV3") == spacedWorkflows)
+
+        // Refuses deletion when workflowListV3 has a newer-version blob without deleting the profile's secret.
+        let futureWorkflows = Data(#"{"version":99,"workflows":"newer"}"#.utf8)
+        userDefaults.set(futureWorkflows, forKey: "workflowListV3")
+        #expect(try cleanReloaded.deleteProviderProfile(id: otherProfile.id, keychainStore: keychain) == false)
+        #expect(try keychain.hasSecret(for: .profile(otherProfile.id)))
+        #expect(cleanReloaded.providerProfileList.profile(id: otherProfile.id) != nil)
+
+        // Refuses deletion when providerProfilesV1 has a newer-version blob without deleting the profile's secret.
+        userDefaults.set(spacedWorkflows, forKey: "workflowListV3")
+        let futureProfiles = Data(#"{"version":99,"profiles":"newer"}"#.utf8)
+        userDefaults.set(futureProfiles, forKey: "providerProfilesV1")
+        #expect(try cleanReloaded.deleteProviderProfile(id: otherProfile.id, keychainStore: keychain) == false)
+        #expect(try keychain.hasSecret(for: .profile(otherProfile.id)))
+    }
 }
 
 private struct FrozenVersionHeaderMirror: Decodable {

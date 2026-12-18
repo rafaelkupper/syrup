@@ -188,6 +188,9 @@ struct GlossaryTests {
         ("replacementsV1", Data(#"{"version":0,"replacements":[{"heard":"sirup","replacement":"Syrup"}]}"#.utf8)),
         ("replacementsV1", Data(#"{"version":1,"replacements":"not a list"}"#.utf8)),
         ("glossaryProposalsV1", Data(#"{"version":1,"proposals":"not a list"}"#.utf8)),
+        ("providerProfilesV1", Data([0xFF])),
+        ("providerProfilesV1", Data(#"{"version":0,"profiles":[]}"#.utf8)),
+        ("providerProfilesV1", Data(#"{"version":1,"profiles":"not a list"}"#.utf8)),
         ("workflowListV3", Data(#"{"version":3,"workflows":[{"kind":{"aNewerKind":{}}}],"activeWorkflowID":"x"}"#.utf8)),
     ])
     func unusableBlobsSurviveTheFirstEdit(key: String, blob: Data) throws {
@@ -211,6 +214,13 @@ struct GlossaryTests {
             settings.addGlossaryProposal(GlossaryProposal(
                 id: UUID(), term: "Syrup", mishearings: ["sirup"], confidence: 0.9, createdAt: .now
             ))
+        case "providerProfilesV1":
+            #expect(settings.providerProfileList.profiles.isEmpty)
+            #expect(settings.addProviderProfile(ProviderProfile(
+                name: "Groq",
+                baseURL: "https://api.groq.com/openai/v1",
+                modelName: "llama-3.3-70b-versatile"
+            )))
         default:
             settings.updateWorkflow(id: settings.activeWorkflow.id) { $0.name = "Edited" }
         }
@@ -374,6 +384,27 @@ struct GlossaryTests {
 
         settings.replacementList.replacements.append(Correction(heard: "sirup", replacement: "Syrup"))
         #expect(userDefaults.data(forKey: "replacementsV1") == futureBlob)
+    }
+
+    @Test
+    func newerProviderProfilesBlobGetsNoBackupAndSurvivesEdits() throws {
+        let suiteName = testDomainName("SyrupTests")
+        let userDefaults = try #require(TestDefaults(suiteName: suiteName))
+        defer { userDefaults.removePersistentDomain(forName: suiteName) }
+        let futureBlob = Data(#"{"version":2,"profiles":"a newer shape"}"#.utf8)
+        userDefaults.set(futureBlob, forKey: "providerProfilesV1")
+
+        let settings = AppSettings(userDefaults: userDefaults, defaultMicrophoneIDProvider: { "" })
+        #expect(settings.providerProfileList.profiles.isEmpty)
+        #expect(settings.providerProfilesAreEditable == false)
+        #expect(userDefaults.dictionaryRepresentation().keys.contains { $0.hasPrefix("providerProfilesV1.unreadable.") } == false)
+        #expect(settings.hasNewerVersionBlob(forKey: "providerProfilesV1", currentVersion: ProviderProfileList.currentVersion))
+
+        let profile = ProviderProfile(name: "Groq", baseURL: "https://api.groq.com/openai/v1", modelName: "m")
+        #expect(settings.addProviderProfile(profile) == false)
+        #expect(settings.updateProviderProfile(profile) == false)
+        #expect(settings.providerProfileList.profiles.isEmpty)
+        #expect(userDefaults.data(forKey: "providerProfilesV1") == futureBlob)
     }
 
     @Test

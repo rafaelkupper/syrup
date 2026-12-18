@@ -100,6 +100,7 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
     var kind: WorkflowKind { didSet { normalizeInput() } }
     var dictationLocaleID: String
     var translationProvider: TranslationProvider?
+    var openAIProfileID: UUID? = nil
     var input: WorkflowInput = .voice {
         didSet { if kind.isTranscribeOnly { input = .voice } }
     }
@@ -116,6 +117,7 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
         kind: WorkflowKind,
         dictationLocaleID: String,
         translationProvider: TranslationProvider?,
+        openAIProfileID: UUID? = nil,
         input: WorkflowInput = .voice,
         includeSelectionContext: Bool = false,
         speechEngine: SpeechEngine = .apple,
@@ -127,6 +129,7 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
         self.kind = kind
         self.dictationLocaleID = dictationLocaleID
         self.translationProvider = translationProvider
+        self.openAIProfileID = openAIProfileID
         self.input = input
         self.includeSelectionContext = includeSelectionContext
         self.corrections = corrections
@@ -142,6 +145,7 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
         kind = try container.decode(WorkflowKind.self, forKey: .kind)
         dictationLocaleID = try container.decode(String.self, forKey: .dictationLocaleID)
         translationProvider = try container.decodeProviderIfPresent(forKey: .translationProvider)
+        openAIProfileID = try container.decodeIfPresent(UUID.self, forKey: .openAIProfileID)
         input = try container.decodeIfPresent(WorkflowInput.self, forKey: .input) ?? .voice
         includeSelectionContext = try container.decodeIfPresent(
             Bool.self,
@@ -166,6 +170,9 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
             includeSelectionContext = false
             translationProvider = nil
         }
+        if translationProvider != .openAICompatible {
+            openAIProfileID = nil
+        }
         if speechEngine.supports(localeID: dictationLocaleID) == false {
             speechEngine = .apple
         }
@@ -177,6 +184,7 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
         case kind
         case dictationLocaleID
         case translationProvider
+        case openAIProfileID
         case input
         case includeSelectionContext
         case speechEngine
@@ -268,6 +276,16 @@ struct WorkflowList: Equatable, Sendable, Codable {
     mutating func routeApplication(_ bundleID: String, to workflowID: UUID?) {
         appRouting[bundleID] = workflowID
         normalize()
+    }
+
+    @discardableResult
+    mutating func clearProviderProfile(id: UUID) -> Bool {
+        var changed = false
+        for index in workflows.indices where workflows[index].openAIProfileID == id {
+            workflows[index].openAIProfileID = nil
+            changed = true
+        }
+        return changed
     }
 
     private mutating func workflowsChanged() {
