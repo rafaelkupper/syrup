@@ -199,7 +199,7 @@ extension AppState {
             speechModels: speechModels,
             usageStats: UsageStatsStore(fileURL: UsageStatsStore.defaultFileURL()),
             transformerProvider: AppSettingsTransformerProvider(settings: settings, keychainStore: keychainStore),
-            pasteboard: ClipboardWriter(),
+            pasteboard: ClipboardWriter(marksTransient: { settings.markClipboardTransient }),
             feedback: AppFeedback(),
             metrics: PipelineMetricsRecorder(),
             autoPaster: AutoPaster(),

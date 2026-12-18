@@ -161,6 +161,11 @@ final class AppSettings {
             userDefaults.set(autoPasteEnabled, forKey: Self.autoPasteEnabledKey)
         }
     }
+    var markClipboardTransient: Bool {
+        didSet {
+            userDefaults.set(markClipboardTransient, forKey: Self.markClipboardTransientKey)
+        }
+    }
     var streamingDeliveryEnabled: Bool {
         didSet {
             userDefaults.set(streamingDeliveryEnabled, forKey: Self.streamingDeliveryEnabledKey)
@@ -278,6 +283,7 @@ final class AppSettings {
         self.handlesSpokenFormatting = userDefaults.object(forKey: Self.handlesSpokenFormattingKey) as? Bool ?? false
         self.lowerOtherAudioWhileRecording = userDefaults.bool(forKey: Self.lowerOtherAudioWhileRecordingKey)
         self.autoPasteEnabled = userDefaults.object(forKey: Self.autoPasteEnabledKey) as? Bool ?? false
+        self.markClipboardTransient = userDefaults.object(forKey: Self.markClipboardTransientKey) as? Bool ?? false
         self.streamingDeliveryEnabled = userDefaults.object(
             forKey: Self.streamingDeliveryEnabledKey
         ) as? Bool ?? false
@@ -356,6 +362,7 @@ final class AppSettings {
     private static let successSoundKey = "successSound"
     private static let maximumRecordingDurationSecondsKey = "maximumRecordingDurationSeconds"
     private static let autoPasteEnabledKey = "autoPasteEnabled"
+    private static let markClipboardTransientKey = "markClipboardTransient"
     private static let streamingDeliveryEnabledKey = "streamingDeliveryEnabled"
     private static let persistHistoryKey = "persistHistory"
     private static let showRecordingCueKey = "showRecordingCue"

@@ -34,6 +34,7 @@ struct AppSettingsTests {
         #expect(settings.successSound == .chime)
         #expect(settings.lowerOtherAudioWhileRecording == false)
         #expect(settings.autoPasteEnabled == false)
+        #expect(settings.markClipboardTransient == false)
         #expect(settings.streamingDeliveryEnabled == false)
         #expect(settings.persistHistory == false)
         #expect(settings.showRecordingCue)
@@ -116,6 +117,7 @@ struct AppSettingsTests {
         settings.playSounds = false
         settings.lowerOtherAudioWhileRecording = true
         settings.autoPasteEnabled = true
+        settings.markClipboardTransient = true
         settings.streamingDeliveryEnabled = true
         await settings.attachedOptIns(history: enabledHistoryStore()).setPersistHistory(true)
         settings.showRecordingCue = false
@@ -142,6 +144,7 @@ struct AppSettingsTests {
         #expect(reloadedSettings.playSounds == false)
         #expect(reloadedSettings.lowerOtherAudioWhileRecording)
         #expect(reloadedSettings.autoPasteEnabled)
+        #expect(reloadedSettings.markClipboardTransient)
         #expect(reloadedSettings.streamingDeliveryEnabled)
         #expect(reloadedSettings.persistHistory)
         #expect(reloadedSettings.showRecordingCue == false)
@@ -155,6 +158,7 @@ struct AppSettingsTests {
         #expect(userDefaults.string(forKey: "translationProvider") == "codex_cli")
         #expect(userDefaults.object(forKey: "lowerOtherAudioWhileRecording") as? Bool == true)
         #expect(userDefaults.bool(forKey: "autoPasteEnabled"))
+        #expect(userDefaults.object(forKey: "markClipboardTransient") as? Bool == true)
         #expect(userDefaults.bool(forKey: "streamingDeliveryEnabled"))
         #expect(userDefaults.bool(forKey: "persistHistory"))
         #expect(userDefaults.bool(forKey: "includeCommonTechTerms") == false)

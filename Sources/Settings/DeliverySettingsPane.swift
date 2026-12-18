@@ -50,6 +50,14 @@ struct DeliverySettingsPane: View {
             caretFitRow
 
             LabeledContent {
+                Toggle("Ask clipboard managers to skip Syrup copies", isOn: $settings.markClipboardTransient)
+                    .labelsHidden()
+            } label: {
+                Text("Ask clipboard managers to skip Syrup copies")
+                Text("Applies to results and manual copies. You can still paste. Some apps may ignore this request.")
+            }
+
+            LabeledContent {
                 HStack(spacing: 8) {
                     if needsAccessibility {
                         Button("Allow…") {
