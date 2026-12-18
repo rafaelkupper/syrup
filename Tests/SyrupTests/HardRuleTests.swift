@@ -13,14 +13,15 @@ struct HardRuleTests {
 
     /// Settings: "A blob written by a newer build loads empty (the workflow list falls back to the
     /// default workflow) and is never overwritten." Even with an older workflow list still stored.
-    @Test func settingsANewerBuildsBlobsLoadEmptyOrAsTheDefaultWorkflowAndAreNeverOverwritten() throws {
+    @Test(arguments: [5, 99])
+    func settingsANewerBuildsBlobsLoadEmptyOrAsTheDefaultWorkflowAndAreNeverOverwritten(futureVersion: Int) throws {
         let suite = testDomainName("HardRules")
         let defaults = try #require(TestDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let newerWorkflows = Data(#"{"version":99,"workflows":"a newer shape"}"#.utf8)
-        let newerGlossary = Data(#"{"version":99,"terms":"a newer shape"}"#.utf8)
-        let newerReplacements = Data(#"{"version":99,"replacements":"a newer shape"}"#.utf8)
-        let newerProposals = Data(#"{"version":99,"proposals":"a newer shape"}"#.utf8)
+        let newerWorkflows = Data(#"{"version":\#(futureVersion),"workflows":"a newer shape"}"#.utf8)
+        let newerGlossary = Data(#"{"version":\#(futureVersion),"terms":"a newer shape"}"#.utf8)
+        let newerReplacements = Data(#"{"version":\#(futureVersion),"replacements":"a newer shape"}"#.utf8)
+        let newerProposals = Data(#"{"version":\#(futureVersion),"proposals":"a newer shape"}"#.utf8)
         defaults.set(newerWorkflows, forKey: "workflowListV3")
         defaults.set(newerGlossary, forKey: "glossaryV1")
         defaults.set(newerReplacements, forKey: "replacementsV1")

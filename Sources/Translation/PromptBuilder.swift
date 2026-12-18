@@ -207,6 +207,14 @@ enum PromptBuilder {
                 context: context,
                 dictation: dictation
             )
+        case .polish(let intensity, let tonePreset, let customToneText):
+            polishPrompt(
+                intensity: intensity,
+                toneInstruction: tonePreset.instruction(customText: customToneText),
+                glossary: glossary,
+                context: context,
+                dictation: dictation
+            )
         case .custom(let instruction, let enforceOutputContract):
             compose(
                 base: instruction,

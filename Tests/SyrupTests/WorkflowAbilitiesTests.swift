@@ -195,13 +195,28 @@ struct WorkflowAbilitiesTests {
     }
 
     @Test func allKindsRoundTripAndTranscriptionCannotCaptureSelection() throws {
+        let polishKind = WorkflowKind.polish(intensity: .heavy, tonePreset: .concise, customToneText: "note")
+        #expect(polishKind.isPolish)
+        #expect(polishKind.isTranscribeOnly == false)
+        #expect(WorkflowKind.translation(targetLanguage: "English", tonePreset: .neutral, customToneText: "").isPolish == false)
+        #expect(WorkflowKind.custom(instruction: "x", enforceOutputContract: true).isPolish == false)
+        #expect(WorkflowKind.transcribeOnly(cleanup: true).isPolish == false)
+
         for kind in [WorkflowKind.translation(targetLanguage: "English", tonePreset: .neutral, customToneText: ""),
+                     polishKind,
                      .custom(instruction: "polish", enforceOutputContract: true), .transcribeOnly(cleanup: true),
                      .transcribeOnly(cleanup: false)] {
             let original = Workflow(id: UUID(), name: "Test", kind: kind, dictationLocaleID: "en-US",
                                     translationProvider: nil)
             #expect(try JSONDecoder().decode(Workflow.self, from: JSONEncoder().encode(original)) == original)
         }
+        let polishSelection = Workflow(
+            id: UUID(), name: "Polish Selection", kind: polishKind,
+            dictationLocaleID: "en-US", translationProvider: .codexCLI,
+            input: .selection, includeSelectionContext: true
+        )
+        #expect(polishSelection.input == .selection && polishSelection.includeSelectionContext)
+        #expect(polishSelection.translationProvider == .codexCLI)
         var local = Workflow(id: UUID(), name: "Local", kind: .transcribeOnly(cleanup: true),
                              dictationLocaleID: "en-US", translationProvider: .codexCLI,
                              input: .selection, includeSelectionContext: true)
@@ -405,6 +420,37 @@ struct WorkflowAbilitiesTests {
         #expect(instructions.first?.contains("shorter") == true)
         #expect(instructions.first?.contains("HIDDEN") == false)
         #expect(instructions.first?.contains("LONGER") == false)
+    }
+
+    @Test func polishVoiceRunAppliesCorrectionsAndCountsUsageStats() async throws {
+        let suite = testDomainName("PolishUsageStats")
+        let defaults = TestDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+        settings.replacementList.replacements = [Correction(heard: "my email", replacement: "me@example.com")]
+        let polishTemplate = try #require(WorkflowTemplate.templates().first { $0.id == "polish" })
+        settings.addWorkflow(from: polishTemplate)
+        settings.updateWorkflow(id: settings.activeWorkflow.id) {
+            $0.dictationLocaleID = "en-US"
+            $0.corrections = [Correction(heard: "sirup", replacement: "Syrup")]
+        }
+        let transformer = QueuedTextTransformer(["Syrup sent to me@example.com."])
+        let clipboard = SpyPasteboard()
+        let state = AppState.fixture(
+            settings: settings, audioRecorder: FakeRecorder(),
+            transcriber: FakeTranscriber(.success("sirup sent to my email")),
+            transformer: transformer, pasteboard: clipboard, feedback: SpyFeedback(),
+            maximumRecordingDurationNanoseconds: 0, recordingClock: FastForwardClock(),
+            frontmostApplication: { _ in ("com.example.mail", nil) }
+        )
+
+        await dictate(state)
+
+        #expect(await transformer.receivedTexts == ["Syrup sent to me@example.com"])
+        #expect(clipboard.writes == ["Syrup sent to me@example.com."])
+        #expect(state.usageStats.stats.totalWords == 5)
+        #expect(state.usageStats.stats.totalFixes == 2)
+        #expect(state.usageStats.stats.wordsByApp == ["com.example.mail": 5])
     }
 
     private func workflow(_ name: String, locale: String = "pt-BR") -> Workflow {

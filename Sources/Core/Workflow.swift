@@ -23,12 +23,13 @@ enum PolishIntensity: String, CaseIterable, Identifiable, Hashable, Sendable, Co
 
 enum WorkflowKind: Equatable, Sendable, Codable {
     case translation(targetLanguage: String, tonePreset: TonePreset, customToneText: String)
+    case polish(intensity: PolishIntensity, tonePreset: TonePreset, customToneText: String)
     case custom(instruction: String, enforceOutputContract: Bool)
     case transcribeOnly(cleanup: Bool, spokenSymbols: Bool = false)
 
-    private enum CodingKeys: String, CodingKey { case translation, custom, transcribeOnly }
+    private enum CodingKeys: String, CodingKey { case translation, polish, custom, transcribeOnly }
     private enum OptionKeys: String, CodingKey {
-        case targetLanguage, tonePreset, customToneText, instruction, enforceOutputContract, cleanup, spokenSymbols
+        case targetLanguage, intensity, tonePreset, customToneText, instruction, enforceOutputContract, cleanup, spokenSymbols
     }
 
     init(from decoder: any Decoder) throws {
@@ -42,6 +43,12 @@ enum WorkflowKind: Equatable, Sendable, Codable {
             self = .translation(targetLanguage: try options.decode(String.self, forKey: .targetLanguage),
                                 tonePreset: try options.decode(TonePreset.self, forKey: .tonePreset),
                                 customToneText: try options.decode(String.self, forKey: .customToneText))
+        case .polish:
+            self = .polish(
+                intensity: try options.decodeIfPresent(PolishIntensity.self, forKey: .intensity) ?? .standard,
+                tonePreset: try options.decode(TonePreset.self, forKey: .tonePreset),
+                customToneText: try options.decode(String.self, forKey: .customToneText)
+            )
         case .custom:
             self = .custom(instruction: try options.decode(String.self, forKey: .instruction),
                            enforceOutputContract: try options.decode(Bool.self, forKey: .enforceOutputContract))
@@ -53,9 +60,13 @@ enum WorkflowKind: Equatable, Sendable, Codable {
 
     var isTranscribeOnly: Bool {
         switch self {
-        case .translation, .custom: false
+        case .translation, .polish, .custom: false
         case .transcribeOnly: true
         }
+    }
+
+    var isPolish: Bool {
+        if case .polish = self { true } else { false }
     }
 }
 
@@ -171,7 +182,13 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
 }
 
 struct WorkflowList: Equatable, Sendable, Codable {
-    static let currentVersion = 3
+    static let baseVersion = 3
+    static let polishVersion = 4
+    static let currentVersion = polishVersion
+
+    static func requiredVersion(for workflows: [Workflow]) -> Int {
+        workflows.contains { $0.kind.isPolish } ? polishVersion : baseVersion
+    }
 
     var version: Int
     private(set) var workflows: [Workflow]
@@ -184,7 +201,7 @@ struct WorkflowList: Equatable, Sendable, Codable {
 
     init(workflows: [Workflow], activeWorkflowID: UUID? = nil, appRouting: [String: UUID] = [:]) {
         precondition(workflows.isEmpty == false, "WorkflowList requires at least one workflow")
-        self.version = Self.currentVersion
+        self.version = Self.requiredVersion(for: workflows)
         self.workflows = workflows
         self.appRouting = appRouting
         self.activeWorkflowID = activeWorkflowID ?? workflows[0].id
@@ -214,12 +231,12 @@ struct WorkflowList: Equatable, Sendable, Codable {
     mutating func updateWorkflow(id: UUID, _ update: (inout Workflow) -> Void) {
         guard let index = workflows.firstIndex(where: { $0.id == id }) else { return }
         update(&workflows[index])
-        normalize()
+        workflowsChanged()
     }
 
     mutating func append(_ workflow: Workflow, activate: Bool = true) {
         workflows.append(workflow)
-        normalize()
+        workflowsChanged()
         if activate {
             activeWorkflowID = workflow.id
         }
@@ -228,7 +245,7 @@ struct WorkflowList: Equatable, Sendable, Codable {
     mutating func deleteWorkflow(id: UUID) {
         guard workflows.count > 1 else { return }
         workflows.removeAll { $0.id == id }
-        normalize()
+        workflowsChanged()
     }
 
     mutating func moveWorkflows(fromOffsets source: IndexSet, toOffset destination: Int) {
@@ -246,6 +263,11 @@ struct WorkflowList: Equatable, Sendable, Codable {
 
     mutating func routeApplication(_ bundleID: String, to workflowID: UUID?) {
         appRouting[bundleID] = workflowID
+        normalize()
+    }
+
+    private mutating func workflowsChanged() {
+        version = Self.requiredVersion(for: workflows)
         normalize()
     }
 
@@ -320,10 +342,7 @@ struct WorkflowTemplate: Identifiable, Equatable, Sendable {
             WorkflowTemplate(
                 id: "polish",
                 name: "Polish",
-                kind: .custom(
-                    instruction: "Rewrite the text as clean written text in the same language it was dictated in. Fix punctuation, remove fillers and false starts, keep the meaning and register.",
-                    enforceOutputContract: true
-                )
+                kind: .polish(intensity: .standard, tonePreset: .neutral, customToneText: "")
             ),
             WorkflowTemplate(
                 id: "mail",

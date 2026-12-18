@@ -396,7 +396,7 @@ struct PromptBuilderTests {
             switch template.kind {
             case .transcribeOnly:
                 #expect(instruction.isEmpty)
-            case .translation, .custom:
+            case .translation, .polish, .custom:
                 #expect(instruction.contains(PromptBuilder.outputContract))
             }
         }
@@ -463,6 +463,18 @@ struct PromptBuilderTests {
         }
 
         let byID = Dictionary(uniqueKeysWithValues: templates.map { ($0.id, $0) })
+
+        let polish = try #require(byID["polish"])
+        #expect(polish.includeSelectionContext == false)
+        #expect(polish.kind == .polish(intensity: .standard, tonePreset: .neutral, customToneText: ""))
+
+        let customizedTemplates = WorkflowTemplate.templates(
+            targetLanguage: "French",
+            tonePreset: .custom,
+            customToneText: "Pirate"
+        )
+        let customizedPolish = try #require(customizedTemplates.first { $0.id == "polish" })
+        #expect(customizedPolish.kind == .polish(intensity: .standard, tonePreset: .neutral, customToneText: ""))
 
         let mail = try #require(byID["mail"])
         #expect(mail.includeSelectionContext == false)
@@ -570,6 +582,29 @@ struct DictationOptionsPromptTests {
         #expect(PromptBuilder.instruction(for: .transcribeOnly(cleanup: true)).isEmpty)
     }
 
+    @Test func polishInstructionDelegatesToPolishPromptWithResolvedTone() {
+        let kind = WorkflowKind.polish(
+            intensity: .heavy,
+            tonePreset: .custom,
+            customToneText: "Sound crisp and direct."
+        )
+        let glossary = GlossaryList(terms: [GlossaryTerm(term: "Syrup")])
+        let actual = PromptBuilder.instruction(
+            for: kind,
+            glossary: glossary,
+            context: "Reference email",
+            dictation: .all
+        )
+        let expected = PromptBuilder.polishPrompt(
+            intensity: .heavy,
+            toneInstruction: "Sound crisp and direct.",
+            glossary: glossary,
+            context: "Reference email",
+            dictation: .all
+        )
+        #expect(actual == expected)
+    }
+
     @Test func outputContractStaysLastWithGlossary() throws {
         let prompt = PromptBuilder.instruction(for: translate, glossary: GlossaryList(terms: [GlossaryTerm(term: "Kubernetes")]))
         let contract = try #require(prompt.range(of: PromptBuilder.outputContract))
@@ -650,6 +685,54 @@ struct DictationOptionsSettingsTests {
         workflow.translationProvider = .openAICompatible
         settings.workflowList = WorkflowList(workflows: [workflow], activeWorkflowID: workflow.id)
         #expect(settings.runConfiguration(workflowID: workflow.id).instruction.contains(PromptBuilder.selfCorrectionInstruction))
+    }
+
+    @Test func polishVoiceRunsGetSpokenEditsOnCapableProvidersOnlyAndSelectionRunsNeverDo() {
+        let settings = settings()
+        settings.handlesSelfCorrections = true
+        settings.handlesSpokenFormatting = true
+        settings.translationProvider = .openAICompatible
+
+        let polishVoice = Workflow(
+            id: UUID(),
+            name: "Polish",
+            kind: .polish(intensity: .standard, tonePreset: .neutral, customToneText: ""),
+            dictationLocaleID: "pt-BR",
+            translationProvider: nil
+        )
+        let polishApple = Workflow(
+            id: UUID(),
+            name: "Polish Apple",
+            kind: .polish(intensity: .standard, tonePreset: .neutral, customToneText: ""),
+            dictationLocaleID: "pt-BR",
+            translationProvider: .appleOnDevice
+        )
+        let polishSelection = Workflow(
+            id: UUID(),
+            name: "Polish Selection",
+            kind: .polish(intensity: .standard, tonePreset: .neutral, customToneText: ""),
+            dictationLocaleID: "pt-BR",
+            translationProvider: .openAICompatible,
+            input: .selection
+        )
+        settings.workflowList = WorkflowList(workflows: [polishVoice, polishApple, polishSelection])
+
+        let voiceConfig = settings.runConfiguration(workflowID: polishVoice.id)
+        #expect(voiceConfig.instruction.contains(PromptBuilder.selfCorrectionInstruction))
+        #expect(voiceConfig.instruction.contains(PromptBuilder.polishSpokenFormattingInstruction))
+        #expect(voiceConfig.transformation == .polish(workflowName: "Polish", intensity: .standard, toneInstruction: ""))
+
+        let appleConfig = settings.runConfiguration(workflowID: polishApple.id)
+        #expect(appleConfig.instruction.contains(PromptBuilder.selfCorrectionInstruction) == false)
+        #expect(appleConfig.instruction.contains(PromptBuilder.polishSpokenFormattingInstruction) == false)
+
+        let selectionConfig = settings.runConfiguration(workflowID: polishSelection.id, contextText: "raw text")
+        #expect(selectionConfig.instruction.contains(PromptBuilder.selfCorrectionInstruction) == false)
+        #expect(selectionConfig.instruction.contains(PromptBuilder.polishSpokenFormattingInstruction) == false)
+        #expect(selectionConfig.transformation == .contextual(
+            workflowName: "Polish Selection",
+            instruction: PromptBuilder.polishPrompt(intensity: .standard, toneInstruction: "")
+        ))
     }
 }
 

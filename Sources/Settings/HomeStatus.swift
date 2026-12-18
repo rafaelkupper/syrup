@@ -115,6 +115,8 @@ enum HomeStatus {
         return switch kind {
         case .translation:
             "Syrup translates it and \(delivery)"
+        case .polish:
+            "Syrup polishes it in the original language and \(delivery)"
         case .custom:
             "Syrup follows this workflow’s instruction and \(delivery)"
         case .transcribeOnly:
@@ -208,15 +210,21 @@ extension Workflow {
         case .selection:
             "Selected text"
         }
-        return switch kind {
+        switch kind {
         case .translation(let targetLanguage, _, _):
-            input == .voice && includeSelectionContext == false
+            return input == .voice && includeSelectionContext == false
                 ? "\(source) · \(language) → \(targetLanguage)"
                 : "\(source) → \(targetLanguage)"
+        case .polish(let intensity, let tone, _):
+            let action = "Polish · \(intensity.displayName) · \(tone.displayName)"
+            if input == .voice, includeSelectionContext == false {
+                return "\(source) · \(language) · \(action)"
+            }
+            return "\(source) · \(action)"
         case .custom:
-            "\(source) · Custom instruction"
+            return "\(source) · Custom instruction"
         case .transcribeOnly:
-            "\(source) · \(language) · No AI, stays on this Mac"
+            return "\(source) · \(language) · No AI, stays on this Mac"
         }
     }
 }

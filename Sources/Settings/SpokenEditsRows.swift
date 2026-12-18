@@ -59,7 +59,7 @@ struct SpokenEditsNote: Equatable {
     }
 }
 
-/// The two spoken-edit toggles in a voice Translate workflow, gated by its provider.
+/// The two spoken-edit toggles in a voice Translate or Polish workflow, gated by its provider.
 struct SpokenEditsRows: View {
     @Bindable var settings: AppSettings
     let provider: TranslationProvider

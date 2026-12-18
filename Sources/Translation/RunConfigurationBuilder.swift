@@ -191,6 +191,12 @@ enum RunConfigurationBuilder {
                 targetLanguage: targetLanguage,
                 toneInstruction: tonePreset.instruction(customText: customToneText)
             )
+        case .polish(let intensity, let tonePreset, let customToneText):
+            return .polish(
+                workflowName: workflow.name,
+                intensity: intensity,
+                toneInstruction: tonePreset.instruction(customText: customToneText)
+            )
         case .custom(let base, let enforcesOutputContract):
             return .custom(
                 workflowName: workflow.name, instruction: instruction,

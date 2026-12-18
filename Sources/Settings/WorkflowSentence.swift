@@ -60,14 +60,17 @@ struct WorkflowSentence: View {
                 selection: bindings.targetLanguage,
                 choices: bindings.targetLanguageChoices
             )
-            words("in a")
+            toneTail(tone)
+        case .polish(let intensity, let tone, _):
+            words("give it a")
             SentenceMenu(
-                title: "Tone",
-                label: tone.displayName,
-                selection: bindings.tonePreset,
-                choices: TonePreset.allCases.map { MenuChoice(value: $0, title: $0.displayName) }
+                title: "Intensity",
+                label: intensity.displayName.lowercased(),
+                selection: bindings.intensity,
+                choices: PolishIntensity.allCases.map { MenuChoice(value: $0, title: $0.displayName) }
             )
-            words("tone")
+            words("polish")
+            toneTail(tone)
         case .custom:
             words("follow its instruction")
         case .transcribeOnly(let cleanup, _):
@@ -79,6 +82,18 @@ struct WorkflowSentence: View {
                 choices: [MenuChoice(value: true, title: "cleaned up"), MenuChoice(value: false, title: "word for word")]
             )
         }
+    }
+
+    @ViewBuilder
+    private func toneTail(_ tone: TonePreset) -> some View {
+        words("in a")
+        SentenceMenu(
+            title: "Tone",
+            label: tone.displayName,
+            selection: bindings.tonePreset,
+            choices: TonePreset.allCases.map { MenuChoice(value: $0, title: $0.displayName) }
+        )
+        words("tone")
     }
 
     private var speechModelMenu: some View {

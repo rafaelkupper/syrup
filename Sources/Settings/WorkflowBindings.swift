@@ -1,5 +1,49 @@
 import SwiftUI
 
+extension WorkflowKind {
+    var tone: (preset: TonePreset, customText: String)? {
+        switch self {
+        case .translation(_, let preset, let customText),
+             .polish(_, let preset, let customText):
+            (preset, customText)
+        case .custom, .transcribeOnly:
+            nil
+        }
+    }
+
+    func replacingTone(preset: TonePreset? = nil, customText: String? = nil) -> Self {
+        switch self {
+        case .translation(let targetLanguage, let currentPreset, let currentCustomText):
+            .translation(
+                targetLanguage: targetLanguage,
+                tonePreset: preset ?? currentPreset,
+                customToneText: customText ?? currentCustomText
+            )
+        case .polish(let intensity, let currentPreset, let currentCustomText):
+            .polish(
+                intensity: intensity,
+                tonePreset: preset ?? currentPreset,
+                customToneText: customText ?? currentCustomText
+            )
+        case .custom, .transcribeOnly:
+            self
+        }
+    }
+}
+
+extension PolishIntensity {
+    var caption: String {
+        switch self {
+        case .light:
+            "Fix punctuation, typos, and fillers while keeping your words."
+        case .standard:
+            "Smooth grammar and phrasing while keeping your voice."
+        case .heavy:
+            "Restructure sentences and paragraphs for clarity."
+        }
+    }
+}
+
 /// Bindings into one saved workflow, shared by the workflow editor and the workflow sentence.
 @MainActor
 struct WorkflowBindings {
@@ -10,6 +54,7 @@ struct WorkflowBindings {
 
     enum KindOption: String, CaseIterable, Identifiable {
         case translation
+        case polish
         case custom
         case transcribeOnly
 
@@ -19,6 +64,8 @@ struct WorkflowBindings {
             switch self {
             case .translation:
                 "Translate"
+            case .polish:
+                "Polish"
             case .custom:
                 "Custom instruction"
             case .transcribeOnly:
@@ -36,7 +83,7 @@ struct WorkflowBindings {
     }
 
     func update(_ change: (inout Workflow) -> Void) {
-        settings.updateWorkflow(id: workflow.id, change)
+        settings.updateWorkflow(id: workflowID, change)
     }
 
     // MARK: Input
@@ -102,21 +149,34 @@ struct WorkflowBindings {
 
     // MARK: Output
 
+    private static func kindOption(for kind: WorkflowKind) -> KindOption {
+        switch kind {
+        case .translation: .translation
+        case .polish: .polish
+        case .custom: .custom
+        case .transcribeOnly: .transcribeOnly
+        }
+    }
+
     var kind: Binding<KindOption> {
         Binding {
-            switch workflow.kind {
-            case .translation: .translation
-            case .custom: .custom
-            case .transcribeOnly: .transcribeOnly
-            }
+            Self.kindOption(for: workflow.kind)
         } set: { option in
             update { workflow in
+                guard Self.kindOption(for: workflow.kind) != option else { return }
+                let existingTone = workflow.kind.tone
                 switch option {
                 case .translation:
                     workflow.kind = .translation(
                         targetLanguage: settings.targetLanguage,
-                        tonePreset: settings.tonePreset,
-                        customToneText: settings.customToneText
+                        tonePreset: existingTone?.preset ?? settings.tonePreset,
+                        customToneText: existingTone?.customText ?? settings.customToneText
+                    )
+                case .polish:
+                    workflow.kind = .polish(
+                        intensity: .standard,
+                        tonePreset: existingTone?.preset ?? .neutral,
+                        customToneText: existingTone?.customText ?? ""
                     )
                 case .custom:
                     workflow.kind = .custom(instruction: "", enforceOutputContract: true)
@@ -125,6 +185,22 @@ struct WorkflowBindings {
                 }
             }
         }
+    }
+
+    var intensity: Binding<PolishIntensity> {
+        Binding {
+            guard case .polish(let intensity, _, _) = workflow.kind else { return .standard }
+            return intensity
+        } set: { intensity in
+            update { workflow in
+                guard case .polish(_, let tone, let customTone) = workflow.kind else { return }
+                workflow.kind = .polish(intensity: intensity, tonePreset: tone, customToneText: customTone)
+            }
+        }
+    }
+
+    var showsSpokenEdits: Bool {
+        workflow.input == .voice && workflow.kind.tone != nil
     }
 
     var targetLanguage: Binding<String> {
@@ -141,25 +217,17 @@ struct WorkflowBindings {
 
     var tonePreset: Binding<TonePreset> {
         Binding {
-            guard case .translation(_, let tone, _) = workflow.kind else { return .neutral }
-            return tone
+            workflow.kind.tone?.preset ?? .neutral
         } set: { tone in
-            update { workflow in
-                guard case .translation(let language, _, let customTone) = workflow.kind else { return }
-                workflow.kind = .translation(targetLanguage: language, tonePreset: tone, customToneText: customTone)
-            }
+            update { $0.kind = $0.kind.replacingTone(preset: tone) }
         }
     }
 
     var customToneText: Binding<String> {
         Binding {
-            guard case .translation(_, _, let customTone) = workflow.kind else { return "" }
-            return customTone
+            workflow.kind.tone?.customText ?? ""
         } set: { customTone in
-            update { workflow in
-                guard case .translation(let language, let tone, _) = workflow.kind else { return }
-                workflow.kind = .translation(targetLanguage: language, tonePreset: tone, customToneText: customTone)
-            }
+            update { $0.kind = $0.kind.replacingTone(customText: customTone) }
         }
     }
 

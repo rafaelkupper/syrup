@@ -801,9 +801,14 @@ final class AppSettings {
         if let data,
            let decoded = try? JSONDecoder().decode(WorkflowList.self, from: data),
            (1...WorkflowList.currentVersion).contains(decoded.version) {
+            let targetVersion = max(
+                decoded.version,
+                WorkflowList.requiredVersion(for: decoded.workflows),
+                WorkflowList.baseVersion
+            )
             var upgraded = decoded
-            upgraded.version = WorkflowList.currentVersion
-            if current == nil || decoded.version < WorkflowList.currentVersion,
+            upgraded.version = targetVersion
+            if current == nil || decoded.version != targetVersion,
                let upgradedData = try? JSONEncoder().encode(upgraded) {
                 userDefaults.set(upgradedData, forKey: workflowListKey)
             }
@@ -823,7 +828,11 @@ final class AppSettings {
                let decoded = try? JSONDecoder().decode(WorkflowList.self, from: legacy),
                (1...WorkflowList.currentVersion).contains(decoded.version) {
                 var upgraded = decoded
-                upgraded.version = WorkflowList.currentVersion
+                upgraded.version = max(
+                    decoded.version,
+                    WorkflowList.requiredVersion(for: decoded.workflows),
+                    WorkflowList.baseVersion
+                )
                 return upgraded
             }
         }

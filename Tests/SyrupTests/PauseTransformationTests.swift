@@ -440,6 +440,22 @@ struct PauseTransformationTests {
         #expect(f.pasteboard.writes == ["result"])
         #expect(f.metrics.pauseOutcomes.map(\.0) == [.hit])
     }
+
+    @Test func polishVoiceDictationIsPauseEligibleAndCompletesOnHit() async throws {
+        let f = PauseFixture(final: "  uh bom dia  ")
+        defer { f.cleanUp() }
+        let polishTemplate = try #require(WorkflowTemplate.templates().first { $0.id == "polish" })
+        f.settings.addWorkflow(from: polishTemplate)
+        await f.transcriber.setOfflineText("uh bom dia")
+        await f.start()
+        await f.pause()
+        #expect(await f.attempt.receivedText == "uh bom dia")
+        f.release()
+        await f.attempt.succeed("Bom dia.")
+        await f.completed()
+        #expect(f.pasteboard.writes == ["Bom dia."])
+        #expect(f.metrics.pauseOutcomes.map(\.0) == [.hit])
+    }
 }
 
 private actor PartialPauseTranscriber: Transcriber {

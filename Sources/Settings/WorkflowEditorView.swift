@@ -175,7 +175,9 @@ struct WorkflowEditorView: View {
                 .fixedSize()
             } label: {
                 Text("Action")
-                if workflow.kind.isTranscribeOnly {
+                if workflow.kind.isPolish {
+                    Text("Polishes text in its original language, without translating.")
+                } else if workflow.kind.isTranscribeOnly {
                     Text("No AI provider. Nothing leaves this Mac.")
                 }
             }
@@ -189,26 +191,22 @@ struct WorkflowEditorView: View {
                         .multilineTextAlignment(.leading)
                         .frame(width: 200)
                 }
-                LabeledContent("Tone") {
-                    Picker("Tone", selection: bindings.tonePreset) {
-                        ForEach(TonePreset.allCases) { preset in
-                            Text(preset.displayName).tag(preset)
+                toneAndSpokenEditsRows(tone: tone)
+            case .polish(let intensity, let tone, _):
+                LabeledContent {
+                    Picker("Intensity", selection: bindings.intensity) {
+                        ForEach(PolishIntensity.allCases) { level in
+                            Text(level.displayName).tag(level)
                         }
                     }
+                    .pickerStyle(.segmented)
                     .labelsHidden()
                     .fixedSize()
+                } label: {
+                    Text("Intensity")
+                    Text(intensity.caption)
                 }
-                if tone == .custom {
-                    LabeledContent("Custom tone") {
-                        TextField("Custom tone", text: bindings.customToneText)
-                            .labelsHidden()
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 200)
-                    }
-                }
-                if workflow.input == .voice {
-                    SpokenEditsRows(settings: settings, provider: bindings.effectiveProvider)
-                }
+                toneAndSpokenEditsRows(tone: tone)
             case .custom:
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Instruction")
@@ -269,10 +267,34 @@ struct WorkflowEditorView: View {
         } header: {
             Text("Output")
         } footer: {
-            if case .translation = workflow.kind, workflow.input == .voice {
-                Text("Self-corrections and formatting commands are shared by every Translate workflow whose provider can do them.")
+            if bindings.showsSpokenEdits {
+                Text("Self-corrections and formatting commands are shared by every Translate and Polish workflow whose provider can do them.")
                     .font(.caption)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func toneAndSpokenEditsRows(tone: TonePreset) -> some View {
+        LabeledContent("Tone") {
+            Picker("Tone", selection: bindings.tonePreset) {
+                ForEach(TonePreset.allCases) { preset in
+                    Text(preset.displayName).tag(preset)
+                }
+            }
+            .labelsHidden()
+            .fixedSize()
+        }
+        if tone == .custom {
+            LabeledContent("Custom tone") {
+                TextField("Custom tone", text: bindings.customToneText)
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 200)
+            }
+        }
+        if bindings.showsSpokenEdits {
+            SpokenEditsRows(settings: settings, provider: bindings.effectiveProvider)
         }
     }
 

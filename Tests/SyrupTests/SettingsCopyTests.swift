@@ -517,4 +517,136 @@ struct WorkflowDeliveryUITests {
             globalPastes: true, anyWorkflowPastes: false, pinDeliveryTarget: true, accessibility: .denied
         ) == .init(text: "Not pasted. Press ⌘V yourself.", isPrimary: false))
     }
+
+    @Test func workflowBindingsPolishKindOptionTransitionsToneSharingAndStaleIDGuard() throws {
+        let suite = testDomainName("PolishBindings")
+        let defaults = try #require(TestDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        #expect(WorkflowBindings.KindOption.allCases == [.translation, .polish, .custom, .transcribeOnly])
+        #expect(WorkflowBindings.KindOption.allCases.map(\.id) == ["translation", "polish", "custom", "transcribeOnly"])
+        #expect(WorkflowBindings.KindOption.allCases.map(\.displayName) == [
+            "Translate", "Polish", "Custom instruction", "Transcribe",
+        ])
+        #expect(PolishIntensity.light.caption == "Fix punctuation, typos, and fillers while keeping your words.")
+        #expect(PolishIntensity.standard.caption == "Smooth grammar and phrasing while keeping your voice.")
+        #expect(PolishIntensity.heavy.caption == "Restructure sentences and paragraphs for clarity.")
+
+        // WorkflowKind tone helpers across all 4 kinds
+        let translateKind = WorkflowKind.translation(targetLanguage: "French", tonePreset: .friendly, customToneText: "draft")
+        #expect(translateKind.tone?.preset == .friendly)
+        #expect(translateKind.tone?.customText == "draft")
+        #expect(translateKind.replacingTone(preset: .concise) == .translation(targetLanguage: "French", tonePreset: .concise, customToneText: "draft"))
+        #expect(translateKind.replacingTone(customText: "new") == .translation(targetLanguage: "French", tonePreset: .friendly, customToneText: "new"))
+
+        let polishKind = WorkflowKind.polish(intensity: .heavy, tonePreset: .casual, customToneText: "keep")
+        #expect(polishKind.tone?.preset == .casual)
+        #expect(polishKind.tone?.customText == "keep")
+        #expect(polishKind.replacingTone(preset: .professional) == .polish(intensity: .heavy, tonePreset: .professional, customToneText: "keep"))
+        #expect(polishKind.replacingTone(customText: "edited") == .polish(intensity: .heavy, tonePreset: .casual, customToneText: "edited"))
+
+        let customKind = WorkflowKind.custom(instruction: "Do X", enforceOutputContract: false)
+        #expect(customKind.tone == nil)
+        #expect(customKind.replacingTone(preset: .concise, customText: "x") == customKind)
+
+        let transcribeKind = WorkflowKind.transcribeOnly(cleanup: false, spokenSymbols: true)
+        #expect(transcribeKind.tone == nil)
+        #expect(transcribeKind.replacingTone(preset: .concise, customText: "x") == transcribeKind)
+
+        // Bindings behavior
+        let settings = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+        settings.targetLanguage = "German"
+        settings.tonePreset = .professional
+        settings.customToneText = "Global draft"
+
+        let active = Workflow(
+            id: UUID(), name: "Active", kind: translateKind, dictationLocaleID: "en-US", translationProvider: nil
+        )
+        let target = Workflow(
+            id: UUID(), name: "Target", kind: translateKind, dictationLocaleID: "en-US", translationProvider: nil
+        )
+        settings.workflowList = WorkflowList(workflows: [active, target], activeWorkflowID: active.id)
+
+        let assetManager = TranscriberAssetManager(prepare: { .installed($0) })
+        let catalog = SpeechModelCatalog(managers: [:], transcribers: [:])
+        let bindings = WorkflowBindings(settings: settings, workflowID: target.id, assetManager: assetManager, speechModels: catalog)
+
+        // Same-option re-selection on Translate is a no-op
+        #expect(bindings.kind.wrappedValue == .translation)
+        #expect(bindings.intensity.wrappedValue == .standard)
+        bindings.intensity.wrappedValue = .heavy
+        #expect(settings.workflow(id: target.id).kind == translateKind)
+        bindings.kind.wrappedValue = .translation
+        #expect(settings.workflow(id: target.id).kind == translateKind)
+
+        // Translate -> Polish preserves (tonePreset, customToneText) and starts at .standard
+        bindings.kind.wrappedValue = .polish
+        #expect(settings.workflow(id: target.id).kind == .polish(intensity: .standard, tonePreset: .friendly, customToneText: "draft"))
+        #expect(bindings.kind.wrappedValue == .polish)
+        #expect(bindings.showsSpokenEdits == true)
+
+        // Intensity, tonePreset, customToneText mutate Polish while preserving sibling fields
+        bindings.intensity.wrappedValue = .heavy
+        #expect(bindings.intensity.wrappedValue == .heavy)
+        bindings.tonePreset.wrappedValue = .custom
+        bindings.customToneText.wrappedValue = "Crisp memo"
+        #expect(settings.workflow(id: target.id).kind == .polish(intensity: .heavy, tonePreset: .custom, customToneText: "Crisp memo"))
+
+        // Same-option re-selection on Polish is a no-op (keeps .heavy + custom tone)
+        bindings.kind.wrappedValue = .polish
+        #expect(settings.workflow(id: target.id).kind == .polish(intensity: .heavy, tonePreset: .custom, customToneText: "Crisp memo"))
+
+        // showsSpokenEdits is false for selection Polish and true for voice Polish
+        bindings.input.wrappedValue = .selection
+        #expect(bindings.showsSpokenEdits == false)
+        bindings.input.wrappedValue = .voice
+        #expect(bindings.showsSpokenEdits == true)
+
+        // Polish -> Translate preserves (tonePreset, customToneText) and uses settings.targetLanguage
+        bindings.kind.wrappedValue = .translation
+        #expect(settings.workflow(id: target.id).kind == .translation(targetLanguage: "German", tonePreset: .custom, customToneText: "Crisp memo"))
+        bindings.tonePreset.wrappedValue = .concise
+        bindings.customToneText.wrappedValue = "Edited draft"
+        #expect(settings.workflow(id: target.id).kind == .translation(targetLanguage: "German", tonePreset: .concise, customToneText: "Edited draft"))
+
+        // Switching to Custom defaults enforceOutputContract: true; re-selecting Custom is a no-op
+        bindings.kind.wrappedValue = .custom
+        #expect(settings.workflow(id: target.id).kind == .custom(instruction: "", enforceOutputContract: true))
+        #expect(bindings.showsSpokenEdits == false)
+        #expect(bindings.tonePreset.wrappedValue == .neutral)
+        #expect(bindings.customToneText.wrappedValue == "")
+        bindings.tonePreset.wrappedValue = .casual
+        bindings.customToneText.wrappedValue = "ignored"
+        settings.updateWorkflow(id: target.id) {
+            $0.kind = .custom(instruction: "Keep me", enforceOutputContract: false)
+        }
+        bindings.kind.wrappedValue = .custom
+        #expect(settings.workflow(id: target.id).kind == .custom(instruction: "Keep me", enforceOutputContract: false))
+
+        // Custom -> Polish defaults to (.standard, .neutral, ""), ignoring global settings.tonePreset/customToneText
+        bindings.kind.wrappedValue = .polish
+        #expect(settings.workflow(id: target.id).kind == .polish(intensity: .standard, tonePreset: .neutral, customToneText: ""))
+
+        // Switching to Transcribe defaults cleanup: true; re-selecting Transcribe is a no-op
+        bindings.kind.wrappedValue = .transcribeOnly
+        #expect(settings.workflow(id: target.id).kind == .transcribeOnly(cleanup: true, spokenSymbols: false))
+        #expect(bindings.showsSpokenEdits == false)
+        settings.updateWorkflow(id: target.id) {
+            $0.kind = .transcribeOnly(cleanup: false, spokenSymbols: true)
+        }
+        bindings.kind.wrappedValue = .transcribeOnly
+        #expect(settings.workflow(id: target.id).kind == .transcribeOnly(cleanup: false, spokenSymbols: true))
+
+        // Transcribe -> Polish also defaults to (.standard, .neutral, "")
+        bindings.kind.wrappedValue = .polish
+        #expect(settings.workflow(id: target.id).kind == .polish(intensity: .standard, tonePreset: .neutral, customToneText: ""))
+
+        // Stale-ID guard: deleting target prevents bindings.update from mutating activeWorkflow
+        settings.deleteWorkflow(id: target.id)
+        bindings.kind.wrappedValue = .custom
+        bindings.intensity.wrappedValue = .light
+        bindings.tonePreset.wrappedValue = .concise
+        bindings.customToneText.wrappedValue = "Corrupted"
+        #expect(settings.workflow(id: active.id).kind == translateKind)
+    }
 }

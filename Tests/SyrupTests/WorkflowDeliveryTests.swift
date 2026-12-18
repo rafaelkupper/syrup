@@ -81,6 +81,8 @@ struct WorkflowDeliveryTests {
     @Test func deliveryOverrideRoundTripsAcrossAllKindsAndSurvivesNormalization() throws {
         let kinds: [(WorkflowKind, WorkflowInput, Bool)] = [
             (.translation(targetLanguage: "English", tonePreset: .neutral, customToneText: ""), .voice, false),
+            (.polish(intensity: .standard, tonePreset: .neutral, customToneText: ""), .voice, false),
+            (.polish(intensity: .light, tonePreset: .friendly, customToneText: ""), .selection, false),
             (.custom(instruction: "Summarize.", enforceOutputContract: true), .selection, false),
             (.custom(instruction: "Reply.", enforceOutputContract: true), .voice, true),
             (.transcribeOnly(cleanup: true), .voice, false),

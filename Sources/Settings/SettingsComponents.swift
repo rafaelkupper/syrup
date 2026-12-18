@@ -100,6 +100,8 @@ enum WorkflowStyle {
         switch kind {
         case .translation:
             self = .translate
+        case .polish:
+            self = .polish
         case .custom:
             self = .custom
         case .transcribeOnly:

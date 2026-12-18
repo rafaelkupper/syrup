@@ -21,6 +21,37 @@ struct HomeStatusTests {
         let translate = WorkflowKind.translation(targetLanguage: "English", tonePreset: .neutral, customToneText: "")
         #expect(HomeStatus.outcome(kind: translate, pastes: true) == "Syrup translates it and pastes it where your cursor is.")
         #expect(HomeStatus.outcome(kind: translate, pastes: false) == "Syrup translates it and copies it to the clipboard.")
+
+        let polish = WorkflowKind.polish(intensity: .standard, tonePreset: .neutral, customToneText: "")
+        #expect(HomeStatus.outcome(kind: polish, pastes: true) == "Syrup polishes it in the original language and pastes it where your cursor is.")
+        #expect(HomeStatus.outcome(kind: polish, pastes: false) == "Syrup polishes it in the original language and copies it to the clipboard.")
+    }
+
+    @Test
+    func polishWorkflowSummaryAndStyleMatchInputMode() {
+        let localeName = TranscriberAssetManager.displayName(for: Locale(identifier: "en-US"))
+        let voice = Workflow(
+            id: UUID(), name: "Polish",
+            kind: .polish(intensity: .standard, tonePreset: .neutral, customToneText: ""),
+            dictationLocaleID: "en-US", translationProvider: nil
+        )
+        let voiceWithContext = Workflow(
+            id: UUID(), name: "Polish Context",
+            kind: .polish(intensity: .heavy, tonePreset: .concise, customToneText: ""),
+            dictationLocaleID: "en-US", translationProvider: nil,
+            input: .voice, includeSelectionContext: true
+        )
+        let selection = Workflow(
+            id: UUID(), name: "Polish Selection",
+            kind: .polish(intensity: .light, tonePreset: .friendly, customToneText: ""),
+            dictationLocaleID: "en-US", translationProvider: nil,
+            input: .selection
+        )
+
+        #expect(voice.summary == "Voice · \(localeName) · Polish · Standard · Neutral")
+        #expect(voiceWithContext.summary == "Voice + selected text · Polish · Heavy · Concise")
+        #expect(selection.summary == "Selected text · Polish · Light · Friendly")
+        #expect(WorkflowStyle(voice.kind) == .polish)
     }
 
     @Test
@@ -284,6 +315,9 @@ struct OnboardingLogicTests {
     @Test
     func customWorkflowsHaveNoTargetToChange() {
         #expect(OnboardingRecipe.target(of: .custom(instruction: "x", enforceOutputContract: true)) == nil)
+        let polish = WorkflowKind.polish(intensity: .standard, tonePreset: .neutral, customToneText: "")
+        #expect(OnboardingRecipe.target(of: polish) == nil)
+        #expect(OnboardingStep.steps(for: polish).contains(.flavor))
     }
 
     @Test

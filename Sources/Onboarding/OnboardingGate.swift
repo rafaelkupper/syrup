@@ -83,7 +83,7 @@ enum OnboardingRecipe {
             .language(targetLanguage)
         case .transcribeOnly:
             .sameLanguage
-        case .custom:
+        case .custom, .polish:
             nil
         }
     }
