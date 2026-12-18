@@ -381,4 +381,88 @@ struct AppStateSelectionTests {
         state.copyHistoryRecord(recordID: record.id)
         #expect(pasteboard.writes.isEmpty)
     }
+
+    @Test
+    func editSelectionByVoiceUsesCapturedPassageExcludesItFromHistoryAndDisablesRetry() async throws {
+        let settings = makeTestSettings()
+        let template = try #require(
+            WorkflowTemplate.templates().first { $0.id == "edit-selection-by-voice" }
+        )
+        settings.addWorkflow(from: template)
+        #expect(settings.activeWorkflow.input == .voice)
+        #expect(settings.activeWorkflow.includeSelectionContext)
+        #expect(settings.activeWorkflow.deliveryOverride == .inherit)
+
+        let passage = "Private paragraph to rewrite."
+        let transformer = FakeTextTransformer(.success("Rewritten paragraph."))
+        let pasteboard = SpyPasteboard()
+        let history = HistoryStore()
+        let state = makeState(
+            settings: settings,
+            transcriber: FakeTranscriber(.success("make this shorter")),
+            transformer: transformer,
+            pasteboard: pasteboard,
+            history: history,
+            selectionReader: FakeSelectionReader(.text(passage))
+        )
+
+        state.triggerPressed()
+        state.triggerReleased()
+
+        await expectPasteboardWrites(pasteboard, ["Rewritten paragraph."])
+        await expectHistoryCount(history, 1)
+        #expect(await transformer.receivedText == "make this shorter")
+        let instruction = try #require(await transformer.receivedInstruction)
+        #expect(instruction.contains(passage))
+        #expect(instruction.contains("The selected context is the passage to edit."))
+
+        let record = try #require(history.records.first)
+        #expect(record.canRetry == false)
+        #expect(record.canUseTranscriptFallback == false)
+        switch record.transformation {
+        case .contextual(let workflowName, let snapshotInstruction):
+            #expect(workflowName == "Edit Selection by Voice")
+            #expect(snapshotInstruction.contains(passage) == false)
+        case .translation, .custom, .revision:
+            Issue.record("Expected a contextual history snapshot")
+        }
+    }
+
+    @Test(arguments: ["summarize-selection", "translate-selection"])
+    func selectionTemplatesCopyOnlyByDefaultEvenWhenGlobalPasteAndStreamingAreOn(templateID: String) async throws {
+        let settings = makeTestSettings()
+        settings.autoPasteEnabled = true
+        settings.streamingDeliveryEnabled = true
+        settings.smartSpacingEnabled = true
+        settings.pinDeliveryTarget = true
+
+        let template = try #require(WorkflowTemplate.templates().first { $0.id == templateID })
+        settings.addWorkflow(from: template)
+        #expect(settings.activeWorkflow.deliveryOverride == .copyOnly)
+
+        let pasteboard = SpyPasteboard()
+        let autoPaster = SpyAutoPaster(isTrusted: true)
+        let typist = SpyStreamingTypist()
+        var captureCount = 0
+        let state = makeState(
+            settings: settings,
+            transformer: FakeStreamingTextTransformer(atomicOutput: "Safe copy", deltas: ["Safe ", "copy"]),
+            pasteboard: pasteboard,
+            autoPaster: autoPaster,
+            streamingTypistFactory: { typist },
+            selectionReader: FakeSelectionReader(.text("Highlighted source text")),
+            captureDeliveryTarget: { _ in
+                captureCount += 1
+                return DeliveryTarget(checkCurrent: { true })
+            }
+        )
+
+        state.triggerPressed()
+        await expectPasteboardWrites(pasteboard, ["Safe copy"])
+        await expectState(state, .idle)
+
+        #expect(captureCount == 0)
+        #expect(autoPaster.pasteCount == 0)
+        #expect(typist.startCount == 0)
+    }
 }
