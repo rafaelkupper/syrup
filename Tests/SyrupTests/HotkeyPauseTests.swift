@@ -58,6 +58,48 @@ struct HotkeyPauseTests {
         #expect(registration.enabled.contains(.dictateWorkflow(newID)))
         #expect(!registration.enabled.contains(.cancelDictation))
     }
+
+    @Test func reorderingWorkflowsKeepsEnabledShortcutsAndEnableCountUnchanged() {
+        let suite = testDomainName("SyrupHotkeyReorder")
+        let defaults = TestDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+        let a = Workflow(id: UUID(), name: "A", kind: .custom(instruction: "A", enforceOutputContract: true),
+                         dictationLocaleID: "en-US", translationProvider: nil)
+        let b = Workflow(id: UUID(), name: "B", kind: .custom(instruction: "B", enforceOutputContract: true),
+                         dictationLocaleID: "en-US", translationProvider: nil)
+        let c = Workflow(id: UUID(), name: "C", kind: .custom(instruction: "C", enforceOutputContract: true),
+                         dictationLocaleID: "en-US", translationProvider: nil)
+        settings.workflowList = WorkflowList(workflows: [a, b, c], activeWorkflowID: b.id)
+
+        let state = AppState.fixture(
+            settings: settings,
+            transcriberAssetManager: TranscriberAssetManager(prepare: { _ in .installed("en-US") }),
+            audioRecorder: FakeRecorder(),
+            transcriber: FakeTranscriber(.success("fixture")),
+            transformer: FakeTextTransformer(.success("fixture")),
+            pasteboard: SpyPasteboard(),
+            feedback: SpyFeedback(),
+            autoPaster: SpyAutoPaster()
+        )
+        let registration = CorrectionHotkeyRegistration()
+        let controller = HotkeyController(appState: state, registration: registration)
+        controller.rebuildWorkflowShortcuts(workflowIDs: settings.workflowList.workflows.map(\.id))
+
+        let enabledBefore = registration.enabled
+        let enableCountBefore = registration.enableCount
+        #expect(enabledBefore == [
+            .dictate, .revise, .pasteLast,
+            .dictateWorkflow(a.id), .dictateWorkflow(b.id), .dictateWorkflow(c.id),
+        ])
+
+        settings.moveWorkflows(fromOffsets: IndexSet(integer: 2), toOffset: 0)
+        #expect(settings.workflowList.workflows.map(\.id) == [c.id, a.id, b.id])
+        controller.rebuildWorkflowShortcuts(workflowIDs: settings.workflowList.workflows.map(\.id))
+
+        #expect(registration.enabled == enabledBefore)
+        #expect(registration.enableCount == enableCountBefore)
+    }
 }
 
 @MainActor private final class CorrectionHotkeyRegistration: HotkeyRegistering {

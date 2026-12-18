@@ -46,6 +46,9 @@ struct WorkflowsSettingsPane: View {
                         .tag(workflow.id)
                         .contextMenu { actions(for: workflow) }
                 }
+                .onMove { source, destination in
+                    settings.moveWorkflows(fromOffsets: source, toOffset: destination)
+                }
             }
             .listStyle(.inset)
             .scrollContentBackground(.hidden)

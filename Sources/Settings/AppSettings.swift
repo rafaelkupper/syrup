@@ -450,6 +450,13 @@ final class AppSettings {
         workflowList.deleteWorkflow(id: id)
     }
 
+    func moveWorkflows(fromOffsets source: IndexSet, toOffset destination: Int) {
+        var copy = workflowList
+        copy.moveWorkflows(fromOffsets: source, toOffset: destination)
+        guard copy != workflowList else { return }
+        workflowList = copy
+    }
+
     @discardableResult
     func addGlossaryTerm(_ term: GlossaryTerm) -> Bool {
         glossaryList.append(term)

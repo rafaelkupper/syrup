@@ -210,6 +210,14 @@ struct WorkflowList: Equatable, Sendable, Codable {
         normalize()
     }
 
+    mutating func moveWorkflows(fromOffsets source: IndexSet, toOffset destination: Int) {
+        guard !source.isEmpty,
+              source.allSatisfy({ workflows.indices.contains($0) }),
+              (0...workflows.count).contains(destination)
+        else { return }
+        workflows.moveSubranges(RangeSet(source), to: destination)
+    }
+
     func routedWorkflowID(for bundleID: String?) -> UUID? {
         guard appRouting.isEmpty == false, let bundleID else { return nil }
         return appRouting[bundleID]
