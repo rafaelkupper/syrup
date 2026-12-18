@@ -55,8 +55,8 @@ Recipe starts from this Mac's language and creates the first workflow. Choosing 
 | Handle self-corrections | Translate and Polish voice runs: "at 3, no wait, 4" becomes "at 4", and hesitation sounds are dropped. Not with Apple On-Device | Off |
 | Follow formatting commands | Translate and Polish voice runs: new line, new paragraph, make a list, numbered list, in quotes, open quote and close quote, period, comma, question mark, exclamation mark, in English and Portuguese. Not with Apple On-Device | Off |
 | Keep usage stats | Word counts, speaking time, and app names for Home, on this Mac only | On |
-| Translation provider | OpenAI-compatible endpoint (base URL, model, API key), Apple On-Device, Codex CLI (path, model from the account's list), or Claude Code when installed (path, model, account folder) | OpenAI-compatible |
-| Workflows | Voice or Selected text input; Translate, Polish, Mail, Note, Write for Me, Reply Draft, Summarize, Prompt Writer, Transcribe, Summarize Selection, Translate Selection, Edit Selection by Voice, or custom one-shot instruction; per-workflow delivery override (Default, Paste, Copy only); drag to reorder | Translate (Voice) |
+| Translation provider | OpenAI-compatible endpoint (base URL, model, API key), named OpenAI-compatible provider profiles (per-workflow server, model, and API key), Apple On-Device, Codex CLI (path, model from the account's list), or Claude Code when installed (path, model, account folder) | OpenAI-compatible |
+| Workflows | Voice or Selected text input; Translate, Polish, Mail, Note, Write for Me, Reply Draft, Summarize, Prompt Writer, Transcribe, Summarize Selection, Translate Selection, Edit Selection by Voice, or custom one-shot instruction; per-workflow provider or profile override; per-workflow delivery override (Default, Paste, Copy only); drag to reorder | Translate (Voice) |
 | Per-app routing | Choose a workflow automatically for each application with the primary shortcut | No routes |
 | Personal glossary | Exact spellings with optional Sounds like hints, global replacements across all voice workflows, and JSON/CSV bulk import & export | Empty |
 | Auto-paste | Global default for workflows set to Default: copy-only or paste result into the active app after clipboard write; individual workflows can override to Paste or Copy only | Off |
@@ -69,6 +69,7 @@ Recipe starts from this Mac's language and creates the first workflow. Choosing 
 | Maximum recording duration | 1 second to 1 hour (non-linear detent slider) | 120 seconds |
 | Lower other audio while recording | Turn the Mac's output down to 30% while recording, then restore it | Off |
 | Launch at login | macOS login item toggle | Off |
+| Portable configuration | Export and import non-secret settings, workflows, glossary, replacements, and provider profiles as JSON from General | — |
 
 The Translate workflow uses target-language and tone presets. The Polish workflow cleans up text in its original language without translating, using an intensity level (Light, Standard, or Heavy) and tone presets. Custom workflows use a user-authored instruction with an optional system-owned output contract: "Output only the result: no preamble, explanation, or quotes."
 
@@ -213,3 +214,15 @@ Models offers **Start writing during a pause**, off by default. When you go quie
 ## Check how dictation hears your terms
 
 In Glossary, a term's check button or **Check All** has a system voice say each term in up to three of your workflows' dictation languages, and on-device dictation writes down what it hears. Each row shows the result, and suggestions appear under the table, where you can add one to the term's Sounds like list or dismiss it. Forms made only of everyday words ask first, because as hints they can make the AI rewrite ordinary sentences (Transcribe and downloaded speech models skip everyday words and replace other forms directly). A check needs an installed voice, the language's speech model, and Speech Recognition access, and says how to get whichever is missing; it never downloads or asks for permission on its own. Checks stop when a dictation starts. Results stay in memory, audio is never saved, nothing leaves the Mac, and nothing is kept until you add a suggestion. A system voice isn't your voice, so suggestions are hints to review.
+
+## Named OpenAI-compatible provider profiles
+
+In **Models > Provider profiles** (always visible regardless of the default writing provider), you can add named OpenAI-compatible endpoints (up to 100), each with its own name, base URL, model, saved API key, and connection test. Any non-Transcribe workflow can choose a named profile in its AI provider picker (and failed history entries can retry using any current named profile or the default OpenAI-compatible server).
+
+Named profiles never inherit Debug `.env` overrides, keep their API keys isolated in separate 0600 files in Syrup's local secret store, and fail closed if a referenced profile is missing rather than silently falling back to the default server. Deleting a profile confirms the count of affected workflows, removes its saved API key first, and returns affected workflows to the default OpenAI-compatible server.
+
+## Portable configuration export and import
+
+In **General > Configuration**, **Export Configuration…** saves a portable JSON file (`syrup-configuration.json`) containing your workflows (including app routing, delivery overrides, and workflow corrections), personal glossary, global replacements, non-secret provider profiles, and 31 portable preferences. API keys, history, usage stats, privacy opt-ins, keyboard shortcuts, CLI binary paths, and microphone selection are never exported and never modified on import.
+
+**Import Configuration…** validates the file off the main thread (up to 4 MB, rejecting glossary exports with a redirect to the Glossary tab, rejecting newer-version files, and refusing to replace settings saved by a newer build), blocks credential redirection if an import would change the server URL of an endpoint that already has a saved API key (or collide with an existing orphaned secret file), asks for confirmation with exact counts, and is disabled while a dictation is active.

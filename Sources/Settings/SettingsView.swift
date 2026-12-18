@@ -72,6 +72,7 @@ struct SettingsView: View {
             }
             tab(.glossary) {
                 GlossarySettingsView(settings: settings, navigation: navigation)
+                    .id(settings.configurationImportGeneration)
             }
             // Toolbar tabs don't draw badges, so the icon carries the warning.
             Tab(
@@ -91,7 +92,16 @@ struct SettingsView: View {
                 .frame(width: Self.standardSize.width, height: Self.standardSize.height)
             }
             tab(.general) {
-                GeneralSettingsPane(updates: updates)
+                GeneralSettingsPane(
+                    updates: updates,
+                    settings: settings,
+                    keychainStore: keychainStore,
+                    canImportConfiguration: { state.pipelineState.acceptsNewRun },
+                    onConfigurationImported: {
+                        navigation.selectedWorkflowID = nil
+                        workflowChangeHandler()
+                    }
+                )
             }
         }
         .toggleStyle(.switch)

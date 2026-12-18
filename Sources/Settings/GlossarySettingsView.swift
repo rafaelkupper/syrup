@@ -118,6 +118,14 @@ struct GlossarySettingsView: View {
         .onChange(of: settings.glossaryList) { _, _ in
             synchronizeDrafts()
         }
+        .onChange(of: settings.configurationImportGeneration) { _, _ in
+            selectedTermID = nil
+            termDrafts.removeAll()
+            mishearingDrafts.removeAll()
+            newMishearingsDraft = ""
+            searchText = ""
+            synchronizeDrafts()
+        }
         .task(id: navigation.glossaryFocusRequest) {
             await Task.yield()
             isNewTermFocused = true
