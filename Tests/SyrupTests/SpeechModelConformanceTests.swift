@@ -59,7 +59,7 @@ struct SpeechModelConformanceTests {
             case .cancel: fixture.manager.cancelDownload()
             case .delete: fixture.manager.remove()
             case .load: fixture.manager.loadIfDownloaded()
-            case .unload: fixture.manager.unloadIfIdle()
+            case .unload: fixture.manager.unloadIfIdle(after: .zero)
             case .retry: fixture.manager.retry()
             case .begin, .land, .succeed, .fail, .failKeepingModel, .failRemovingModel: fixture.script.send(step)
             case .report: return "progress steps are not replayed"

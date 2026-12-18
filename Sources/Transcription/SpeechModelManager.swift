@@ -22,9 +22,15 @@ final class SpeechModelManager: SpeechModelProviding {
     /// Files a cancelled or failed download left in staging for the next attempt. Read at launch and
     /// whenever the work drains, so Settings can offer to delete them.
     private(set) var hasPartialDownload: Bool
+    /// True while the model stays on disk after an idle memory unload, so passive refreshes do not
+    /// immediately reload it.
+    private(set) var unloadedWhileIdle = false
     let directory: URL
     @ObservationIgnored private let operations: Operations
     @ObservationIgnored private let fileManager: FileManager
+    @ObservationIgnored private let now: @MainActor () -> ContinuousClock.Instant
+    @ObservationIgnored private var idleSince: ContinuousClock.Instant?
+    @ObservationIgnored private var activeUses: Set<UUID> = []
     @ObservationIgnored private var machine: SpeechModelMachine
     /// The task of the job the machine is running, from its start to its finish. Jobs run one at a
     /// time, in the machine's order. One task per job: it asks the machine whether the job still
@@ -40,12 +46,14 @@ final class SpeechModelManager: SpeechModelProviding {
         operations: Operations,
         isSupported: Bool,
         storageDirectory: URL? = nil,
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        now: @escaping @MainActor () -> ContinuousClock.Instant = { .now }
     ) {
         let storageDirectory = storageDirectory ?? Self.defaultStorageDirectory(fileManager: fileManager)
         self.engine = engine
         self.operations = operations
         self.fileManager = fileManager
+        self.now = now
         directory = storageDirectory.appending(path: engine.modelFolder ?? engine.rawValue, directoryHint: .isDirectory)
         let state: SpeechModelState = if isSupported == false {
             .unsupported
@@ -95,8 +103,28 @@ final class SpeechModelManager: SpeechModelProviding {
         send(.loadIfDownloaded)
     }
 
-    /// Unloads a loaded model from memory while keeping its files on disk.
-    func unloadIfIdle() {
+    /// Loads a model already on disk unless it was unloaded while idle.
+    func prepareIfDownloaded() {
+        guard unloadedWhileIdle == false else { return }
+        loadIfDownloaded()
+    }
+
+    /// Claims the model for an active run so idle sweeps wait until the run finishes with it.
+    func reserveUse() -> @MainActor () -> Void {
+        let token = UUID()
+        activeUses.insert(token)
+        return { [weak self] in
+            guard let self, self.activeUses.remove(token) != nil else { return }
+            if self.activeUses.isEmpty, self.state == .ready {
+                self.idleSince = self.now()
+            }
+        }
+    }
+
+    /// Unloads a loaded model from memory once it has been unused for at least `interval`,
+    /// keeping its files on disk.
+    func unloadIfIdle(after interval: Duration) {
+        guard activeUses.isEmpty, let idleSince, idleSince.duration(to: now()) >= interval else { return }
         send(.unloadIfIdle)
     }
 
@@ -154,7 +182,11 @@ final class SpeechModelManager: SpeechModelProviding {
             }
         }
         if machine.running == nil { runningTask = nil }
-        if state != machine.state { state = machine.state }
+        if state != machine.state {
+            state = machine.state
+            idleSince = state == .ready ? now() : nil
+            unloadedWhileIdle = event == .unloadIfIdle
+        }
         return handled
     }
 

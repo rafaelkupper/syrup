@@ -24,6 +24,12 @@ final class SpeechModelCatalog {
         managers[engine]
     }
 
+    func unloadIdleModels(after interval: Duration) {
+        for manager in managers.values {
+            manager.unloadIfIdle(after: interval)
+        }
+    }
+
     /// Ultra replaced Parakeet v3 after 0.9. Ultra downloads in place of a v3 download left by 0.9, so
     /// the workflows that chose v3 keep a model on this Mac. The v3 folder is removed only once Ultra is
     /// on disk: if the download fails, v3 stays, and its folder makes the next launch try again.

@@ -37,7 +37,7 @@ final class PipelineRun {
     let transformsOnPause: Bool
     let pauseTransformationEligible: Bool
     let providerSnapshot: TransformerSnapshot?
-    let speechModel: (transcriber: (any Transcriber)?, fallbackNotice: String?)
+    let speechModel: SpeechModelSelection
     var pauseCheckTask: Task<Void, Never>?
     var pauseAttempt: PauseTransformationAttempt?
     var pauseAttemptCount = 0
@@ -90,7 +90,7 @@ final class PipelineRun {
         activities: any ProcessActivityControlling,
         isVoiceInput: Bool = true,
         providerSnapshot: TransformerSnapshot? = nil,
-        speechModel: (transcriber: (any Transcriber)?, fallbackNotice: String?) = (nil, nil),
+        speechModel: SpeechModelSelection = .empty,
         forcesMemoryOnlyHistory: Bool = false
     ) {
         self.configuration = configuration

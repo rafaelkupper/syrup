@@ -429,7 +429,8 @@ struct PauseTransformationTests {
             config.purpose = purpose
             let run = PipelineRun(configuration: config, triggerWorkflowID: nil, triggeredAt: f.clock.now,
                 settings: f.settings, activities: SpyProcessActivity(), isVoiceInput: voice,
-                providerSnapshot: f.provider.snapshot(for: .openAICompatible), speechModel: (model ? f.transcriber : nil, nil))
+                providerSnapshot: f.provider.snapshot(for: .openAICompatible),
+                speechModel: SpeechModelSelection(transcriber: model ? f.transcriber : nil, fallbackNotice: nil))
             #expect(!run.pauseTransformationEligible)
             #expect(run.pauseAudio == nil)
             run.endActivity()

@@ -183,9 +183,11 @@ extension AppState {
             ))
         }
         work.appleTranscription = preview
+        let releaseModel = run.speechModel.takeRelease()
         work.transcription = Task {
             let modelText: String?
             do {
+                defer { releaseModel?() }
                 modelText = try await modelTranscriber.transcribe(finalAudio, request: TranscriptionRequest(
                     locale: locale, vocabulary: configuration.speechVocabulary,
                     onPartialTranscript: streams ? onPartialTranscript : nil

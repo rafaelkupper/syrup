@@ -3,7 +3,11 @@ import Foundation
 @MainActor
 protocol SpeechModelProviding: AnyObject {
     var state: SpeechModelState { get }
+    var unloadedWhileIdle: Bool { get }
     func loadIfDownloaded()
+    func prepareIfDownloaded()
+    func reserveUse() -> @MainActor () -> Void
+    func unloadIfIdle(after interval: Duration)
 }
 
 enum SpeechModelState: Equatable, Sendable {

@@ -268,6 +268,14 @@ final class AppState {
         await speech.refreshDictationLocales()
     }
 
+    func unloadIdleSpeechModels(after interval: Duration) {
+        speech.unloadIdleModels(after: interval)
+    }
+
+    func warmBoundSpeechModelsOnDemand() {
+        speech.warmBoundWorkflowsOnDemand()
+    }
+
     var isMenuBarSymbolAnimated: Bool {
         StatusIndicator.isMenuBarSymbolAnimated(for: pipelineState)
     }
@@ -524,7 +532,7 @@ final class AppState {
             activities: processActivity,
             isVoiceInput: workflow.input == .voice,
             providerSnapshot: initialConfiguration.purpose.isTransformation ? providerSnapshot(for: initialConfiguration) : nil,
-            speechModel: workflow.input == .voice ? speech.modelSelection(for: initialConfiguration) : (nil, nil)
+            speechModel: workflow.input == .voice ? speech.modelSelection(for: initialConfiguration) : .empty
         )
         let prepareAfterSelection = workflow.includeSelectionContext && run.configuration.provider == .appleOnDevice
         let context = RunContextRequest(
@@ -919,6 +927,7 @@ final class AppState {
     private func clearRunTracking() {
         results.cancelPendingPaste()
         guard let run = activeRun else { return }
+        run.speechModel.takeRelease()?()
         run.cancelPauseTransformation()
         run.preparedTransformer?.cancel()
         if run.pauseTransformationEligible {

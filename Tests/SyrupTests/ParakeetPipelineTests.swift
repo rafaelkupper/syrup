@@ -6,14 +6,41 @@ import Testing
 @MainActor
 final class FakeParakeetModels: SpeechModelProviding {
     var state: SpeechModelState
+    var unloadedWhileIdle: Bool
     private(set) var loadRequests = 0
+    private(set) var prepareRequests = 0
+    private(set) var activeReservations = 0
+    private(set) var totalReservations = 0
+    private(set) var unloadIntervals: [Duration] = []
 
-    init(_ state: SpeechModelState) {
+    init(_ state: SpeechModelState, unloadedWhileIdle: Bool = false) {
         self.state = state
+        self.unloadedWhileIdle = unloadedWhileIdle
     }
 
     func loadIfDownloaded() {
         loadRequests += 1
+    }
+
+    func prepareIfDownloaded() {
+        prepareRequests += 1
+        guard unloadedWhileIdle == false else { return }
+        loadIfDownloaded()
+    }
+
+    func reserveUse() -> @MainActor () -> Void {
+        activeReservations += 1
+        totalReservations += 1
+        var released = false
+        return { [weak self] in
+            guard released == false else { return }
+            released = true
+            self?.activeReservations -= 1
+        }
+    }
+
+    func unloadIfIdle(after interval: Duration) {
+        unloadIntervals.append(interval)
     }
 }
 
