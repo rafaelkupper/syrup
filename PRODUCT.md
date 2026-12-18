@@ -35,7 +35,7 @@ Recipe starts from this Mac's language and creates the first workflow. Choosing 
 
 ## What it is / isn't
 
-**Is:** a macOS menu bar utility. No dock icon. One icon, configurable global hotkeys, and one window for Home and settings that opens only when asked. The window has toolbar tabs: Home, Workflows, Dictation, Delivery, Models, Glossary, Privacy, and General.
+**Is:** a macOS menu bar utility. No dock icon. One icon, configurable global hotkeys, and one window for Home and settings that opens only when asked. The window has toolbar tabs: Home, History, Workflows, Dictation, Delivery, Models, Glossary, Privacy, and General.
 
 **Isn't:** a text editor, a chat app, a meeting transcriber, a multi-turn assistant, or a Windows/Linux app. Workflows are strictly one-shot: one press, one input, an optional transformation, and one delivery.
 
@@ -63,7 +63,7 @@ Recipe starts from this Mac's language and creates the first workflow. Choosing 
 | Streaming delivery | Type capable-provider output into the active app as it arrives; applies to runs that paste | Off |
 | Match the sentence at the cursor | Fit the clipboard to the sentence at the cursor: lowercase mid-sentence, no final period before more text; needs Accessibility | Off |
 | Start writing during a pause | Start the transformation during a quiet hold, with Apple speech and a provider on this Mac | Off |
-| History | Recent dictations in memory; optional local persistence | In-memory only |
+| History | Recent dictations in memory (up to 20); optional local persistence with configurable capacity (20, 50, 100, 200, 500, or 1,000) and retention window (Forever, 1, 7, 30, 90, or 365 days), searchable History tab, expandable rows, per-item delete, and workflow reprocessing | In-memory only (persisted defaults: 500 results, Forever) |
 | Ask clipboard managers to skip Syrup copies | Marks Syrup's clipboard writes with `org.nspasteboard.TransientType` so compatible clipboard managers skip history; you can still paste | Off |
 | Feedback | Optional start/stop recording cues (off by default), completion sound choice or No sound (independently mutable), and a shared sound volume slider; error notifications follow macOS notification permission | Completion sound on (Chime), start/stop cues off, volume 100% |
 | Maximum recording duration | 1 second to 1 hour (non-linear detent slider) | 120 seconds |
@@ -146,7 +146,7 @@ To prevent losing long dictations to an accidental tap, pressing Esc after 30 se
 ## Menu bar dropdown (quick controls)
 
 - Active workflow, global Microphone picker (with live hot-plug updates), inline Dictation language picker for any Voice workflow, inline Target picker for Translate workflows, inline Intensity picker for Polish workflows, and inline Tone picker for Translate and Polish workflows (preserving saved custom tone drafts when switching presets)
-- Add Glossary Term… quick capture, with eligible short single-line clipboard text pre-filled in the Glossary tab
+- Show History… and Add Glossary Term… quick capture (with eligible short single-line clipboard text pre-filled in the Glossary tab)
 - Last result with re-copy/revise actions, plus recent history (click to re-copy or retry failures)
 - Pause/resume hotkey listening
 - Open Syrup…, Quit
@@ -181,6 +181,14 @@ Matching ignores case and respects word boundaries, including unspaced scripts. 
 ## Paste last result
 
 Use **Paste last result** beside **Copy last result**, or bind its shortcut in the Dictation tab. Both Copy Last and Paste Last prefer the newest successful result over a failed revision's preserved base. If history has evicted all successes, they retain the preserved revision fallback. With automatic paste on, Paste Last copies that result and delivers it through the same paste or direct-typing strategy as dictation; Accessibility remains required for delivery, and without trust the result still reaches the clipboard and the existing notice explains the permission. With no text field focused, the result is copied and Syrup says so. Whenever Paste Last copies without pasting, the menu bar shows the copied checkmark, every time, since the Accessibility notice appears only once per launch. With automatic paste off, Paste Last only copies, like Copy Last, because Syrup uses Accessibility only for the opt-in delivery features. Active runs ignore the action.
+
+## History, search, and reprocessing
+
+Home shows a compact preview of the 5 newest results with a link to open the dedicated **History** tab (also reachable from the toolbar and **Show History…** in the menu bar). History groups entries by day (**Today**, **Yesterday**, and earlier dates) and filters live with multi-token search across output, raw transcript, and workflow name (case-, diacritic-, and width-insensitive). Search queries stay in memory only and are never saved or logged.
+
+Each history row expands via its disclosure chevron to show full, selectable output and raw transcript text with independent **Copy Output** (or **Copy Previous Result** for failed revisions) and **Copy Transcript** actions, workflow/timestamp/provider metadata (`on this Mac` for Transcribe-only runs), and per-item **Delete** with inline confirmation. Eligible rows (Translate, Polish, Custom, and Transcribe-only runs; excluded for revisions and context-bearing or selected-text runs) also offer **Run again with workflow…** to reprocess the stored transcript through any eligible voice transformation workflow using current glossary and provider settings. Both **Run again with workflow…** and Settings-initiated **Retry** are always copy-only so they never paste into Syrup's own window, preserve the original record, skip local re-correction and voice usage-stat counting, and keep results derived from pre-opt-in in-memory records off disk.
+
+When **Keep history across restarts** is enabled in Privacy, **Maximum results** (20 to 1,000, default 500) and **Keep for** (Forever, 1, 7, 30, 90, or 365 days; default Forever) control local retention. Tightening either limit asks for confirmation with the exact count of records that would be removed before pruning. Turning persistence off deletes the file and returns to the 20-result in-memory cap.
 
 ## Spoken symbols in Transcribe
 
