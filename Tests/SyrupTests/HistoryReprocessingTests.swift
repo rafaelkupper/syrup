@@ -157,6 +157,8 @@ struct HistoryReprocessingTests {
         )
 
         state.runAgain(recordID: transcribeRecord.id, workflowID: polishWorkflow.id)
+        #expect(state.activeRun?.pauseTransformationEligible == false)
+        #expect(state.activeRun?.pauseAudio == nil)
         await settleRun(state)
 
         #expect(await transformer.receivedText == "bom dia Syrup")
@@ -354,7 +356,7 @@ struct HistoryReprocessingTests {
     }
 }
 
-private actor ReprocessTrackingProvider: TransformerSource {
+private actor ReprocessTrackingProvider: TransformerSnapshotting {
     private(set) var requestedProviders: [TranslationProvider] = []
     let transformer: any TextTransformer
 
@@ -362,7 +364,14 @@ private actor ReprocessTrackingProvider: TransformerSource {
         self.transformer = transformer
     }
 
-    func transformer(for provider: TranslationProvider, instruction: String) async -> any TextTransformer {
+    @MainActor
+    func snapshot(for provider: TranslationProvider) -> TransformerSnapshot {
+        TransformerSnapshot(permitsUnfinalizedInput: true) { _ in
+            await self.record(provider: provider)
+        }
+    }
+
+    private func record(provider: TranslationProvider) -> any TextTransformer {
         requestedProviders.append(provider)
         return transformer
     }

@@ -77,10 +77,13 @@ struct HistoryRetentionTests {
         #expect(diskAfterPrune.map(\.transcript) == ["fresh"])
 
         // Second prune must not attempt a disk write because fileIsStale was cleared.
-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+        let sentinel = Data("sentinel-not-rewritten".utf8)
+        try sentinel.write(to: file)
         store.prune()
         await store.flush()
         #expect(store.persistenceError == nil)
+        #expect(try Data(contentsOf: file) == sentinel)
+        try JSONEncoder().encode([fresh]).write(to: file)
 
         // Fresh load with no dropped records also marks fileIsStale false and does not write on prune.
         let cleanStore = HistoryStore(
