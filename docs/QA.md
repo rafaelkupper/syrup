@@ -45,6 +45,9 @@ Record results in a dated `docs/verification/` file. Mark each check passed, fai
 - Focus a secure/password field, run a short workflow, and confirm Syrup copies but does not paste; the notification should explain secure input without exposing text.
 - Revoke Accessibility and confirm Syrup shows the "Copied - grant Accessibility..." degradation at most once per launch.
 - Confirm `auto_paste` signposts contain only stage/run/duration metadata.
+- With **Paste into the active app** off globally, set one workflow's **Delivery** (under **Workflows > Output** or the workflow sentence's delivery menu) to **Paste** (`always paste it`): confirm Delivery's route summary reads `Pasted only by workflows set to Paste` (or `Not pasted until Accessibility is allowed` with an **Allow…** button when untrusted), paste sub-options stay enabled, Home warns if Accessibility is missing even when that workflow is inactive, and running that workflow pastes (atomically or streamed) while Default workflows stay copy-only and **Paste last result** still copies only.
+- With **Paste into the active app** on globally, set a workflow to **Copy only** (`only copy it`): confirm running it writes the clipboard without pasting or typing, and when every workflow is **Copy only**, confirm Delivery disables paste sub-options and Home drops the Accessibility warning.
+- Change a workflow's **Delivery** override mid-recording and confirm the active run keeps its trigger-time delivery while the next run uses the new choice. Confirm a Transcribe workflow also shows the **Delivery** row under **Output**.
 
 ## History and Retry
 
@@ -67,7 +70,9 @@ Record results in a dated `docs/verification/` file. Mark each check passed, fai
 
 ## Workflows and Hotkeys
 
-- In Workflows, create workflows from Translate, Polish, Reply Draft, Summarize, Prompt Writer, Summarize Selection, and Translate Selection templates; confirm each has the active workflow's dictation locale and expected input mode.
+- In Workflows, open the `+` menu and confirm the 12 templates appear in order: **Translate**, **Polish**, **Mail**, **Note**, **Write for Me**, **Reply Draft**, **Summarize**, **Prompt Writer**, **Transcribe**, **Summarize Selection**, **Translate Selection**, and **Edit Selection by Voice**. Confirm each new workflow inherits the active workflow's dictation locale and expected input/context/delivery defaults (**Summarize Selection** and **Translate Selection** default to **Copy only**; **Edit Selection by Voice** enables selected-text context with **Default** delivery).
+- Run **Mail**, **Note**, and **Write for Me** on realistic dictations, and run **Edit Selection by Voice** with a highlighted passage (confirming only the edited passage is returned, history excludes the passage, and Retry/fallback are disabled). With global **Paste into the active app** and streaming on, run a newly created **Summarize Selection** or **Translate Selection** workflow and confirm the highlighted text in the target app is not overwritten while the summary/translation lands on the clipboard; confirm switching that workflow's Delivery to **Paste** shows the `Pasting can replace highlighted text.` caption.
+- Drag workflows up and down in the Workflows list, quit and relaunch, and confirm the new order persists while the active workflow checkmark, app routing, delivery overrides, and dedicated shortcuts stay intact.
 - Edit a custom workflow instruction, toggle Enforce clean output, and confirm output-contract behavior with a stub or low-risk provider call.
 - Assign a hotkey to Translate and another to Polish. Confirm each hotkey runs its workflow without changing the active workflow.
 - While workflow A is recording, press workflow B's hotkey and confirm it is ignored. In hold mode, releasing A stops A; in toggle mode, pressing A again stops A.
