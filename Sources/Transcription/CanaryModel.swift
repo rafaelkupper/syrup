@@ -183,14 +183,29 @@ final class CanaryModel {
 
     /// Canary sometimes ends a window at once, with no words, even though it holds speech.
     /// Splitting at the quietest moment of the middle half and decoding both parts recovers them.
-    func transcribeRecovering(_ samples: [Float], language: String) throws -> String {
-        let text = try transcribe(samples, language: language)
+    func transcribeRecovering(_ samples: [Float], language: String, original: [Float]? = nil) throws -> String {
+        try Self.recoverEmptyDecode(prepared: samples, original: original) { segment in
+            try transcribe(segment, language: language)
+        }
+    }
+
+    static func recoverEmptyDecode(
+        prepared: [Float],
+        original: [Float]? = nil,
+        decode: ([Float]) throws -> String
+    ) throws -> String {
+        let text = try decode(prepared)
+        let source = original ?? prepared
         let shortest = SpeechSegmenter.samples(milliseconds: 2_000)
-        guard text.isEmpty, samples.count >= shortest * 2 else { return text }
-        let quarter = samples.count / 4
-        let cut = SpeechSegmenter.pauseCut(in: Array(samples[..<(quarter * 3)]), search: quarter * 2, force: true) ?? quarter * 2
-        return [Array(samples[..<cut]), Array(samples[cut...])]
-            .map { SpeechSegmenter.containsSpeech($0) ? (try? transcribe($0, language: language)) ?? "" : "" }
+        guard text.isEmpty, source.count >= shortest * 2 else { return text }
+        let quarter = source.count / 4
+        let cut = SpeechSegmenter.pauseCut(in: Array(source[..<(quarter * 3)]), search: quarter * 2, force: true) ?? quarter * 2
+        return [Array(source[..<cut]), Array(source[cut...])]
+            .map { half in
+                guard SpeechSegmenter.containsSpeech(half) else { return "" }
+                let segment = original != nil ? SpeechSegmenter.clampFinite(half) : half
+                return (try? decode(segment)) ?? ""
+            }
             .filter { $0.isEmpty == false }
             .joined(separator: " ")
     }

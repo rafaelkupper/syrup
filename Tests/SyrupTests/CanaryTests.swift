@@ -7,14 +7,18 @@ import Testing
 private actor FakeCanary: CanaryDecoding {
     let windowSamples: Int
     private(set) var segments: [Int] = []
+    private(set) var segmentSamples: [[Float]] = []
+    private(set) var originals: [[Float]?] = []
     private(set) var languages: [String] = []
 
     init(windowSamples: Int = 160_000) {
         self.windowSamples = windowSamples
     }
 
-    func transcribe(_ samples: [Float], language: String) async throws -> String {
+    func transcribe(_ samples: [Float], language: String, original: [Float]?) async throws -> String {
         segments.append(samples.count)
+        segmentSamples.append(samples)
+        originals.append(original)
         languages.append(language)
         return "part\(segments.count)"
     }
@@ -110,5 +114,154 @@ struct CanaryTests {
             #expect(abs(row.reduce(0, +) / Float(frames)) < 1e-3)
             #expect(values[bin * 1_000 + 500] == 0, "Frames after the audio stay zero")
         }
+    }
+
+    @Test func canaryTranscriberPassesPreparedAndRawOriginalOnlyWhenEnhancementIsEnabled() async throws {
+        // 1s silence + 0.5s quiet speech + 1s silence
+        let leading = [Float](repeating: 0, count: 16_000)
+        let speech: [Float] = (0..<8_000).map { 0.02 * sin(Float($0) * 0.2) }
+        let trailing = [Float](repeating: 0, count: 16_000)
+        let clip = leading + speech + trailing
+
+        let rawFake = FakeCanary()
+        let rawText = try await CanaryTranscriber(decoder: rawFake).transcribe(
+            audio(clip),
+            request: TranscriptionRequest(locale: Locale(identifier: "en-US"), enhanceBatchAudio: false)
+        )
+        #expect(rawText == "part1")
+        #expect(await rawFake.segments == [clip.count])
+        #expect(await rawFake.originals == [nil])
+
+        let enhancedFake = FakeCanary()
+        let enhancedText = try await CanaryTranscriber(decoder: enhancedFake).transcribe(
+            audio(clip),
+            request: TranscriptionRequest(locale: Locale(identifier: "en-US"), enhanceBatchAudio: true)
+        )
+        #expect(enhancedText == "part1")
+        let prepared = try #require(await enhancedFake.segmentSamples.first)
+        let original = try #require(await enhancedFake.originals.first)
+        #expect(prepared.count < clip.count)
+        #expect(original == clip)
+        let preparedPeak = prepared.map(abs).max() ?? 0
+        #expect(preparedPeak > 0.1)
+
+        // Multi-window enhanced dictation forwards enhanceBatchAudio to full windows as well as final window.
+        let multiFake = FakeCanary(windowSamples: 96_000)
+        let quietLong = [Float](repeating: 0, count: 16_000)
+            + (0..<32_000).map { 0.02 * sin(Float($0) * 0.2) }
+            + [Float](repeating: 0, count: 48_000)
+            + (0..<32_000).map { 0.02 * sin(Float($0) * 0.2) }
+            + [Float](repeating: 0, count: 16_000)
+        _ = try await CanaryTranscriber(decoder: multiFake).transcribe(
+            audio(quietLong),
+            request: TranscriptionRequest(locale: Locale(identifier: "en-US"), enhanceBatchAudio: true)
+        )
+        let multiOriginals = await multiFake.originals
+        let multiSegments = await multiFake.segmentSamples
+        #expect(multiOriginals.count == 2)
+        #expect(multiOriginals.allSatisfy { $0 != nil })
+        #expect(multiSegments.allSatisfy { ($0.map(abs).max() ?? 0) > 0.1 })
+        #expect(zip(multiSegments, multiOriginals).allSatisfy { segment, orig in
+            segment.count < (orig?.count ?? 0)
+        })
+    }
+
+    @Test func recoverEmptyDecodeReturnsDirectTextOrSplitsRawOriginalAtThreshold() throws {
+        // Non-empty first pass never splits.
+        var directCalls = 0
+        let direct = try CanaryModel.recoverEmptyDecode(prepared: speechLike(seconds: 5), original: nil) { _ in
+            directCalls += 1
+            return "hello"
+        }
+        #expect(direct == "hello")
+        #expect(directCalls == 1)
+
+        // First-pass error propagates.
+        #expect(throws: CanaryError.missingOutput) {
+            _ = try CanaryModel.recoverEmptyDecode(prepared: speechLike(seconds: 5), original: nil) { _ in
+                throw CanaryError.missingOutput
+            }
+        }
+
+        // Below 4-second threshold (63,999 samples): never splits.
+        var shortCalls = 0
+        let tooShort = try CanaryModel.recoverEmptyDecode(prepared: speechLike(seconds: 3.9999), original: nil) { _ in
+            shortCalls += 1
+            return ""
+        }
+        #expect(tooShort == "")
+        #expect(shortCalls == 1)
+
+        // Exact 4-second threshold (64,000 samples) with no 300ms silence anywhere (1 quiet frame every
+        // 8 frames sets roomFloor = 0 while every 15-frame window has speech) and a quieter speech valley
+        // around 1.4s (19,200..<25,600, off midpoint 32,000): proves both `>= 64_000` and `force: true`.
+        var continuous = [Float](repeating: 0, count: 64_000)
+        for index in 0..<64_000 {
+            let frame = index / SpeechSegmenter.frameLength
+            if frame.isMultiple(of: 8) {
+                continuous[index] = 0
+            } else {
+                let amp: Float = (19_200..<25_600).contains(index) ? 0.15 : 0.45
+                continuous[index] = amp * sin(Float(index) * 0.2)
+            }
+        }
+        var seenContinuous: [[Float]] = []
+        let continuousRecovered = try CanaryModel.recoverEmptyDecode(prepared: continuous, original: nil) { samples in
+            seenContinuous.append(samples)
+            if seenContinuous.count == 1 { return "" }
+            return seenContinuous.count == 2 ? "first" : "second"
+        }
+        #expect(continuousRecovered == "first second")
+        #expect(seenContinuous.count == 3)
+        // Valley is centered at 22,400 (< midpoint 32,000), proving force: true found the valley instead of falling back to 32,000.
+        #expect(seenContinuous[1].count < 28_000)
+        #expect(seenContinuous[1].count + seenContinuous[2].count == 64_000)
+
+        // Unenhanced recovery (original == nil) passes raw halves without clamping (> 0.98 preserved).
+        var rawOver = [Float](repeating: 0, count: 64_000)
+        for index in 0..<24_000 { rawOver[index] = 0.3 * sin(Float(index) * 0.2) }
+        rawOver[1_000] = 1.15
+        for index in 40_000..<64_000 { rawOver[index] = 0.3 * sin(Float(index) * 0.2) }
+        var seenRaw: [[Float]] = []
+        let rawRecovered = try CanaryModel.recoverEmptyDecode(prepared: rawOver, original: nil) { samples in
+            seenRaw.append(samples)
+            if seenRaw.count == 1 { return "" }
+            return "ok"
+        }
+        #expect(rawRecovered == "ok ok")
+        #expect(seenRaw.count == 3)
+        #expect(seenRaw[1].contains(1.15))
+
+        // Enhanced recovery (original != nil): trimmed prepared < 4s still recovers because original >= 4s,
+        // gates each half on raw speech (silent half skipped), clamps non-finite/overs to 0.98, and tolerates half error.
+        var rawOriginal = [Float](repeating: 0, count: 80_000)
+        for index in 4_000..<20_000 { rawOriginal[index] = 0.03 * sin(Float(index) * 0.2) }
+        rawOriginal[4_500] = .nan
+        rawOriginal[4_501] = 1.5
+        // Second half (40_000..<80_000) is silent -> skipped by raw containsSpeech gate.
+        let trimmedPrepared = [Float](repeating: 0.2, count: 24_000)
+        var seenEnhanced: [[Float]] = []
+        let enhancedRecovered = try CanaryModel.recoverEmptyDecode(prepared: trimmedPrepared, original: rawOriginal) { samples in
+            seenEnhanced.append(samples)
+            if seenEnhanced.count == 1 { return "" }
+            return "recovered"
+        }
+        #expect(enhancedRecovered == "recovered")
+        // Only the speech first half was decoded (silent second half skipped).
+        try #require(seenEnhanced.count == 2)
+        #expect(seenEnhanced[1].allSatisfy { $0.isFinite })
+        #expect((seenEnhanced[1].map(abs).max() ?? 0) <= Float(SpeechSegmenter.peakCeiling))
+        #expect(seenEnhanced[1][4_500] == 0)
+        #expect(seenEnhanced[1][4_501] == Float(SpeechSegmenter.peakCeiling))
+
+        // If one recovery half throws, the other half's text is still returned without stray spaces.
+        var halfAttempt = 0
+        let partialRecovery = try CanaryModel.recoverEmptyDecode(prepared: rawOver, original: nil) { _ in
+            halfAttempt += 1
+            if halfAttempt == 1 { return "" }
+            if halfAttempt == 2 { throw CanaryError.missingOutput }
+            return "tail"
+        }
+        #expect(partialRecovery == "tail")
     }
 }

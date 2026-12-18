@@ -3,7 +3,7 @@ import Foundation
 
 protocol CanaryDecoding: Sendable {
     var windowSamples: Int { get async }
-    func transcribe(_ samples: [Float], language: String) async throws -> String
+    func transcribe(_ samples: [Float], language: String, original: [Float]?) async throws -> String
 }
 
 /// Owns the loaded Canary model. Core ML predictions run on this actor, one window at a time.
@@ -23,9 +23,9 @@ actor CanaryEngine: CanaryDecoding {
         model = nil
     }
 
-    func transcribe(_ samples: [Float], language: String) throws -> String {
+    func transcribe(_ samples: [Float], language: String, original: [Float]? = nil) throws -> String {
         guard let model else { throw ParakeetError.notLoaded }
-        return try model.transcribeRecovering(samples, language: language)
+        return try model.transcribeRecovering(samples, language: language, original: original)
     }
 }
 
@@ -41,6 +41,7 @@ struct CanaryTranscriber: Transcriber {
 
     func transcribe(_ audio: AudioBufferSequence, request: TranscriptionRequest) async throws -> String {
         let locale = request.locale
+        let enhance = request.enhanceBatchAudio
         guard let language = SpeechEngine.languageCode(for: locale.identifier),
               CanaryModel.languages.contains(language) else { throw CanaryError.unsupportedLanguage }
         let window = await decoder.windowSamples
@@ -50,29 +51,29 @@ struct CanaryTranscriber: Transcriber {
         for try await buffer in audio {
             try Task.checkCancellation()
             Self.append(try converter.convert(buffer), to: &pending)
-            try await decodeFullWindows(&pending, window: window, language: language, into: &texts)
+            try await decodeFullWindows(&pending, window: window, language: language, enhance: enhance, into: &texts)
         }
         for buffer in try converter.finish() {
             Self.append(buffer, to: &pending)
         }
-        try await decodeFullWindows(&pending, window: window, language: language, into: &texts)
+        try await decodeFullWindows(&pending, window: window, language: language, enhance: enhance, into: &texts)
         try Task.checkCancellation()
-        texts.append(try await decode(pending, language: language))
+        texts.append(try await decode(pending, language: language, enhance: enhance))
         return texts.filter { $0.isEmpty == false }.joined(separator: " ")
     }
 
-    private func decodeFullWindows(_ pending: inout [Float], window: Int, language: String, into texts: inout [String]) async throws {
+    private func decodeFullWindows(_ pending: inout [Float], window: Int, language: String, enhance: Bool, into texts: inout [String]) async throws {
         while pending.count > window {
             let piece = Array(pending[..<window])
             let cut = SpeechSegmenter.pauseCut(in: piece, search: Self.pauseSearch, force: true) ?? window
-            texts.append(try await decode(Array(pending[..<cut]), language: language))
+            texts.append(try await decode(Array(pending[..<cut]), language: language, enhance: enhance))
             pending.removeFirst(cut)
         }
     }
 
-    private func decode(_ samples: [Float], language: String) async throws -> String {
-        guard SpeechSegmenter.containsSpeech(samples) else { return "" }
-        return try await decoder.transcribe(samples, language: language)
+    private func decode(_ samples: [Float], language: String, enhance: Bool) async throws -> String {
+        guard let prepared = SpeechSegmenter.samplesForDecode(samples, enhance: enhance) else { return "" }
+        return try await decoder.transcribe(prepared, language: language, original: enhance ? samples : nil)
     }
 
     private static func append(_ buffer: AVAudioPCMBuffer, to samples: inout [Float]) {

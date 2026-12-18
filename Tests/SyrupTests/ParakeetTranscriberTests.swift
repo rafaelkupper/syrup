@@ -74,6 +74,85 @@ struct ParakeetTranscriberTests {
         #expect(try #require(await decoder.segments.first).count >= speechEnd)
     }
 
+    @Test func enhanceBatchAudioTrimsSilenceBoostsQuietSpeechAndPadsShortOutput() async throws {
+        // 1s silence + 0.2s quiet speech + 1s silence -> trims to 0.2s + margins? Actually 0.2s + 0.5s = 0.7s;
+        // also test a clip shorter than shortestDecode (0.2s quiet speech with no margins) so padding runs after enhance.
+        let quietWord: [Float] = (0..<3_200).map { 0.015 * sin(Float($0) * 0.15) }
+        let paddedSilence = [Float](repeating: 0, count: 16_000) + quietWord + [Float](repeating: 0, count: 16_000)
+
+        let rawDecoder = SegmentRecorder()
+        _ = try await ParakeetTranscriber(decoder: rawDecoder).transcribe(
+            try stream(paddedSilence),
+            request: TranscriptionRequest(locale: Locale(identifier: "en-US"), enhanceBatchAudio: false)
+        )
+        let rawSegment = try #require(await rawDecoder.segments.first)
+        #expect(rawSegment == paddedSilence)
+
+        let enhancedDecoder = SegmentRecorder()
+        let text = try await ParakeetTranscriber(decoder: enhancedDecoder).transcribe(
+            try stream(paddedSilence),
+            request: TranscriptionRequest(locale: Locale(identifier: "en-US"), enhanceBatchAudio: true)
+        )
+        #expect(text == "segment 1")
+        let enhancedSegment = try #require(await enhancedDecoder.segments.first)
+        #expect(enhancedSegment.count < paddedSilence.count)
+        let rawPeak = rawSegment.map(abs).max() ?? 0
+        let enhancedPeak = enhancedSegment.map(abs).max() ?? 0
+        #expect(enhancedPeak > rawPeak * 4)
+        #expect(enhancedPeak <= Float(SpeechSegmenter.peakCeiling))
+
+        // Very short quiet clip (< shortestDecode) is padded to shortestDecode after enhancement.
+        let shortQuiet = [Float](repeating: 0, count: 640) + (0..<2_560).map { 0.015 * sin(Float($0) * 0.15) }
+        let shortDecoder = SegmentRecorder()
+        _ = try await ParakeetTranscriber(decoder: shortDecoder).transcribe(
+            try stream(shortQuiet),
+            request: TranscriptionRequest(locale: Locale(identifier: "en-US"), enhanceBatchAudio: true)
+        )
+        let shortSegment = try #require(await shortDecoder.segments.first)
+        #expect(shortSegment.count == ParakeetTranscriber.shortestDecode)
+        #expect(shortSegment.dropFirst(shortQuiet.count).allSatisfy { $0 == 0 })
+        #expect((shortSegment.prefix(shortQuiet.count).map(abs).max() ?? 0) > 0.06)
+
+        // Noise-only press with enhanceBatchAudio: true is still gated out before decode.
+        let noiseDecoder = SegmentRecorder()
+        let silentText = try await ParakeetTranscriber(decoder: noiseDecoder).transcribe(
+            try stream(noise(16_000, level: 0.004)),
+            request: TranscriptionRequest(locale: Locale(identifier: "en-US"), enhanceBatchAudio: true)
+        )
+        #expect(silentText.isEmpty)
+        #expect(await noiseDecoder.segments.isEmpty)
+    }
+
+    @Test func enhanceBatchAudioAppliesToCutSegmentsAsWellAsFinalSegment() async throws {
+        let decoder = SegmentRecorder()
+        let transcriber = ParakeetTranscriber(
+            decoder: decoder,
+            wholeDecodeLimit: ParakeetTranscriber.samples(milliseconds: 2_000),
+            pauseSearch: ParakeetTranscriber.samples(milliseconds: 500)
+        )
+        // Segment 1 (0..2s): 0.8s silence + 0.6s quiet speech + 0.6s silence (cut inside trailing pause)
+        // Segment 2 (2..3.6s): 0.6s silence + 0.4s quiet speech + 0.6s silence
+        let quiet: (Int) -> [Float] = { count in (0..<count).map { 0.015 * sin(Float($0) * 0.15) } }
+        let samples = [Float](repeating: 0, count: 12_800)
+            + quiet(9_600)
+            + [Float](repeating: 0, count: 19_200)
+            + quiet(6_400)
+            + [Float](repeating: 0, count: 9_600)
+
+        let text = try await transcriber.transcribe(
+            try stream(samples),
+            request: TranscriptionRequest(locale: Locale(identifier: "en-US"), enhanceBatchAudio: true)
+        )
+        #expect(text == "segment 1 segment 2")
+        let segments = await decoder.segments
+        #expect(segments.count == 2)
+        for segment in segments {
+            let peak = segment.map(abs).max() ?? 0
+            #expect(peak > 0.06)
+            #expect(peak <= Float(SpeechSegmenter.peakCeiling))
+        }
+    }
+
     private func segmentLengths(_ samples: [Float]) async throws -> [Int] {
         let decoder = SegmentRecorder()
         _ = try await ParakeetTranscriber(decoder: decoder)

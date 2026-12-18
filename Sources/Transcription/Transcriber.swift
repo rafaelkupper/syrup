@@ -12,6 +12,9 @@ struct TranscriptionRequest: Sendable {
     /// Lets an engine trade some accuracy for latency. Apple's SpeechTranscriber honors it; engines
     /// without such a mode ignore it.
     var preferFastResults = false
+    /// Boosts quiet speech and trims outer silence in memory for batch downloaded models.
+    /// Apple speech and streaming models ignore it.
+    var enhanceBatchAudio = false
 }
 
 protocol Transcriber: Sendable {

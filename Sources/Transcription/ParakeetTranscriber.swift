@@ -32,6 +32,7 @@ struct ParakeetTranscriber: Transcriber {
     func transcribe(_ audio: AudioBufferSequence, request: TranscriptionRequest) async throws -> String {
         let locale = request.locale
         let languageCode = SpeechEngine.languageCode(for: locale.identifier)
+        let enhance = request.enhanceBatchAudio
         var converter = AnalyzerAudioConverter(targetFormat: Self.format)
         var pending: [Float] = []
         pending.reserveCapacity(longestDecode + 8_192)
@@ -41,7 +42,7 @@ struct ParakeetTranscriber: Transcriber {
             Self.append(try converter.convert(buffer), to: &pending)
             if pending.count >= wholeDecodeLimit,
                let cut = pauseCut(in: pending, force: pending.count >= longestDecode) {
-                texts.append(try await decode(Array(pending[..<cut]), languageCode: languageCode))
+                texts.append(try await decode(Array(pending[..<cut]), languageCode: languageCode, enhance: enhance))
                 pending.removeFirst(cut)
             }
         }
@@ -49,19 +50,14 @@ struct ParakeetTranscriber: Transcriber {
             Self.append(buffer, to: &pending)
         }
         try Task.checkCancellation()
-        texts.append(try await decode(pending, languageCode: languageCode))
+        texts.append(try await decode(pending, languageCode: languageCode, enhance: enhance))
         return texts.filter { $0.isEmpty == false }.joined(separator: " ")
     }
 
-    private func decode(_ samples: [Float], languageCode: String?) async throws -> String {
-        guard Self.containsSpeech(samples) else { return "" }
+    private func decode(_ samples: [Float], languageCode: String?, enhance: Bool) async throws -> String {
+        guard let samples = SpeechSegmenter.samplesForDecode(samples, enhance: enhance) else { return "" }
         let padding = Self.shortestDecode - samples.count
         return try await decoder.transcribe(padding > 0 ? samples + repeatElement(0, count: padding) : samples, languageCode: languageCode)
-    }
-
-    /// Parakeet invents short words such as "Yeah." for audio without speech.
-    private static func containsSpeech(_ samples: [Float]) -> Bool {
-        SpeechSegmenter.containsSpeech(samples)
     }
 
     /// Each Parakeet decode ends its text as a finished sentence, so a cut mid-sentence adds a
