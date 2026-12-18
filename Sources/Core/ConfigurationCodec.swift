@@ -1,0 +1,570 @@
+import Foundation
+
+/// Symmetric JSON codec for portable Syrup configurations with bounded reads,
+/// header-first version probing, and raw-transport pre-normalization validation.
+enum ConfigurationCodec {
+    static let maximumBytes = 4_194_304
+    static let maximumWorkflows = 500
+    static let maximumAppRoutes = 2_000
+    static let maximumProfiles = ProviderProfileList.maximumProfiles
+    static let maximumGlossaryTerms = 5_000
+    static let maximumReplacements = 5_000
+    static let maximumWorkflowCorrections = 5_000
+    static let maximumMishearings = 20_000
+
+    static func encode(
+        _ configuration: PortableConfiguration,
+        maximumBytes: Int = maximumBytes
+    ) throws -> Data {
+        guard configuration.format == PortableConfiguration.formatIdentifier,
+              configuration.schemaVersion == PortableConfiguration.currentSchemaVersion
+        else {
+            throw ConfigurationCodecError.invalidDocument
+        }
+        try validateCounts(
+            workflowCount: configuration.workflowList.workflows.count,
+            appRouteCount: configuration.workflowList.appRouting.count,
+            profileCount: configuration.providerProfiles.profiles.count,
+            termCount: configuration.glossaryList.terms.count,
+            replacementCount: configuration.replacementList.replacements.count,
+            workflowCorrectionCount: configuration.workflowList.workflows.reduce(0) { $0 + $1.corrections.count },
+            mishearingCount: configuration.glossaryList.terms.reduce(0) { $0 + $1.mishearings.count }
+        )
+        try validate(
+            workflowVersion: configuration.workflowList.version,
+            workflows: configuration.workflowList.workflows,
+            activeWorkflowID: configuration.workflowList.activeWorkflowID,
+            appRouting: configuration.workflowList.appRouting,
+            glossaryVersion: configuration.glossaryList.version,
+            terms: configuration.glossaryList.terms,
+            replacementVersion: configuration.replacementList.version,
+            replacements: configuration.replacementList.replacements,
+            profileVersion: configuration.providerProfiles.version,
+            profiles: configuration.providerProfiles.profiles,
+            preferences: configuration.preferences
+        )
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data: Data
+        do {
+            data = try encoder.encode(configuration)
+        } catch {
+            throw ConfigurationCodecError.invalidDocument
+        }
+        guard data.count <= maximumBytes else {
+            throw ConfigurationCodecError.tooLarge
+        }
+        return data
+    }
+
+    static func decode(
+        fileAt url: URL,
+        maximumBytes: Int = maximumBytes
+    ) throws -> PortableConfiguration {
+        let values: URLResourceValues
+        do {
+            values = try url.resourceValues(forKeys: [.isRegularFileKey])
+        } catch {
+            throw ConfigurationCodecError.unreadableFile
+        }
+        guard values.isRegularFile == true else {
+            throw ConfigurationCodecError.unreadableFile
+        }
+
+        let handle: FileHandle
+        do {
+            handle = try FileHandle(forReadingFrom: url)
+        } catch {
+            throw ConfigurationCodecError.unreadableFile
+        }
+        defer { try? handle.close() }
+
+        let data: Data
+        do {
+            data = try handle.read(upToCount: maximumBytes + 1) ?? Data()
+        } catch {
+            throw ConfigurationCodecError.unreadableFile
+        }
+        return try decode(data, maximumBytes: maximumBytes)
+    }
+
+    static func decode(
+        _ data: Data,
+        maximumBytes: Int = maximumBytes
+    ) throws -> PortableConfiguration {
+        guard data.count <= maximumBytes else {
+            throw ConfigurationCodecError.tooLarge
+        }
+
+        try validateHeader(data)
+
+        let raw: RawDocument
+        do {
+            raw = try JSONDecoder().decode(RawDocument.self, from: data)
+        } catch let error as ConfigurationCodecError {
+            throw error
+        } catch {
+            throw ConfigurationCodecError.invalidDocument
+        }
+
+        // Validate counts before building normalized structures so normalizers cannot hide overflow.
+        try validateCounts(
+            workflowCount: raw.workflowList.workflows.count,
+            appRouteCount: raw.workflowList.appRouting.count,
+            profileCount: raw.providerProfiles.profiles.count,
+            termCount: raw.glossaryList.terms.count,
+            replacementCount: raw.replacementList.replacements.count,
+            workflowCorrectionCount: raw.workflowList.workflows.reduce(0) { $0 + ($1.corrections?.count ?? 0) },
+            mishearingCount: raw.glossaryList.terms.reduce(0) { $0 + $1.mishearings.count }
+        )
+
+        let workflows = try raw.workflowList.workflows.map(parseRawWorkflow)
+        try validate(
+            workflowVersion: raw.workflowList.version,
+            workflows: workflows,
+            activeWorkflowID: raw.workflowList.activeWorkflowID,
+            appRouting: raw.workflowList.appRouting,
+            glossaryVersion: raw.glossaryList.version,
+            terms: raw.glossaryList.terms,
+            replacementVersion: raw.replacementList.version,
+            replacements: raw.replacementList.replacements,
+            profileVersion: raw.providerProfiles.version,
+            profiles: raw.providerProfiles.profiles,
+            preferences: raw.preferences
+        )
+
+        var workflowList = WorkflowList(
+            workflows: workflows,
+            activeWorkflowID: raw.workflowList.activeWorkflowID,
+            appRouting: raw.workflowList.appRouting
+        )
+        workflowList.version = raw.workflowList.version
+
+        return PortableConfiguration(
+            workflowList: workflowList,
+            glossaryList: GlossaryList(
+                version: raw.glossaryList.version,
+                terms: raw.glossaryList.terms
+            ),
+            replacementList: ReplacementList(
+                version: raw.replacementList.version,
+                replacements: raw.replacementList.replacements
+            ),
+            providerProfiles: ProviderProfileList(profiles: raw.providerProfiles.profiles),
+            preferences: raw.preferences
+        )
+    }
+
+    // MARK: - Header probing
+
+    private static func validateHeader(_ data: Data) throws {
+        let header: HeaderProbe
+        do {
+            header = try JSONDecoder().decode(HeaderProbe.self, from: data)
+        } catch {
+            throw ConfigurationCodecError.invalidDocument
+        }
+
+        if header.format == nil, header.hasTermsKey {
+            throw ConfigurationCodecError.notAConfigurationFile
+        }
+        guard header.format == PortableConfiguration.formatIdentifier else {
+            throw ConfigurationCodecError.invalidDocument
+        }
+        guard let schemaVersion = header.schemaVersion, schemaVersion >= 1 else {
+            throw ConfigurationCodecError.invalidDocument
+        }
+        if schemaVersion > PortableConfiguration.currentSchemaVersion {
+            throw ConfigurationCodecError.newerVersion
+        }
+        if let workflowVersion = header.workflowListVersion, workflowVersion > WorkflowList.currentVersion {
+            throw ConfigurationCodecError.newerVersion
+        }
+        if let glossaryVersion = header.glossaryListVersion, glossaryVersion > GlossaryList.currentVersion {
+            throw ConfigurationCodecError.newerVersion
+        }
+        if let replacementVersion = header.replacementListVersion,
+           replacementVersion > ReplacementList.currentVersion {
+            throw ConfigurationCodecError.newerVersion
+        }
+        if let profilesVersion = header.providerProfilesVersion,
+           profilesVersion > ProviderProfileList.currentVersion {
+            throw ConfigurationCodecError.newerVersion
+        }
+    }
+
+    // MARK: - Raw workflow parsing
+
+    private static func parseRawWorkflow(_ raw: RawWorkflow) throws -> Workflow {
+        let kind: WorkflowKind
+        switch raw.kind {
+        case .translation(let targetLanguage, let rawTone, let customToneText):
+            guard let tonePreset = TonePreset(rawValue: rawTone) else {
+                throw ConfigurationCodecError.invalidDocument
+            }
+            kind = .translation(
+                targetLanguage: targetLanguage,
+                tonePreset: tonePreset,
+                customToneText: customToneText
+            )
+        case .polish(let rawIntensity, let rawTone, let customToneText):
+            guard let tonePreset = TonePreset(rawValue: rawTone) else {
+                throw ConfigurationCodecError.invalidDocument
+            }
+            let intensity: PolishIntensity
+            if let rawIntensity {
+                guard let parsed = PolishIntensity(rawValue: rawIntensity) else {
+                    throw ConfigurationCodecError.invalidDocument
+                }
+                intensity = parsed
+            } else {
+                intensity = .standard
+            }
+            kind = .polish(
+                intensity: intensity,
+                tonePreset: tonePreset,
+                customToneText: customToneText
+            )
+        case .custom(let instruction, let enforceOutputContract):
+            kind = .custom(instruction: instruction, enforceOutputContract: enforceOutputContract)
+        case .transcribeOnly(let cleanup, let spokenSymbols):
+            kind = .transcribeOnly(cleanup: cleanup, spokenSymbols: spokenSymbols ?? false)
+        }
+
+        let provider: TranslationProvider?
+        if let rawProvider = raw.translationProvider {
+            guard let parsed = TranslationProvider(rawValue: rawProvider) else {
+                throw ConfigurationCodecError.invalidDocument
+            }
+            provider = parsed
+        } else {
+            provider = nil
+        }
+
+        let input: WorkflowInput
+        if let rawInput = raw.input {
+            guard let parsed = WorkflowInput(rawValue: rawInput) else {
+                throw ConfigurationCodecError.invalidDocument
+            }
+            input = parsed
+        } else {
+            input = .voice
+        }
+
+        let includeSelectionContext = raw.includeSelectionContext ?? false
+
+        let speechEngine: SpeechEngine
+        if let rawEngine = raw.speechEngine {
+            guard let parsed = SpeechEngine(rawValue: rawEngine) else {
+                throw ConfigurationCodecError.invalidDocument
+            }
+            speechEngine = parsed
+        } else {
+            speechEngine = .apple
+        }
+
+        let deliveryOverride: WorkflowDeliveryOverride
+        if let rawDelivery = raw.deliveryOverride {
+            guard let parsed = WorkflowDeliveryOverride(rawValue: rawDelivery) else {
+                throw ConfigurationCodecError.invalidDocument
+            }
+            deliveryOverride = parsed
+        } else {
+            deliveryOverride = .inherit
+        }
+
+        if kind.isTranscribeOnly {
+            guard input == .voice,
+                  includeSelectionContext == false,
+                  provider == nil
+            else {
+                throw ConfigurationCodecError.invalidDocument
+            }
+        }
+
+        if raw.openAIProfileID != nil {
+            guard provider == .openAICompatible else {
+                throw ConfigurationCodecError.invalidDocument
+            }
+        }
+
+        guard speechEngine.supports(localeID: raw.dictationLocaleID) else {
+            throw ConfigurationCodecError.invalidDocument
+        }
+
+        return Workflow(
+            id: raw.id,
+            name: raw.name,
+            kind: kind,
+            dictationLocaleID: raw.dictationLocaleID,
+            translationProvider: provider,
+            openAIProfileID: raw.openAIProfileID,
+            input: input,
+            includeSelectionContext: includeSelectionContext,
+            speechEngine: speechEngine,
+            corrections: raw.corrections ?? [],
+            deliveryOverride: deliveryOverride
+        )
+    }
+
+    // MARK: - Symmetric validation
+
+    private static func validateCounts(
+        workflowCount: Int,
+        appRouteCount: Int,
+        profileCount: Int,
+        termCount: Int,
+        replacementCount: Int,
+        workflowCorrectionCount: Int,
+        mishearingCount: Int
+    ) throws {
+        guard workflowCount <= maximumWorkflows,
+              appRouteCount <= maximumAppRoutes,
+              profileCount <= maximumProfiles,
+              termCount <= maximumGlossaryTerms,
+              replacementCount <= maximumReplacements,
+              workflowCorrectionCount <= maximumWorkflowCorrections,
+              mishearingCount <= maximumMishearings
+        else {
+            throw ConfigurationCodecError.tooManyRecords
+        }
+    }
+
+    private static func validate(
+        workflowVersion: Int,
+        workflows: [Workflow],
+        activeWorkflowID: UUID,
+        appRouting: [String: UUID],
+        glossaryVersion: Int,
+        terms: [GlossaryTerm],
+        replacementVersion: Int,
+        replacements: [Correction],
+        profileVersion: Int,
+        profiles: [ProviderProfile],
+        preferences: PortablePreferences
+    ) throws {
+        guard workflows.isEmpty == false,
+              workflowVersion >= WorkflowList.baseVersion,
+              workflowVersion <= WorkflowList.currentVersion,
+              workflowVersion >= WorkflowList.requiredVersion(for: workflows),
+              glossaryVersion == GlossaryList.currentVersion,
+              replacementVersion == ReplacementList.currentVersion,
+              profileVersion == ProviderProfileList.currentVersion
+        else {
+            throw ConfigurationCodecError.invalidDocument
+        }
+
+        var profileIDs: Set<UUID> = []
+        for profile in profiles {
+            guard profileIDs.insert(profile.id).inserted,
+                  profile.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            else {
+                throw ConfigurationCodecError.invalidDocument
+            }
+            guard OpenAIEndpoint.isValidEndpointURL(profile.baseURL),
+                  profile.modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            else {
+                throw ConfigurationCodecError.invalidEndpoint
+            }
+        }
+
+        var workflowIDs: Set<UUID> = []
+        for workflow in workflows {
+            guard workflowIDs.insert(workflow.id).inserted,
+                  workflow.dictationLocaleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            else {
+                throw ConfigurationCodecError.invalidDocument
+            }
+            if let profileID = workflow.openAIProfileID {
+                guard workflow.translationProvider == .openAICompatible,
+                      profileIDs.contains(profileID)
+                else {
+                    throw ConfigurationCodecError.invalidDocument
+                }
+            }
+        }
+
+        guard workflowIDs.contains(activeWorkflowID) else {
+            throw ConfigurationCodecError.invalidDocument
+        }
+        for (bundleID, workflowID) in appRouting {
+            guard bundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+                  workflowIDs.contains(workflowID)
+            else {
+                throw ConfigurationCodecError.invalidDocument
+            }
+        }
+
+        var termIDs: Set<UUID> = []
+        for term in terms {
+            guard termIDs.insert(term.id).inserted else {
+                throw ConfigurationCodecError.invalidDocument
+            }
+        }
+        let normalizedGlossary = GlossaryList(version: GlossaryList.currentVersion, terms: terms)
+        guard normalizedGlossary.terms == terms else {
+            throw ConfigurationCodecError.invalidDocument
+        }
+
+        try validatePreferences(preferences)
+    }
+
+    private static func validatePreferences(_ preferences: PortablePreferences) throws {
+        guard PortablePreferences.validHotkeyModes.contains(preferences.hotkeyMode),
+              TranslationProvider(rawValue: preferences.translationProvider) != nil,
+              TonePreset(rawValue: preferences.tonePreset) != nil,
+              PortablePreferences.validSuccessSounds.contains(preferences.successSound),
+              PortablePreferences.isValidCLIModel(preferences.codexModel),
+              PortablePreferences.isValidCLIModel(preferences.claudeModel),
+              preferences.soundVolume.isFinite,
+              preferences.soundVolume >= 0.0,
+              preferences.soundVolume <= 1.0,
+              preferences.maximumRecordingDurationSeconds >= PortablePreferences.minimumRecordingDurationSeconds,
+              preferences.maximumRecordingDurationSeconds <= PortablePreferences.maximumRecordingDurationSeconds
+        else {
+            throw ConfigurationCodecError.invalidDocument
+        }
+
+        guard OpenAIEndpoint.isValidEndpointURL(preferences.baseURL),
+              preferences.modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        else {
+            throw ConfigurationCodecError.invalidEndpoint
+        }
+    }
+
+    // MARK: - Raw transport models
+
+    private struct HeaderProbe: Decodable {
+        let format: String?
+        let schemaVersion: Int?
+        let hasTermsKey: Bool
+        let workflowListVersion: Int?
+        let glossaryListVersion: Int?
+        let replacementListVersion: Int?
+        let providerProfilesVersion: Int?
+
+        private enum CodingKeys: String, CodingKey {
+            case format
+            case schemaVersion
+            case terms
+            case workflowList
+            case glossaryList
+            case replacementList
+            case providerProfiles
+        }
+
+        private enum VersionKeys: String, CodingKey {
+            case version
+        }
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            format = try? container.decodeIfPresent(String.self, forKey: .format)
+            schemaVersion = try? container.decodeIfPresent(Int.self, forKey: .schemaVersion)
+            hasTermsKey = container.contains(.terms)
+            workflowListVersion = Self.decodeVersion(in: container, forKey: .workflowList)
+            glossaryListVersion = Self.decodeVersion(in: container, forKey: .glossaryList)
+            replacementListVersion = Self.decodeVersion(in: container, forKey: .replacementList)
+            providerProfilesVersion = Self.decodeVersion(in: container, forKey: .providerProfiles)
+        }
+
+        private static func decodeVersion(
+            in container: KeyedDecodingContainer<CodingKeys>,
+            forKey key: CodingKeys
+        ) -> Int? {
+            guard let nested = try? container.nestedContainer(keyedBy: VersionKeys.self, forKey: key) else {
+                return nil
+            }
+            return try? nested.decodeIfPresent(Int.self, forKey: .version)
+        }
+    }
+
+    private struct RawDocument: Decodable {
+        let workflowList: RawWorkflowList
+        let glossaryList: RawGlossaryList
+        let replacementList: RawReplacementList
+        let providerProfiles: RawProviderProfileList
+        let preferences: PortablePreferences
+    }
+
+    private struct RawWorkflowList: Decodable {
+        let version: Int
+        let workflows: [RawWorkflow]
+        let appRouting: [String: UUID]
+        let activeWorkflowID: UUID
+    }
+
+    private struct RawWorkflow: Decodable {
+        let id: UUID
+        let name: String
+        let kind: RawWorkflowKind
+        let dictationLocaleID: String
+        let translationProvider: String?
+        let openAIProfileID: UUID?
+        let input: String?
+        let includeSelectionContext: Bool?
+        let speechEngine: String?
+        let corrections: [Correction]?
+        let deliveryOverride: String?
+    }
+
+    private enum RawWorkflowKind: Decodable {
+        case translation(targetLanguage: String, tonePreset: String, customToneText: String)
+        case polish(intensity: String?, tonePreset: String, customToneText: String)
+        case custom(instruction: String, enforceOutputContract: Bool)
+        case transcribeOnly(cleanup: Bool, spokenSymbols: Bool?)
+
+        private enum CodingKeys: String, CodingKey { case translation, polish, custom, transcribeOnly }
+        private enum OptionKeys: String, CodingKey {
+            case targetLanguage, intensity, tonePreset, customToneText, instruction, enforceOutputContract, cleanup, spokenSymbols
+        }
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            guard container.allKeys.count == 1, let key = container.allKeys.first else {
+                throw ConfigurationCodecError.invalidDocument
+            }
+            let options = try container.nestedContainer(keyedBy: OptionKeys.self, forKey: key)
+            switch key {
+            case .translation:
+                self = .translation(
+                    targetLanguage: try options.decode(String.self, forKey: .targetLanguage),
+                    tonePreset: try options.decode(String.self, forKey: .tonePreset),
+                    customToneText: try options.decode(String.self, forKey: .customToneText)
+                )
+            case .polish:
+                self = .polish(
+                    intensity: try options.decodeIfPresent(String.self, forKey: .intensity),
+                    tonePreset: try options.decode(String.self, forKey: .tonePreset),
+                    customToneText: try options.decode(String.self, forKey: .customToneText)
+                )
+            case .custom:
+                self = .custom(
+                    instruction: try options.decode(String.self, forKey: .instruction),
+                    enforceOutputContract: try options.decode(Bool.self, forKey: .enforceOutputContract)
+                )
+            case .transcribeOnly:
+                self = .transcribeOnly(
+                    cleanup: try options.decode(Bool.self, forKey: .cleanup),
+                    spokenSymbols: try options.decodeIfPresent(Bool.self, forKey: .spokenSymbols)
+                )
+            }
+        }
+    }
+
+    private struct RawGlossaryList: Decodable {
+        let version: Int
+        let terms: [GlossaryTerm]
+    }
+
+    private struct RawReplacementList: Decodable {
+        let version: Int
+        let replacements: [Correction]
+    }
+
+    private struct RawProviderProfileList: Decodable {
+        let version: Int
+        let profiles: [ProviderProfile]
+    }
+}
