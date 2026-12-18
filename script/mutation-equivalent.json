@@ -140,6 +140,16 @@
       "before": "isShowingSuccess = false",
       "after": "}",
       "reason": "In clearSuccess. Only the flash task calls it, after checking it was not cancelled, and the other two writers of flashTask (showSuccess and cancelSuccess) cancel the old task first, on the main actor. So when clearSuccess runs, flashTask is the finishing task itself. Keeping its handle only delays releasing it: showSuccess cancels and replaces it, and cancelSuccess cancels a finished task, which does nothing."
+    },
+    {
+      "file": "Sources/Transcription/ParakeetTranscriber.swift",
+      "scope": "struct ParakeetTranscriber: Transcriber > func transcribe(_ audio: AudioBufferSequence, request: TranscriptionRequest) async throws -> String",
+      "original": "pending.reserveCapacity(longestDecode + 8_192)",
+      "mutated": "",
+      "occurrence": 1,
+      "before": "var pending: [Float] = []",
+      "after": "var texts: [String] = []",
+      "reason": "In ParakeetTranscriber.transcribe. Array.reserveCapacity only pre-allocates backing storage to reduce reallocations while appending PCM samples; removing it leaves the sequence of buffered samples, segmentation boundaries, and returned transcript identical."
     }
   ]
 }

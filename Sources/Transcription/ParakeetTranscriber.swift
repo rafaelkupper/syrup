@@ -11,14 +11,22 @@ struct ParakeetTranscriber: Transcriber {
     static let sampleRate = 16_000
     static let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(sampleRate), channels: 1, interleaved: false)!
     static let shortestDecode = samples(milliseconds: 500)
-    private static let wholeDecodeLimit = samples(milliseconds: 60_000)
-    private static let pauseSearch = samples(milliseconds: 15_000)
-    private static let longestDecode = wholeDecodeLimit + pauseSearch
+    static let defaultWholeDecodeLimit = samples(milliseconds: 60_000)
+    static let defaultPauseSearch = samples(milliseconds: 15_000)
 
     private let decoder: any ParakeetDecoding
+    private let wholeDecodeLimit: Int
+    private let pauseSearch: Int
+    private var longestDecode: Int { wholeDecodeLimit + pauseSearch }
 
-    init(decoder: any ParakeetDecoding) {
+    init(
+        decoder: any ParakeetDecoding,
+        wholeDecodeLimit: Int = ParakeetTranscriber.defaultWholeDecodeLimit,
+        pauseSearch: Int = ParakeetTranscriber.defaultPauseSearch
+    ) {
         self.decoder = decoder
+        self.wholeDecodeLimit = wholeDecodeLimit
+        self.pauseSearch = pauseSearch
     }
 
     func transcribe(_ audio: AudioBufferSequence, request: TranscriptionRequest) async throws -> String {
@@ -26,13 +34,13 @@ struct ParakeetTranscriber: Transcriber {
         let languageCode = SpeechEngine.languageCode(for: locale.identifier)
         var converter = AnalyzerAudioConverter(targetFormat: Self.format)
         var pending: [Float] = []
-        pending.reserveCapacity(Self.longestDecode + 8_192)
+        pending.reserveCapacity(longestDecode + 8_192)
         var texts: [String] = []
         for try await buffer in audio {
             try Task.checkCancellation()
             Self.append(try converter.convert(buffer), to: &pending)
-            if pending.count >= Self.wholeDecodeLimit,
-               let cut = Self.pauseCut(in: pending, force: pending.count >= Self.longestDecode) {
+            if pending.count >= wholeDecodeLimit,
+               let cut = pauseCut(in: pending, force: pending.count >= longestDecode) {
                 texts.append(try await decode(Array(pending[..<cut]), languageCode: languageCode))
                 pending.removeFirst(cut)
             }
@@ -58,11 +66,11 @@ struct ParakeetTranscriber: Transcriber {
 
     /// Each Parakeet decode ends its text as a finished sentence, so a cut mid-sentence adds a
     /// false period and capital.
-    private static func pauseCut(in samples: [Float], force: Bool) -> Int? {
+    private func pauseCut(in samples: [Float], force: Bool) -> Int? {
         SpeechSegmenter.pauseCut(in: samples, search: pauseSearch, force: force)
     }
 
-    private static func samples(milliseconds: Int) -> Int {
+    static func samples(milliseconds: Int) -> Int {
         sampleRate * milliseconds / 1_000
     }
 

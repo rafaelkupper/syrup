@@ -210,8 +210,12 @@ struct StreamingSpeechTests {
         let builds: [() -> Void] = [
             { _ = SpeechModelCatalog.live(storageDirectory: root) },
             { _ = ParakeetEngine(model: .ultra) },
+            { _ = CohereEngine.makeEngine(model: .transcribe2Nano) },
+            { _ = CohereEngine.makeEngine(model: .transcribe2) },
             { _ = NemotronBackend() },
             { _ = ParakeetUnifiedBackend() },
+            { _ = SenseVoiceEngine.makeEngine() },
+            { _ = ParaformerEngine.makeEngine() },
         ]
         for build in builds {
             AppLogger.mirrorsToConsole = true

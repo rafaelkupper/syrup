@@ -39,9 +39,13 @@ final class SpeechModelCatalog {
         FluidAudioLogging.silence()
         let ultra = ParakeetEngine(model: .ultra)
         let redux = ParakeetEngine(model: .redux)
+        let cohereNano = CohereEngine.makeEngine(model: .transcribe2Nano)
+        let cohere2 = CohereEngine.makeEngine(model: .transcribe2)
         let nemotron = StreamingSpeechEngine(backend: NemotronBackend())
         let unified = StreamingSpeechEngine(backend: ParakeetUnifiedBackend())
         let canary = CanaryEngine()
+        let senseVoice = SenseVoiceEngine.makeEngine()
+        let paraformer = ParaformerEngine.makeEngine()
         let managers: [SpeechEngine: SpeechModelManager] = [
             .parakeetUltra: stagedManager(
                 .parakeetUltra, storageDirectory: storageDirectory,
@@ -56,6 +60,20 @@ final class SpeechModelCatalog {
                 download: { try await ParakeetEngine.download(to: $0, model: .redux, progress: $1) },
                 load: { try await redux.load(from: $0) },
                 unload: { await redux.unload() }
+            ),
+            .cohereTranscribe2Nano: stagedManager(
+                .cohereTranscribe2Nano, storageDirectory: storageDirectory,
+                modelsExist: { CohereEngine.modelsExist(at: $0) },
+                download: { try await CohereEngine.download(to: $0, model: .transcribe2Nano, progress: $1) },
+                load: { try await cohereNano.load(from: $0) },
+                unload: { await cohereNano.unload() }
+            ),
+            .cohereTranscribe2: stagedManager(
+                .cohereTranscribe2, storageDirectory: storageDirectory,
+                modelsExist: { CohereEngine.modelsExist(at: $0) },
+                download: { try await CohereEngine.download(to: $0, model: .transcribe2, progress: $1) },
+                load: { try await cohere2.load(from: $0) },
+                unload: { await cohere2.unload() }
             ),
             .nemotronStreaming: stagedManager(
                 .nemotronStreaming, engine: nemotron, storageDirectory: storageDirectory,
@@ -74,13 +92,35 @@ final class SpeechModelCatalog {
                 load: { try await canary.load(from: $0) },
                 unload: { await canary.unload() }
             ),
+            .senseVoiceSmall: stagedManager(
+                .senseVoiceSmall, storageDirectory: storageDirectory,
+                modelsExist: { SenseVoiceEngine.modelsExist(at: $0) },
+                download: { try await SenseVoiceEngine.download(to: $0, progress: $1) },
+                load: { try await senseVoice.load(from: $0) },
+                unload: { await senseVoice.unload() }
+            ),
+            .paraformerLargeZh: stagedManager(
+                .paraformerLargeZh, storageDirectory: storageDirectory,
+                modelsExist: { ParaformerEngine.modelsExist(at: $0) },
+                download: { try await ParaformerEngine.download(to: $0, progress: $1) },
+                load: { try await paraformer.load(from: $0) },
+                unload: { await paraformer.unload() }
+            ),
         ]
         return SpeechModelCatalog(managers: managers, transcribers: [
             .parakeetUltra: ParakeetTranscriber(decoder: ultra),
             .parakeetRedux: ParakeetTranscriber(decoder: redux),
+            .cohereTranscribe2Nano: ParakeetTranscriber(decoder: cohereNano),
+            .cohereTranscribe2: ParakeetTranscriber(decoder: cohere2),
             .nemotronStreaming: StreamingTranscriber(engine: nemotron),
             .parakeetUnifiedEN: StreamingTranscriber(engine: unified),
             .canaryFlash: CanaryTranscriber(decoder: canary),
+            .senseVoiceSmall: ParakeetTranscriber(decoder: senseVoice),
+            .paraformerLargeZh: ParakeetTranscriber(
+                decoder: paraformer,
+                wholeDecodeLimit: ParaformerEngine.wholeDecodeLimit,
+                pauseSearch: ParaformerEngine.pauseSearch
+            ),
         ])
     }
 

@@ -157,3 +157,60 @@ struct ProviderProfileList: Equatable, Sendable, Codable {
         case profiles
     }
 }
+
+/// One-click starter endpoint for adding a named OpenAI-compatible provider profile.
+/// Presets carry only public base URLs and default model names — never credentials.
+struct ProviderProfilePreset: Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let baseURL: String
+    let modelName: String
+
+    static let builtIn: [ProviderProfilePreset] = [
+        ProviderProfilePreset(
+            id: "groq",
+            name: "Groq",
+            baseURL: "https://api.groq.com/openai/v1",
+            modelName: "llama-3.3-70b-versatile"
+        ),
+        ProviderProfilePreset(
+            id: "cerebras",
+            name: "Cerebras",
+            baseURL: "https://api.cerebras.ai/v1",
+            modelName: "gpt-oss-120b"
+        ),
+        ProviderProfilePreset(
+            id: "openrouter",
+            name: "OpenRouter",
+            baseURL: "https://openrouter.ai/api/v1",
+            modelName: "openai/gpt-4o-mini"
+        ),
+        ProviderProfilePreset(
+            id: "gemini",
+            name: "Google Gemini",
+            baseURL: "https://generativelanguage.googleapis.com/v1beta/openai",
+            modelName: "gemini-2.5-flash"
+        ),
+        ProviderProfilePreset(
+            id: "ollama",
+            name: "Ollama",
+            baseURL: "http://127.0.0.1:11434/v1",
+            modelName: "llama3.2"
+        ),
+        ProviderProfilePreset(
+            id: "lm-studio",
+            name: "LM Studio",
+            baseURL: "http://127.0.0.1:1234/v1",
+            modelName: "local-model"
+        ),
+    ]
+
+    func makeProfile(existing: ProviderProfileList, id: UUID = UUID()) -> ProviderProfile {
+        ProviderProfile(
+            id: id,
+            name: existing.uniqueName(basedOn: name),
+            baseURL: baseURL,
+            modelName: modelName
+        )
+    }
+}

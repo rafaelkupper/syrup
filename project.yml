@@ -9,7 +9,7 @@ packages:
     exactVersion: 2.10.1
   FluidAudio:
     url: https://github.com/FluidInference/FluidAudio
-    exactVersion: 0.18.0
+    exactVersion: 0.18.7
   KeyboardShortcuts:
     url: https://github.com/sindresorhus/KeyboardShortcuts
     exactVersion: 2.4.0

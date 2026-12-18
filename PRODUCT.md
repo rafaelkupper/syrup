@@ -51,7 +51,7 @@ Recipe starts from this Mac's language and creates the first workflow. Choosing 
 | Tone | Translate and Polish workflows: Neutral, Professional, Casual, Friendly, Concise + custom prompt | Neutral |
 | Polish intensity | Polish workflows: Light, Standard, or Heavy same-language cleanup | Standard |
 | Dictation language | Picker over the locales supported by on-device transcription (42 on macOS 26, incl. Português (Brasil) `pt-BR`); switchable in the menu bar dropdown for any Voice workflow | Português (Brasil) `pt-BR` |
-| Speech model | Per Voice workflow: Apple, or an opt-in download: Parakeet Ultra (25 languages, 632 MB), Parakeet Redux (25 languages, 220 MB), Nemotron Streaming 3.5 (28 languages, 640 MB), Parakeet Unified EN 0.6B (English, 595 MB), or Canary 180M Flash (English, German, Spanish, French, 256 MB) | Apple |
+| Speech model | Per Voice workflow: Apple, or an opt-in download: Parakeet Ultra (25 languages, 632 MB), Parakeet Redux (25 languages, 220 MB), Cohere Transcribe 2.0 Nano (14 languages, 510 MB), Cohere Transcribe 2.0 (14 languages, 4.0 GB), Nemotron Streaming 3.5 (28 languages, 640 MB), Parakeet Unified EN 0.6B (English, 595 MB), Canary 180M Flash (English, German, Spanish, French, 256 MB), SenseVoice Small (Chinese, Cantonese, English, Japanese, Korean, 230 MB), or Paraformer Large (Chinese and English, 620 MB) | Apple |
 | Handle self-corrections | Translate and Polish voice runs: "at 3, no wait, 4" becomes "at 4", and hesitation sounds are dropped. Not with Apple On-Device | Off |
 | Follow formatting commands | Translate and Polish voice runs: new line, new paragraph, make a list, numbered list, in quotes, open quote and close quote, period, comma, question mark, exclamation mark, in English and Portuguese. Not with Apple On-Device | Off |
 | Keep usage stats | Word counts, speaking time, and app names for Home, on this Mac only | On |
@@ -217,7 +217,7 @@ In Glossary, a term's check button or **Check All** has a system voice say each 
 
 ## Named OpenAI-compatible provider profiles
 
-In **Models > Provider profiles** (always visible regardless of the default writing provider), you can add named OpenAI-compatible endpoints (up to 100), each with its own name, base URL, model, saved API key, and connection test. Any non-Transcribe workflow can choose a named profile in its AI provider picker (and failed history entries can retry using any current named profile or the default OpenAI-compatible server).
+In **Models > Provider profiles** (always visible regardless of the default writing provider), you can add named OpenAI-compatible endpoints (up to 100) from one-click starter presets (**Groq**, **Cerebras**, **OpenRouter**, **Google Gemini**, **Ollama**, **LM Studio**) or a custom server, each with its own name, base URL, model, saved API key, and connection test. Any non-Transcribe workflow can choose a named profile in its AI provider picker (and failed history entries can retry using any current named profile or the default OpenAI-compatible server).
 
 Named profiles never inherit Debug `.env` overrides, keep their API keys isolated in separate 0600 files in Syrup's local secret store, and fail closed if a referenced profile is missing rather than silently falling back to the default server. Deleting a profile confirms the count of affected workflows, removes its saved API key first, and returns affected workflows to the default OpenAI-compatible server.
 

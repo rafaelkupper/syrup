@@ -75,11 +75,19 @@ struct ProviderProfilesSection: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Add Profile", action: addProfile)
-                    .disabled(
-                        settings.providerProfilesAreEditable == false
-                            || settings.providerProfileList.profiles.count >= ProviderProfileList.maximumProfiles
-                    )
+                Menu("Add Profile") {
+                    ForEach(ProviderProfilePreset.builtIn) { preset in
+                        Button(preset.name) {
+                            addProfile(from: preset)
+                        }
+                    }
+                    Divider()
+                    Button("Custom Server…", action: addCustomProfile)
+                }
+                .disabled(
+                    settings.providerProfilesAreEditable == false
+                        || settings.providerProfileList.profiles.count >= ProviderProfileList.maximumProfiles
+                )
             }
         }
         .onChange(of: settings.configurationImportGeneration) { _, _ in
@@ -161,7 +169,15 @@ struct ProviderProfilesSection: View {
         }
     }
 
-    private func addProfile() {
+    private func addProfile(from preset: ProviderProfilePreset) {
+        deletionErrorMessage = nil
+        let profile = preset.makeProfile(existing: settings.providerProfileList)
+        if settings.addProviderProfile(profile) {
+            expandedProfileIDs.insert(profile.id)
+        }
+    }
+
+    private func addCustomProfile() {
         deletionErrorMessage = nil
         let profile = ProviderProfile(
             name: settings.providerProfileList.uniqueName(basedOn: "OpenAI-compatible"),

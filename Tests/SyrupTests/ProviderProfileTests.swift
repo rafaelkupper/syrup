@@ -311,4 +311,31 @@ struct ProviderProfileTests {
         #expect(list.workflows[0].openAIProfileID == nil)
         #expect(list.workflows[1].openAIProfileID == profileB)
     }
+
+    @Test func builtInPresetsProduceValidUniqueProfiles() {
+        let presets = ProviderProfilePreset.builtIn
+        #expect(presets.count == 6)
+        #expect(Set(presets.map(\.id)).count == presets.count)
+        #expect(presets.map(\.id) == ["groq", "cerebras", "openrouter", "gemini", "ollama", "lm-studio"])
+
+        var list = ProviderProfileList()
+        for preset in presets {
+            #expect(OpenAIEndpoint.isValidEndpointURL(preset.baseURL))
+            #expect(preset.modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+
+            let firstID = UUID()
+            let first = preset.makeProfile(existing: list, id: firstID)
+            #expect(first.id == firstID)
+            #expect(first.name == preset.name)
+            #expect(first.baseURL == preset.baseURL)
+            #expect(first.modelName == preset.modelName)
+            let added = list.add(first)
+            #expect(added)
+
+            let second = preset.makeProfile(existing: list)
+            #expect(second.name == "\(preset.name) 2")
+            #expect(second.baseURL == preset.baseURL)
+            #expect(second.modelName == preset.modelName)
+        }
+    }
 }
