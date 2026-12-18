@@ -203,6 +203,50 @@ enum HomeStatus {
         }
     }
 
+    /// Describes per-workflow provider overrides for Privacy > What leaves this Mac.
+    /// Compares the full `(provider, openAIProfileID)` route against the global default `(defaultProvider, nil)`,
+    /// showing only provider display names or destination hosts (never full URLs, credentials, or prompts).
+    static func destinationFootnote(
+        defaultProvider: TranslationProvider,
+        workflows: [Workflow],
+        providerProfiles: ProviderProfileList
+    ) -> String {
+        let descriptions: [String] = workflows.compactMap { workflow in
+            guard workflow.kind.isTranscribeOnly == false,
+                  let provider = workflow.translationProvider,
+                  provider != defaultProvider || workflow.openAIProfileID != nil
+            else {
+                return nil
+            }
+            let target = overrideDestinationLabel(
+                provider: provider,
+                openAIProfileID: workflow.openAIProfileID,
+                providerProfiles: providerProfiles
+            )
+            return "\(workflow.name) uses \(target)"
+        }
+        guard descriptions.isEmpty == false else {
+            return "Shows your default provider, which every workflow uses."
+        }
+        return "Shows your default provider. " + descriptions.formatted(.list(type: .and)) + "."
+    }
+
+    private static func overrideDestinationLabel(
+        provider: TranslationProvider,
+        openAIProfileID: UUID?,
+        providerProfiles: ProviderProfileList
+    ) -> String {
+        guard let profileID = openAIProfileID else {
+            return provider.displayName
+        }
+        guard let profile = providerProfiles.profile(id: profileID) else {
+            return "an unavailable provider profile"
+        }
+        let host = destination(provider: .openAICompatible, baseURL: profile.baseURL)
+            ?? provider.displayName
+        return "\(profile.displayName) (\(host))"
+    }
+
     static func durationLabel(_ seconds: TimeInterval) -> String {
         "\(seconds.formatted(.number.precision(.fractionLength(1)))) s"
     }

@@ -89,18 +89,13 @@ struct PrivacySettingsPane: View {
             .foregroundStyle(destination == nil ? .green : .orange)
     }
 
-    /// Names workflows whose provider differs from the default, because their text goes elsewhere.
+    /// Names workflows whose provider or profile differs from the default, because their text goes elsewhere.
     private var destinationFootnote: String {
-        let overrides = settings.workflowList.workflows.filter { workflow in
-            workflow.kind.isTranscribeOnly == false
-                && workflow.translationProvider != nil
-                && workflow.translationProvider != settings.translationProvider
-        }
-        guard overrides.isEmpty == false else {
-            return "Shows your default provider, which every workflow uses."
-        }
-        let names = overrides.map { "\($0.name) uses \($0.translationProvider?.displayName ?? "")" }
-        return "Shows your default provider. " + names.formatted(.list(type: .and)) + "."
+        HomeStatus.destinationFootnote(
+            defaultProvider: settings.translationProvider,
+            workflows: settings.workflowList.workflows,
+            providerProfiles: settings.providerProfileList
+        )
     }
 
     private var keptSection: some View {

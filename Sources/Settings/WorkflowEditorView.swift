@@ -294,7 +294,11 @@ struct WorkflowEditorView: View {
             }
         }
         if bindings.showsSpokenEdits {
-            SpokenEditsRows(settings: settings, provider: bindings.effectiveProvider)
+            SpokenEditsRows(
+                settings: settings,
+                provider: bindings.effectiveProvider,
+                openAIProfileID: workflow.openAIProfileID
+            )
         }
     }
 
@@ -336,6 +340,9 @@ struct WorkflowEditorView: View {
     }
 
     private var providerCaption: String {
+        if bindings.hasUnavailableProfile {
+            return "This profile was removed. Choose another provider or profile."
+        }
         if workflow.input == .selection || workflow.includeSelectionContext,
            bindings.effectiveProvider != .appleOnDevice {
             return "Apple On-Device keeps selected text on this Mac"

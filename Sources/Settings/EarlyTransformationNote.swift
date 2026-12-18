@@ -21,22 +21,41 @@ struct EarlyTransformationNote: Equatable {
         [message, detail].compactMap(\.self).joined(separator: " ")
     }
 
-    static func make(provider: TranslationProvider, baseURL: String, workflows: [Workflow]) -> Self {
+    static func make(
+        provider: TranslationProvider,
+        baseURL: String,
+        workflows: [Workflow],
+        providerProfiles: ProviderProfileList = ProviderProfileList()
+    ) -> Self {
         let candidates = workflows.filter { $0.input == .voice && $0.kind.isTranscribeOnly == false }
-        let reached = candidates.filter { reaches($0, provider: provider, baseURL: baseURL) }
-        let skipped = candidates.filter { reaches($0, provider: provider, baseURL: baseURL) == false }
+        let reached = candidates.filter {
+            reaches($0, provider: provider, baseURL: baseURL, providerProfiles: providerProfiles)
+        }
+        let skipped = candidates.filter {
+            reaches($0, provider: provider, baseURL: baseURL, providerProfiles: providerProfiles) == false
+        }
 
         guard reached.isEmpty == false else {
             return Self(
                 isAvailable: false,
                 message: unavailableCue,
-                detail: unavailableDetail(candidates: candidates, provider: provider, baseURL: baseURL)
+                detail: unavailableDetail(
+                    candidates: candidates,
+                    provider: provider,
+                    baseURL: baseURL,
+                    providerProfiles: providerProfiles
+                )
             )
         }
         return Self(
             isAvailable: true,
             message: reachLine(reached: reached, total: candidates.count),
-            detail: skippedLine(skipped, provider: provider, baseURL: baseURL)
+            detail: skippedLine(
+                skipped,
+                provider: provider,
+                baseURL: baseURL,
+                providerProfiles: providerProfiles
+            )
         )
     }
 
@@ -52,21 +71,50 @@ struct EarlyTransformationNote: Equatable {
         }
     }
 
-    private static func reaches(_ workflow: Workflow, provider: TranslationProvider, baseURL: String) -> Bool {
-        workflow.speechEngine == .apple && providerKeepsData(workflow, provider: provider, baseURL: baseURL)
+    private static func reaches(
+        _ workflow: Workflow,
+        provider: TranslationProvider,
+        baseURL: String,
+        providerProfiles: ProviderProfileList
+    ) -> Bool {
+        workflow.speechEngine == .apple
+            && providerKeepsData(workflow, provider: provider, baseURL: baseURL, providerProfiles: providerProfiles)
     }
 
-    private static func providerKeepsData(_ workflow: Workflow, provider: TranslationProvider, baseURL: String) -> Bool {
-        keepsDataOnMac(workflow.translationProvider ?? provider, baseURL: baseURL)
+    private static func providerKeepsData(
+        _ workflow: Workflow,
+        provider: TranslationProvider,
+        baseURL: String,
+        providerProfiles: ProviderProfileList
+    ) -> Bool {
+        let effectiveProvider = workflow.translationProvider ?? provider
+        guard effectiveProvider == .openAICompatible else {
+            return keepsDataOnMac(effectiveProvider, baseURL: baseURL)
+        }
+        guard let endpoint = providerProfiles.endpoint(
+            for: workflow.openAIProfileID,
+            defaultBaseURL: baseURL,
+            defaultModelName: ""
+        ) else {
+            return false
+        }
+        return keepsDataOnMac(.openAICompatible, baseURL: endpoint.baseURL)
     }
 
     /// The cue names the provider rule. Say more only when something else is in the way.
-    private static func unavailableDetail(candidates: [Workflow], provider: TranslationProvider, baseURL: String) -> String? {
+    private static func unavailableDetail(
+        candidates: [Workflow],
+        provider: TranslationProvider,
+        baseURL: String,
+        providerProfiles: ProviderProfileList
+    ) -> String? {
         guard candidates.isEmpty == false else {
             return "It also needs a voice workflow other than Transcribe."
         }
         // Workflows that would work with Apple speech: only the speech model blocks them.
-        let speechOnly = candidates.filter { providerKeepsData($0, provider: provider, baseURL: baseURL) }
+        let speechOnly = candidates.filter {
+            providerKeepsData($0, provider: provider, baseURL: baseURL, providerProfiles: providerProfiles)
+        }
         guard let first = speechOnly.first else { return nil }
         if speechOnly.count == 1 {
             return "It also needs the Apple speech model. \(first.name) uses \(first.speechEngine.displayName)."
@@ -84,13 +132,20 @@ struct EarlyTransformationNote: Equatable {
         return "Works for \(reached.count) of \(total) voice workflows."
     }
 
-    private static func skippedLine(_ skipped: [Workflow], provider: TranslationProvider, baseURL: String) -> String? {
+    private static func skippedLine(
+        _ skipped: [Workflow],
+        provider: TranslationProvider,
+        baseURL: String,
+        providerProfiles: ProviderProfileList
+    ) -> String? {
         guard let first = skipped.first else { return nil }
         if skipped.count == 1 {
-            return "Not for \(first.name), which uses \(blocker(of: first, provider: provider, baseURL: baseURL))."
+            return "Not for \(first.name), which uses \(blocker(of: first, provider: provider, baseURL: baseURL, providerProfiles: providerProfiles))."
         }
         let usesModel = skipped.contains { $0.speechEngine != .apple }
-        let usesProvider = skipped.contains { providerKeepsData($0, provider: provider, baseURL: baseURL) == false }
+        let usesProvider = skipped.contains {
+            providerKeepsData($0, provider: provider, baseURL: baseURL, providerProfiles: providerProfiles) == false
+        }
         let reason = switch (usesModel, usesProvider) {
         case (true, true):
             "a downloaded speech model or a provider that isn't on this Mac"
@@ -102,8 +157,18 @@ struct EarlyTransformationNote: Equatable {
         return "Not for the other \(skipped.count), which use \(reason)."
     }
 
-    private static func blocker(of workflow: Workflow, provider: TranslationProvider, baseURL: String) -> String {
-        let keepsData = providerKeepsData(workflow, provider: provider, baseURL: baseURL)
+    private static func blocker(
+        of workflow: Workflow,
+        provider: TranslationProvider,
+        baseURL: String,
+        providerProfiles: ProviderProfileList
+    ) -> String {
+        let keepsData = providerKeepsData(
+            workflow,
+            provider: provider,
+            baseURL: baseURL,
+            providerProfiles: providerProfiles
+        )
         switch (workflow.speechEngine == .apple, keepsData) {
         case (false, true):
             return workflow.speechEngine.displayName

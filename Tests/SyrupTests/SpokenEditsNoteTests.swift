@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import Syrup
 
@@ -36,5 +37,64 @@ struct SpokenEditsNoteTests {
 
     @Test func codexHasNothingToAdd() {
         #expect(SpokenEditsNote.make(provider: .codexCLI, baseURL: "", modelName: "") == nil)
+    }
+
+    @Test func namedProfilesUseTheirOwnEndpointForCerebrasCheckAndFailClosedWhenMissing() throws {
+        let cerebras = ProviderProfile(
+            name: "Cerebras",
+            baseURL: "https://api.cerebras.ai/v1",
+            modelName: "gpt-oss-120b"
+        )
+        let groq = ProviderProfile(
+            name: "Groq",
+            baseURL: "https://api.groq.com/openai/v1",
+            modelName: "llama-3.3-70b-versatile"
+        )
+        let profiles = ProviderProfileList(profiles: [cerebras, groq])
+
+        let cerebrasNote = try #require(SpokenEditsNote.make(
+            provider: .openAICompatible,
+            openAIProfileID: cerebras.id,
+            defaultBaseURL: "https://api.openai.com/v1",
+            defaultModelName: "gpt-4o-mini",
+            providerProfiles: profiles
+        ))
+        #expect(cerebrasNote.tone == .recommended)
+
+        let groqNote = try #require(SpokenEditsNote.make(
+            provider: .openAICompatible,
+            openAIProfileID: groq.id,
+            defaultBaseURL: "https://api.cerebras.ai/v1",
+            defaultModelName: "gpt-oss-120b",
+            providerProfiles: profiles
+        ))
+        #expect(groqNote.tone == .caution)
+
+        let missingNote = try #require(SpokenEditsNote.make(
+            provider: .openAICompatible,
+            openAIProfileID: UUID(),
+            defaultBaseURL: "https://api.cerebras.ai/v1",
+            defaultModelName: "gpt-oss-120b",
+            providerProfiles: profiles
+        ))
+        #expect(missingNote.tone == .caution)
+
+        let defaultNote = try #require(SpokenEditsNote.make(
+            provider: .openAICompatible,
+            openAIProfileID: nil,
+            defaultBaseURL: "https://api.cerebras.ai/v1",
+            defaultModelName: "gpt-oss-120b",
+            providerProfiles: profiles
+        ))
+        #expect(defaultNote.tone == .recommended)
+
+        let appleNote = try #require(SpokenEditsNote.make(
+            provider: .appleOnDevice,
+            openAIProfileID: nil,
+            defaultBaseURL: "https://api.cerebras.ai/v1",
+            defaultModelName: "gpt-oss-120b",
+            providerProfiles: profiles
+        ))
+        #expect(appleNote.tone == .unavailable)
     }
 }

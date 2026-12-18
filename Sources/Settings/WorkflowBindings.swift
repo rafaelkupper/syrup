@@ -44,6 +44,12 @@ extension PolishIntensity {
     }
 }
 
+enum WorkflowProviderChoice: Hashable, Sendable {
+    case inherit
+    case provider(TranslationProvider)
+    case profile(UUID)
+}
+
 /// Bindings into one saved workflow, shared by the workflow editor and the workflow sentence.
 @MainActor
 struct WorkflowBindings {
@@ -279,12 +285,54 @@ struct WorkflowBindings {
         }
     }
 
-    /// Empty string means the default provider.
-    var providerOverride: Binding<String> {
+    static let unavailableProfileTitle = "Unavailable profile"
+
+    var providerChoice: WorkflowProviderChoice {
+        guard let provider = workflow.translationProvider else { return .inherit }
+        if let profileID = workflow.openAIProfileID {
+            return .profile(profileID)
+        }
+        return .provider(provider)
+    }
+
+    var hasUnavailableProfile: Bool {
+        guard let profileID = workflow.openAIProfileID else { return false }
+        return settings.providerProfileList.profile(id: profileID) == nil
+    }
+
+    var providerLabel: String {
+        guard let provider = workflow.translationProvider else {
+            return settings.translationProvider.displayName
+        }
+        if let profileID = workflow.openAIProfileID {
+            return settings.providerProfileList.profile(id: profileID)?.displayName ?? Self.unavailableProfileTitle
+        }
+        return provider.displayName
+    }
+
+    var providerOverride: Binding<WorkflowProviderChoice> {
         Binding {
-            workflow.translationProvider?.rawValue ?? ""
-        } set: { rawValue in
-            update { $0.translationProvider = rawValue.isEmpty ? nil : TranslationProvider(rawValue: rawValue) }
+            providerChoice
+        } set: { choice in
+            applyProviderChoice(choice)
+        }
+    }
+
+    func applyProviderChoice(_ choice: WorkflowProviderChoice) {
+        switch choice {
+        case .inherit:
+            update { $0.translationProvider = nil }
+        case .provider(let provider):
+            update {
+                $0.translationProvider = provider
+                $0.openAIProfileID = nil
+            }
+        case .profile(let id):
+            guard settings.providerProfileList.profile(id: id) != nil else { return }
+            update {
+                $0.translationProvider = .openAICompatible
+                $0.openAIProfileID = id
+            }
         }
     }
 
@@ -292,21 +340,62 @@ struct WorkflowBindings {
         workflow.translationProvider ?? settings.translationProvider
     }
 
-    var providerChoices: [MenuChoice<String>] {
-        [MenuChoice(value: "", title: "Default (\(settings.translationProvider.displayName))")]
-            + settings.offeredProviders().enumerated().map { index, provider in
-                MenuChoice(value: provider.rawValue, title: provider.displayName, startsGroup: index == 0)
-            }
+    func providerChoices(claudeInstalled: Bool? = nil) -> [MenuChoice<WorkflowProviderChoice>] {
+        let profiles = settings.providerProfileList.profiles
+        let hasProfiles = profiles.isEmpty == false
+        var choices: [MenuChoice<WorkflowProviderChoice>] = [
+            MenuChoice(value: .inherit, title: "Default (\(settings.translationProvider.displayName))"),
+        ]
+        if hasUnavailableProfile, let profileID = workflow.openAIProfileID {
+            choices.append(MenuChoice(
+                value: .profile(profileID),
+                title: Self.unavailableProfileTitle,
+                startsGroup: true
+            ))
+        }
+        let offered = settings.offeredProviders(claudeInstalled: claudeInstalled)
+        choices.append(contentsOf: offered.enumerated().map { index, provider in
+            let title = provider == .openAICompatible && hasProfiles
+                ? "\(provider.displayName) (Default)"
+                : provider.displayName
+            return MenuChoice(value: .provider(provider), title: title, startsGroup: index == 0)
+        })
+        choices.append(contentsOf: profiles.enumerated().map { index, profile in
+            MenuChoice(
+                value: .profile(profile.id),
+                title: profile.displayName,
+                startsGroup: index == 0
+            )
+        })
+        return choices
+    }
+
+    var providerChoices: [MenuChoice<WorkflowProviderChoice>] {
+        providerChoices(claudeInstalled: nil)
     }
 
     @ViewBuilder
     var providerOptions: some View {
+        let profiles = settings.providerProfileList.profiles
+        let hasProfiles = profiles.isEmpty == false
         Text("Default (\(settings.translationProvider.displayName))")
-            .tag("")
+            .tag(WorkflowProviderChoice.inherit)
+        if hasUnavailableProfile, let profileID = workflow.openAIProfileID {
+            Divider()
+            Text(Self.unavailableProfileTitle)
+                .tag(WorkflowProviderChoice.profile(profileID))
+        }
         Divider()
         ForEach(settings.offeredProviders()) { provider in
-            Text(provider.displayName)
-                .tag(provider.rawValue)
+            Text(provider == .openAICompatible && hasProfiles ? "\(provider.displayName) (Default)" : provider.displayName)
+                .tag(WorkflowProviderChoice.provider(provider))
+        }
+        if hasProfiles {
+            Divider()
+            ForEach(profiles) { profile in
+                Text(profile.displayName)
+                    .tag(WorkflowProviderChoice.profile(profile.id))
+            }
         }
     }
 

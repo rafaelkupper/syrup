@@ -113,8 +113,9 @@ struct WorkflowSentence: View {
     private var providerMenu: some View {
         SentenceMenu(
             title: "AI provider",
-            label: bindings.effectiveProvider.displayName,
+            label: bindings.providerLabel,
             selection: bindings.providerOverride,
+            tint: bindings.hasUnavailableProfile ? .orange : .accentColor,
             choices: bindings.providerChoices
         )
     }

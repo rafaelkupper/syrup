@@ -1,18 +1,191 @@
 import AppKit
 import SwiftUI
 
-/// Sections for the writing provider, shown in Models.
-struct ProviderSections: View {
-    @Bindable var settings: AppSettings
+/// Reusable live-editing endpoint controls (Base URL, HTTP warning, Model, API key, Test Connection),
+/// shared by the default OpenAI-compatible server and each named provider profile.
+struct EndpointFields: View {
+    @Binding var baseURL: String
+    @Binding var modelName: String
+    let account: KeychainStore.Account
     let keychainStore: KeychainStore
     let endpointTester = OpenAICompatibleEndpointTester()
-    let codexStatusChecker = CodexCLIStatusChecker()
-    let codexModelCatalog = CodexModelCatalog()
-    let claudeStatusChecker = ClaudeCLIStatusChecker()
+
     @State private var apiKeyInput = ""
     @State private var hasStoredAPIKey = false
     @State private var isEditingAPIKey = false
     @State private var connectionTest = EndpointConnectionTest()
+
+    var body: some View {
+        LabeledContent("Base URL") {
+            TextField("Base URL", text: $baseURL)
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+                .multilineTextAlignment(.leading)
+                .frame(width: 260)
+        }
+
+        if EndpointPolicy.isUnencryptedRemote(baseURL) {
+            Label(
+                "This server uses http, so your API key and text travel unencrypted. Use https unless the server is on a network you trust.",
+                systemImage: "exclamationmark.triangle"
+            )
+            .font(.callout)
+            .foregroundStyle(.orange)
+        }
+
+        LabeledContent("Model") {
+            TextField("Model", text: $modelName)
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+                .multilineTextAlignment(.leading)
+                .frame(width: 260)
+        }
+
+        if isEditingAPIKey {
+            LabeledContent("New API key") {
+                HStack(spacing: 8) {
+                    SecureField("sk-…", text: $apiKeyInput)
+                        .labelsHidden()
+                        .frame(width: 220)
+                        .onSubmit(saveAPIKey)
+                    Button("Save", action: saveAPIKey)
+                        .disabled(apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("Cancel") {
+                        apiKeyInput = ""
+                        isEditingAPIKey = false
+                    }
+                }
+            }
+        } else {
+            LabeledContent {
+                HStack(spacing: 8) {
+                    StatusPill(
+                        text: hasStoredAPIKey ? "Saved" : "Not set",
+                        tone: hasStoredAPIKey ? .ok : .neutral
+                    )
+                    Button(hasStoredAPIKey ? "Change…" : "Add…") {
+                        isEditingAPIKey = true
+                    }
+                    if hasStoredAPIKey {
+                        Button("Remove", action: deleteAPIKey)
+                    }
+                }
+            } label: {
+                Text("API key")
+                Text("Kept in Syrup's own store on this Mac")
+            }
+        }
+
+        LabeledContent {
+            Button("Test Connection", action: testEndpoint)
+                .disabled(connectionTest.status == .testing)
+        } label: {
+            Text("Connection")
+            endpointStatusText
+        }
+        .onChange(of: baseURL) { connectionTest.invalidate() }
+        .onChange(of: modelName) { connectionTest.invalidate() }
+        .onChange(of: apiKeyInput) { connectionTest.invalidate() }
+        .onAppear(perform: loadAPIKeyState)
+    }
+
+    @ViewBuilder
+    private var endpointStatusText: some View {
+        switch connectionTest.status {
+        case .idle:
+            Text("Checks that the URL, model, and key work together")
+        case .saved(let message):
+            Label(message, systemImage: "checkmark")
+                .foregroundStyle(.green)
+        case .testing:
+            Text("Testing…")
+        case .success:
+            Label("The server answered", systemImage: "checkmark")
+                .foregroundStyle(.green)
+        case .failure(let message):
+            Label(message, systemImage: "xmark")
+                .foregroundStyle(.red)
+        }
+    }
+
+    private func loadAPIKeyState() {
+        let account = account
+        Task { @MainActor in
+            do {
+                hasStoredAPIKey = try await Task.detached(priority: .userInitiated) { [keychainStore] in
+                    try keychainStore.load(for: account)?.isEmpty == false
+                }.value
+            } catch {
+                connectionTest.show(.failure(userMessage(for: error)))
+            }
+        }
+    }
+
+    private func saveAPIKey() {
+        let trimmedAPIKey = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedAPIKey.isEmpty == false else { return }
+        let account = account
+        connectionTest.invalidate()
+        Task { @MainActor in
+            do {
+                try await Task.detached(priority: .userInitiated) { [keychainStore] in
+                    try keychainStore.save(trimmedAPIKey, for: account)
+                }.value
+                hasStoredAPIKey = true
+                apiKeyInput = ""
+                isEditingAPIKey = false
+                connectionTest.show(.saved("API key saved"))
+            } catch {
+                connectionTest.show(.failure(userMessage(for: error)))
+            }
+        }
+    }
+
+    private func deleteAPIKey() {
+        let account = account
+        connectionTest.invalidate()
+        Task { @MainActor in
+            do {
+                try await Task.detached(priority: .userInitiated) { [keychainStore] in
+                    try keychainStore.delete(for: account)
+                }.value
+                hasStoredAPIKey = false
+                apiKeyInput = ""
+                connectionTest.show(.saved("API key removed"))
+            } catch {
+                connectionTest.show(.failure(userMessage(for: error)))
+            }
+        }
+    }
+
+    private func testEndpoint() {
+        let baseURL = baseURL
+        let modelName = modelName
+        let typedAPIKey = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let account = account
+        let request = connectionTest.begin()
+        Task { @MainActor in
+            await connectionTest.run(request) {
+                let configuration = try await OpenAICompatibleSettingsConfigurationResolver.configuration(
+                    baseURLString: baseURL,
+                    modelName: modelName,
+                    typedAPIKey: typedAPIKey,
+                    keychainStore: keychainStore,
+                    account: account
+                )
+                try await endpointTester.testConnection(configuration: configuration)
+            }
+        }
+    }
+}
+
+/// Sections for the writing provider, shown in Models.
+struct ProviderSections: View {
+    @Bindable var settings: AppSettings
+    let keychainStore: KeychainStore
+    let codexStatusChecker = CodexCLIStatusChecker()
+    let codexModelCatalog = CodexModelCatalog()
+    let claudeStatusChecker = ClaudeCLIStatusChecker()
     @State private var codexStatus: CodexCLIStatus?
     @State private var isCheckingCodexStatus = false
     @State private var codexModels: [CodexModel]?
@@ -34,12 +207,7 @@ struct ProviderSections: View {
                 appleSection
             }
         }
-        .onChange(of: settings.baseURL) { connectionTest.invalidate() }
-        .onChange(of: settings.modelName) { connectionTest.invalidate() }
-        .onChange(of: settings.translationProvider) { connectionTest.invalidate() }
-        .onChange(of: apiKeyInput) { connectionTest.invalidate() }
         .onAppear {
-            loadAPIKeyState()
             refreshCodexStatusIfNeeded()
             refreshClaudeStatusIfNeeded()
         }
@@ -123,92 +291,13 @@ struct ProviderSections: View {
     @ViewBuilder
     private var endpointSection: some View {
         Section("OpenAI-compatible server") {
-            LabeledContent("Base URL") {
-                TextField("Base URL", text: $settings.baseURL)
-                    .labelsHidden()
-                    .textFieldStyle(.roundedBorder)
-                    .multilineTextAlignment(.leading)
-                    .frame(width: 260)
-            }
-
-            if EndpointPolicy.isUnencryptedRemote(settings.baseURL) {
-                Label(
-                    "This server uses http, so your API key and text travel unencrypted. Use https unless the server is on a network you trust.",
-                    systemImage: "exclamationmark.triangle"
-                )
-                .font(.callout)
-                .foregroundStyle(.orange)
-            }
-
-            LabeledContent("Model") {
-                TextField("Model", text: $settings.modelName)
-                    .labelsHidden()
-                    .textFieldStyle(.roundedBorder)
-                    .multilineTextAlignment(.leading)
-                    .frame(width: 260)
-            }
-
-            if isEditingAPIKey {
-                LabeledContent("New API key") {
-                    HStack(spacing: 8) {
-                        SecureField("sk-…", text: $apiKeyInput)
-                            .labelsHidden()
-                            .frame(width: 220)
-                            .onSubmit(saveAPIKey)
-                        Button("Save", action: saveAPIKey)
-                            .disabled(apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        Button("Cancel") {
-                            apiKeyInput = ""
-                            isEditingAPIKey = false
-                        }
-                    }
-                }
-            } else {
-                LabeledContent {
-                    HStack(spacing: 8) {
-                        StatusPill(
-                            text: hasStoredAPIKey ? "Saved" : "Not set",
-                            tone: hasStoredAPIKey ? .ok : .neutral
-                        )
-                        Button(hasStoredAPIKey ? "Change…" : "Add…") {
-                            isEditingAPIKey = true
-                        }
-                        if hasStoredAPIKey {
-                            Button("Remove", action: deleteAPIKey)
-                        }
-                    }
-                } label: {
-                    Text("API key")
-                    Text("Kept in Syrup's own store on this Mac")
-                }
-            }
-
-            LabeledContent {
-                Button("Test Connection", action: testEndpoint)
-                    .disabled(connectionTest.status == .testing)
-            } label: {
-                Text("Connection")
-                endpointStatusText
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var endpointStatusText: some View {
-        switch connectionTest.status {
-        case .idle:
-            Text("Checks that the URL, model, and key work together")
-        case .saved(let message):
-            Label(message, systemImage: "checkmark")
-                .foregroundStyle(.green)
-        case .testing:
-            Text("Testing…")
-        case .success:
-            Label("The server answered", systemImage: "checkmark")
-                .foregroundStyle(.green)
-        case .failure(let message):
-            Label(message, systemImage: "xmark")
-                .foregroundStyle(.red)
+            EndpointFields(
+                baseURL: $settings.baseURL,
+                modelName: $settings.modelName,
+                account: .defaultServer,
+                keychainStore: keychainStore
+            )
+            .id(settings.configurationImportGeneration)
         }
     }
 
@@ -349,71 +438,6 @@ struct ProviderSections: View {
     }
 
     // MARK: - Actions
-
-    private func loadAPIKeyState() {
-        Task { @MainActor in
-            do {
-                hasStoredAPIKey = try await Task.detached(priority: .userInitiated) { [keychainStore] in
-                    try keychainStore.load()?.isEmpty == false
-                }.value
-            } catch {
-                connectionTest.show(.failure(userMessage(for: error)))
-            }
-        }
-    }
-
-    private func saveAPIKey() {
-        let trimmedAPIKey = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmedAPIKey.isEmpty == false else { return }
-        connectionTest.invalidate()
-        Task { @MainActor in
-            do {
-                try await Task.detached(priority: .userInitiated) { [keychainStore] in
-                    try keychainStore.save(trimmedAPIKey)
-                }.value
-                hasStoredAPIKey = true
-                apiKeyInput = ""
-                isEditingAPIKey = false
-                connectionTest.show(.saved("API key saved"))
-            } catch {
-                connectionTest.show(.failure(userMessage(for: error)))
-            }
-        }
-    }
-
-    private func deleteAPIKey() {
-        connectionTest.invalidate()
-        Task { @MainActor in
-            do {
-                try await Task.detached(priority: .userInitiated) { [keychainStore] in
-                    try keychainStore.delete()
-                }.value
-                hasStoredAPIKey = false
-                apiKeyInput = ""
-                connectionTest.show(.saved("API key removed"))
-            } catch {
-                connectionTest.show(.failure(userMessage(for: error)))
-            }
-        }
-    }
-
-    private func testEndpoint() {
-        let baseURL = settings.baseURL
-        let modelName = settings.modelName
-        let typedAPIKey = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        let request = connectionTest.begin()
-        Task { @MainActor in
-            await connectionTest.run(request) {
-                let configuration = try await OpenAICompatibleSettingsConfigurationResolver.configuration(
-                    baseURLString: baseURL,
-                    modelName: modelName,
-                    typedAPIKey: typedAPIKey,
-                    keychainStore: keychainStore
-                )
-                try await endpointTester.testConnection(configuration: configuration)
-            }
-        }
-    }
 
     private func detectCodexCLI() {
         do {

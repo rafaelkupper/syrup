@@ -36,7 +36,7 @@ struct HomeSettingsPane: View {
             guard workflow.input == .voice else { return }
             state.transcriberAssetManager.prepareSelectedLocale(workflow.dictationLocaleID)
         }
-        .task(id: "\(workflow.id)\(provider?.rawValue ?? "")") {
+        .task(id: providerCheckKey) {
             providerSetupMessage = await providerProblem()
         }
         .onAppear(perform: markRecentSeen)
@@ -378,16 +378,41 @@ struct HomeSettingsPane: View {
         ))
     }
 
+    private var resolvedOpenAIEndpoint: OpenAIEndpoint? {
+        guard provider == .openAICompatible else { return nil }
+        return state.settings.providerProfileList.endpoint(
+            for: workflow.openAIProfileID,
+            defaultBaseURL: state.settings.baseURL,
+            defaultModelName: state.settings.modelName
+        )
+    }
+
+    private var providerCheckKey: String {
+        let endpoint = resolvedOpenAIEndpoint
+        return [
+            workflow.id.uuidString,
+            provider?.rawValue ?? "",
+            workflow.openAIProfileID?.uuidString ?? "",
+            endpoint?.baseURL ?? "<missing>",
+            endpoint?.modelName ?? "<missing>",
+            String(state.settings.configurationImportGeneration),
+        ].joined(separator: "\n")
+    }
+
     /// Uses the same checks a run uses, so Home and the run agree.
     /// Runs when the window opens or the workflow or provider changes, not on every keystroke in Models.
     private func providerProblem() async -> String? {
         switch provider {
         case .openAICompatible:
+            guard let endpoint = resolvedOpenAIEndpoint else {
+                return userMessage(for: TranslationError.missingProviderProfile)
+            }
             do {
                 _ = try await OpenAICompatibleSettingsConfigurationResolver.configuration(
-                    baseURLString: state.settings.baseURL,
-                    modelName: state.settings.modelName,
-                    keychainStore: state.keychainStore
+                    baseURLString: endpoint.baseURL,
+                    modelName: endpoint.modelName,
+                    keychainStore: state.keychainStore,
+                    account: endpoint.account
                 )
                 return nil
             } catch {

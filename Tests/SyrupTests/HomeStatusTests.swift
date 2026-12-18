@@ -197,6 +197,59 @@ struct HomeStatusTests {
     }
 
     @Test
+    func destinationFootnoteComparesFullRouteAndShowsOnlyHostsForNamedProfiles() {
+        let groq = ProviderProfile(
+            name: "Groq Fast",
+            baseURL: "https://api.groq.com:8443/openai/v1/secret-path",
+            modelName: "llama-3.3-70b-versatile"
+        )
+        let profiles = ProviderProfileList(profiles: [groq])
+        let translate = WorkflowKind.translation(targetLanguage: "English", tonePreset: .neutral, customToneText: "")
+
+        let inheritWorkflow = Workflow(
+            id: UUID(), name: "Inherit", kind: translate, dictationLocaleID: "en-US", translationProvider: nil
+        )
+        let sameDefaultWorkflow = Workflow(
+            id: UUID(), name: "Same Default", kind: translate, dictationLocaleID: "en-US",
+            translationProvider: .openAICompatible, openAIProfileID: nil
+        )
+        let transcribeWorkflow = Workflow(
+            id: UUID(), name: "Transcribe", kind: .transcribeOnly(cleanup: true),
+            dictationLocaleID: "en-US", translationProvider: nil
+        )
+        #expect(
+            HomeStatus.destinationFootnote(
+                defaultProvider: .openAICompatible,
+                workflows: [inheritWorkflow, sameDefaultWorkflow, transcribeWorkflow],
+                providerProfiles: profiles
+            ) == "Shows your default provider, which every workflow uses."
+        )
+
+        let profiledWorkflow = Workflow(
+            id: UUID(), name: "Fast", kind: translate, dictationLocaleID: "en-US",
+            translationProvider: .openAICompatible, openAIProfileID: groq.id
+        )
+        let appleWorkflow = Workflow(
+            id: UUID(), name: "Private", kind: translate, dictationLocaleID: "en-US",
+            translationProvider: .appleOnDevice
+        )
+        let missingWorkflow = Workflow(
+            id: UUID(), name: "Broken", kind: translate, dictationLocaleID: "en-US",
+            translationProvider: .openAICompatible, openAIProfileID: UUID()
+        )
+        let footnote = HomeStatus.destinationFootnote(
+            defaultProvider: .openAICompatible,
+            workflows: [inheritWorkflow, profiledWorkflow, appleWorkflow, missingWorkflow],
+            providerProfiles: profiles
+        )
+        #expect(footnote.contains("Fast uses Groq Fast (api.groq.com)"))
+        #expect(footnote.contains("Private uses Apple On-Device"))
+        #expect(footnote.contains("Broken uses an unavailable provider profile"))
+        #expect(footnote.contains("secret-path") == false)
+        #expect(footnote.contains("https://") == false)
+    }
+
+    @Test
     func navigationOpensAWorkflowAndKeepsItAcrossTabs() {
         let navigation = SettingsNavigation()
         #expect(navigation.selectedTab == .home)

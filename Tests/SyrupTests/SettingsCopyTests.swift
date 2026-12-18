@@ -136,6 +136,69 @@ struct EarlyTransformationNoteTests {
         #expect(note(.appleOnDevice, "https://api.example.com/v1", pick)
             == EarlyTransformationNote(isAvailable: false, message: cue, detail: nil))
     }
+
+    @Test
+    func namedProfilesUseTheirOwnEndpointAndFailClosedWhenMissing() {
+        let localProfile = ProviderProfile(
+            name: "Local Ollama",
+            baseURL: "http://127.0.0.1:11434/v1",
+            modelName: "llama3.2"
+        )
+        let remoteProfile = ProviderProfile(
+            name: "Groq Cloud",
+            baseURL: "https://api.groq.com/openai/v1",
+            modelName: "llama-3.3-70b-versatile"
+        )
+        let profiles = ProviderProfileList(profiles: [localProfile, remoteProfile])
+
+        let localWorkflow = Workflow(
+            id: UUID(), name: "Local Flow", kind: translate, dictationLocaleID: "pt-BR",
+            translationProvider: .openAICompatible, openAIProfileID: localProfile.id
+        )
+        let remoteWorkflow = Workflow(
+            id: UUID(), name: "Cloud Flow", kind: translate, dictationLocaleID: "pt-BR",
+            translationProvider: .openAICompatible, openAIProfileID: remoteProfile.id
+        )
+        let missingWorkflow = Workflow(
+            id: UUID(), name: "Missing Flow", kind: translate, dictationLocaleID: "pt-BR",
+            translationProvider: .openAICompatible, openAIProfileID: UUID()
+        )
+
+        // Local profile enables early transformation even when the default endpoint is cloud.
+        let mixedFromCloud = EarlyTransformationNote.make(
+            provider: .openAICompatible,
+            baseURL: cloudURL,
+            workflows: [workflow("Default"), localWorkflow],
+            providerProfiles: profiles
+        )
+        #expect(mixedFromCloud == EarlyTransformationNote(
+            isAvailable: true,
+            message: "Works for Local Flow.",
+            detail: "Not for Default, which uses a provider that isn't on this Mac."
+        ))
+
+        // Remote profile is skipped even when the default endpoint is loopback.
+        let mixedFromLocal = EarlyTransformationNote.make(
+            provider: .openAICompatible,
+            baseURL: "http://localhost:11434/v1",
+            workflows: [workflow("Default"), remoteWorkflow],
+            providerProfiles: profiles
+        )
+        #expect(mixedFromLocal == EarlyTransformationNote(
+            isAvailable: true,
+            message: "Works for Default.",
+            detail: "Not for Cloud Flow, which uses a provider that isn't on this Mac."
+        ))
+
+        // Dangling/missing profile fails closed as unavailable even when default endpoint is loopback.
+        let missingResult = EarlyTransformationNote.make(
+            provider: .openAICompatible,
+            baseURL: "http://localhost:11434/v1",
+            workflows: [missingWorkflow],
+            providerProfiles: profiles
+        )
+        #expect(missingResult == EarlyTransformationNote(isAvailable: false, message: cue, detail: nil))
+    }
 }
 
 @MainActor
