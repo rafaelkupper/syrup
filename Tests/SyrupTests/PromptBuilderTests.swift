@@ -353,6 +353,9 @@ struct PromptBuilderTests {
             enforceOutputContract: true
         ))
 
+        let transcribe = try #require(byID["transcribe"])
+        #expect(transcribe.kind == .transcribeOnly(cleanup: true))
+
         let instruction = PromptBuilder.instruction(for: editByVoice.kind, context: "Original passage.")
         let fenced = PromptBuilder.fencedPrompt(instruction: instruction, transcript: "Make it concise", boundary: "B")
         #expect(fenced.contains("The selected context is the passage to edit."))
