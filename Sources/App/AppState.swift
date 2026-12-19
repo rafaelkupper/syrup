@@ -277,6 +277,19 @@ final class AppState {
         speech.prepareBoundWorkflows()
     }
 
+    /// Selects a workflow as the saved default, prepares its dictation locale, and refreshes
+    /// workflow hotkeys. Shared by the menu bar/Home picker and the keyboard workflow switcher HUD.
+    @discardableResult
+    func selectDefaultWorkflow(id: UUID) -> Bool {
+        guard settings.workflowList.workflows.contains(where: { $0.id == id }) else {
+            return false
+        }
+        settings.setActiveWorkflowID(id)
+        transcriberAssetManager.prepareSelectedLocale(settings.activeWorkflow.dictationLocaleID)
+        refreshWorkflowHotkeys()
+        return true
+    }
+
     func refreshDictationLocales() async {
         await speech.refreshDictationLocales()
     }

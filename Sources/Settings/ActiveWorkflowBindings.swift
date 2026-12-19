@@ -54,9 +54,7 @@ struct ActiveWorkflowBindings {
         Binding {
             state.settings.workflowList.activeWorkflowID
         } set: { id in
-            state.settings.setActiveWorkflowID(id)
-            state.transcriberAssetManager.prepareSelectedLocale(state.settings.activeWorkflow.dictationLocaleID)
-            state.refreshWorkflowHotkeys()
+            state.selectDefaultWorkflow(id: id)
         }
     }
 
