@@ -873,6 +873,7 @@ extension AppState {
         selectionReader: any SelectionReading = FakeSelectionReader(.empty),
         recordingCue: (any RecordingCuePresenting)? = nil,
         workflowSwitcher: (any WorkflowSwitcherPresenting)? = nil,
+        automation: AutomationRuntime? = nil,
         outputDucker: OutputDucker? = nil,
         frontmostApplication: @escaping @MainActor (Bool) -> (bundleID: String?, processID: pid_t?) = { _ in (nil, nil) },
         captureDeliveryTarget: @escaping @MainActor (pid_t?) async -> DeliveryTarget? = { _ in nil }
@@ -905,6 +906,7 @@ extension AppState {
             processActivity: processActivity,
             recordingCue: recordingCue,
             workflowSwitcher: workflowSwitcher,
+            automation: automation,
             outputDucker: outputDucker,
             frontmostApplication: frontmostApplication,
             captureDeliveryTarget: captureDeliveryTarget,

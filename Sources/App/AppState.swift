@@ -136,6 +136,7 @@ final class AppState {
     @ObservationIgnored let streamingTypistFactory: () -> any StreamingTyping
     @ObservationIgnored let recordingCue: (any RecordingCuePresenting)?
     @ObservationIgnored let workflowSwitcher: (any WorkflowSwitcherPresenting)?
+    @ObservationIgnored let automation: AutomationRuntime?
 
     // MARK: - Run tracking
 
@@ -192,6 +193,7 @@ final class AppState {
         processActivity: any ProcessActivityControlling,
         recordingCue: (any RecordingCuePresenting)?,
         workflowSwitcher: (any WorkflowSwitcherPresenting)? = nil,
+        automation: AutomationRuntime? = nil,
         outputDucker: OutputDucker?,
         frontmostApplication: @escaping @MainActor (Bool) -> (bundleID: String?, processID: pid_t?),
         captureDeliveryTarget: @escaping @MainActor (pid_t?) async -> DeliveryTarget?,
@@ -268,6 +270,7 @@ final class AppState {
         self.processActivity = processActivity
         self.recordingCue = recordingCue
         self.workflowSwitcher = workflowSwitcher
+        self.automation = automation
         settings.privacyOptIns.attach(history: history)
         self.outputVolume = OutputVolumeChain(ducker: outputDucker)
 
@@ -293,6 +296,7 @@ final class AppState {
         if installHotkeys {
             self.installHotkeys()
         }
+        automation?.install(host: self)
     }
 
     func installHotkeys(registration: any HotkeyRegistering = SystemHotkeyRegistration()) {
@@ -654,6 +658,7 @@ final class AppState {
     /// run, puts the output volume back, and writes pending history.
     func prepareForTermination() async {
         dismissWorkflowSwitcher()
+        automation?.shutdown()
         activeAutomationTransformTask?.cancel()
         if activeRun != nil || pipelineState != .idle {
             cancelActiveRun()

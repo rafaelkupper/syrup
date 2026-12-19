@@ -66,10 +66,12 @@ private struct MenuBarLabel: View {
             )
             .accessibilityLabel("Syrup")
             .onAppear {
-                delegate.openMainWindow = {
+                let openMain: () -> Void = {
                     NSApp.activate()
                     openSettings()
                 }
+                delegate.openMainWindow = openMain
+                state.showSettingsWindow = openMain
                 delegate.prepareForTermination = { [state] in
                     await state.prepareForTermination()
                 }
@@ -227,6 +229,7 @@ extension AppState {
             processActivity: ProcessInfo.processInfo,
             recordingCue: RecordingCueController(),
             workflowSwitcher: WorkflowSwitcherController(),
+            automation: .shared,
             outputDucker: OutputDucker(),
             frontmostApplication: { includeBundleID in
                 let app = NSWorkspace.shared.frontmostApplication
