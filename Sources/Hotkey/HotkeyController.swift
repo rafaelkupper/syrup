@@ -201,7 +201,6 @@ final class HotkeyController {
            let appState,
            appState.pipelineState == .recording,
            appState.activeRun?.recordingPhase == .capturing {
-            fnStartedRun = false
             appState.cancelRequested()
         }
     }

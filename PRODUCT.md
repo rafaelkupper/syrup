@@ -10,12 +10,12 @@ Writing from speech is slow when the desired output is not the raw transcript. Y
 
 ## Core loop
 
-1. User presses a global workflow hotkey (hold-to-talk or toggle, configurable).
+1. User presses a global workflow hotkey (hold-to-talk, toggle, or hybrid, configurable).
 2. Voice workflows record and transcribe on-device; Selected text workflows capture the current selection and skip the microphone entirely.
 3. Translate, Polish, and custom workflows send the finalized transcript or selected text to the chosen provider. Transcribe workflows skip transformation and optionally clean up fillers and spoken formatting locally. Voice transformation workflows may optionally attach the trigger-time selection as reference context.
 4. The result lands on the clipboard and can optionally be pasted into the active app. With streaming delivery enabled, capable providers type into the pinned target as text arrives while the clipboard still updates once with the complete final result. The recording indicator also previews generated text without auto-paste. A subtle sound/icon change confirms it is ready.
 
-Releasing the key, or pressing it again in toggle mode, stops at once if the microphone was already quiet. Otherwise the microphone stays open until it hears quiet or 200 ms pass, so a word still being spoken at release is kept. In hold mode, a tap shorter than 300 ms is ignored without a sound, notification, or history entry. A provider setup error that appears before the tap ends is still shown, because the next dictation would fail the same way.
+Releasing the key, or pressing it again in toggle mode (or after latching in hybrid mode), stops at once if the microphone was already quiet. Otherwise the microphone stays open until it hears quiet or 200 ms pass, so a word still being spoken at release is kept. In hold mode, a tap shorter than 300 ms is ignored without a sound, notification, or history entry. In hybrid mode, releasing a tap shorter than 300 ms latches hands-free recording until you press the same shortcut again, while holding for 300 ms or longer finishes on release; starting a revision from the menu in hybrid mode starts latched immediately so you can finish from the menu or the revise shortcut. A provider setup error that appears before a short hold tap ends is still shown, because the next dictation would fail the same way.
 
 For Voice workflows, total target latency after releasing the key is **under ~3 seconds** for a couple of sentences. Selected text workflows start transformation on the trigger press, so release-to-result latency does not apply.
 
@@ -43,9 +43,9 @@ Recipe starts from this Mac's language and creates the first workflow. Choosing 
 
 | Setting | Options | Default |
 |---|---|---|
-| Trigger hotkey | Any key combo; hold-to-talk or press-to-toggle | ⌥ + ` (hold) |
-| Revise hotkey | Any key combo; uses the global hold-to-talk or press-to-toggle mode | ⌥ + ⇧ + ` |
-| Fn key | Also dictate with Fn alone. With Hold to talk, hold it, or double-tap to start and double-tap again to stop. With Press to toggle, double-tap to start and tap once to stop. Needs no permission. Keyboards whose firmware keeps Fn to itself cannot use it | Off |
+| Trigger hotkey | Any key combo; hold-to-talk, press-to-toggle, or hybrid (tap to toggle hands-free, or hold to talk) | ⌥ + ` (hold) |
+| Revise hotkey | Any key combo; uses the global hold-to-talk, press-to-toggle, or hybrid mode | ⌥ + ⇧ + ` |
+| Modifier key | Also dictate with a standalone modifier key: Off, Fn, Right ⌘, or Right ⌥. With Holding or Hybrid, hold Fn (or double-tap to latch and double-tap to stop); hold Right ⌘ or Right ⌥ for 300 ms until the indicator appears, or double-tap for hands-free (selected-text workflows require a deliberate double-tap on Right ⌘ or Right ⌥). With Pressing twice, double-tap to start and tap once to stop (Right ⌘ and Right ⌥ only stop runs they started). Carbon shortcuts take priority over held modifiers, and zero extra permissions are needed. Keyboards whose firmware keeps Fn to itself, merges Right ⌘ with Left ⌘, or maps AltGr to Control+Option may not support that modifier | Off |
 | Microphone | System default or a specific macOS input device (switchable in Dictation settings and the menu bar dropdown with live hot-plug updates) | The built-in microphone on a Mac that has one, otherwise System default |
 | Enhance quiet audio and trim silence | Machine-local Dictation > Microphone toggle: boosts quiet speech (up to 8× / +18 dB under a 0.98 peak ceiling) and trims outer silence (250 ms margins) in memory for batch downloaded speech models; Apple speech and live-text models stay unchanged | Off |
 | Target language | Any language (free text + common presets) | English |
@@ -142,7 +142,7 @@ Streaming delivery is the narrow exception to cancellation leaving no visible tr
 
 The menu bar icon reflects the pipeline state: idle → recording (filled/red tint) → processing (spinner/pulse) → success flash. Errors (no mic permission, endpoint unreachable, empty transcript) show a non-intrusive notification with the reason. While a run is in progress, the Mac does not idle-sleep and macOS does not nap Syrup.
 
-Recording start and stop cues are opt-in in Delivery settings (off by default) alongside the completion sound picker and a shared sound volume slider (default 100%). In hold mode, the start cue waits 300 ms so short accidental taps stay silent. Stopping normally plays the stop cue after capture finishes and any lowered system audio begins restoring; cancelling, failing, or quitting never plays it.
+Recording start and stop cues are opt-in in Delivery settings (off by default) alongside the completion sound picker and a shared sound volume slider (default 100%). In hold mode, the start cue waits 300 ms so short accidental taps stay silent; toggle mode, hybrid mode, and pre-qualified Right ⌘ / Right ⌥ holds play it immediately when recording begins. Stopping normally plays the stop cue after capture finishes and any lowered system audio begins restoring; cancelling, failing, or quitting never plays it.
 
 To prevent losing long dictations to an accidental tap, pressing Esc after 30 seconds of active recording arms a 4-second confirmation window instead of cancelling immediately: the cue switches to "Press Esc again to cancel" (keeping the live transcript), the menu bar icon changes to `escape`, and a second Esc within 4 seconds cancels. Recordings under 30 seconds, release tails, transcription, and transformation still cancel on a single Esc, and Pause Shortcuts cancels unconditionally.
 
@@ -225,6 +225,6 @@ Named profiles never inherit Debug `.env` overrides, keep their API keys isolate
 
 ## Portable configuration export and import
 
-In **General > Configuration**, **Export Configuration…** saves a portable JSON file (`syrup-configuration.json`) containing your workflows (including app routing, delivery overrides, and workflow corrections), personal glossary, global replacements, non-secret provider profiles, and 31 portable preferences. API keys, history, usage stats, privacy opt-ins, keyboard shortcuts, CLI binary paths, microphone selection, idle speech-model unload timeout, and batch audio enhancement are never exported and never modified on import.
+In **General > Configuration**, **Export Configuration…** saves a portable JSON file (`syrup-configuration.json`) containing your workflows (including app routing, delivery overrides, and workflow corrections), personal glossary, global replacements, non-secret provider profiles, and portable preferences (31 preferences under schema version 1 when using Holding/Pressing twice with Off or Fn, or 32 preferences including `modifierTrigger` under schema version 2 when using Hybrid mode or Right ⌘ / Right ⌥). API keys, history, usage stats, privacy opt-ins, keyboard shortcuts, CLI binary paths, microphone selection, idle speech-model unload timeout, and batch audio enhancement are never exported and never modified on import.
 
 **Import Configuration…** validates the file off the main thread (up to 4 MB, rejecting glossary exports with a redirect to the Glossary tab, rejecting newer-version files, and refusing to replace settings saved by a newer build), blocks credential redirection if an import would change the server URL of an endpoint that already has a saved API key (or collide with an existing orphaned secret file), asks for confirmation with exact counts, and is disabled while a dictation is active.

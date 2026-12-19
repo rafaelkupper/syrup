@@ -14,6 +14,7 @@ struct HomeStatusTests {
         #expect(HomeStatus.headline(phase: .idle, input: .selection, mode: .hybrid, hasShortcut: true) == Headline(before: "Select text, then press"))
         #expect(HomeStatus.headline(phase: .recording, input: .voice, mode: .hold, hasShortcut: true) == Headline(before: "Listening. Release", after: "to finish"))
         #expect(HomeStatus.headline(phase: .recording, input: .voice, mode: .toggle, hasShortcut: true) == Headline(before: "Listening. Press", after: "to finish"))
+        #expect(HomeStatus.headline(phase: .recording, input: .voice, mode: .hybrid, hasShortcut: true) == Headline(before: "Listening. Release", after: "to finish"))
         #expect(HomeStatus.headline(phase: .recording, input: .voice, mode: .hybrid, hasShortcut: true, isHybridLatched: false) == Headline(before: "Listening. Release", after: "to finish"))
         #expect(HomeStatus.headline(phase: .recording, input: .voice, mode: .hybrid, hasShortcut: true, isHybridLatched: true) == Headline(before: "Listening. Press", after: "to finish"))
         #expect(HomeStatus.headline(phase: .recording, input: .voice, mode: .hold, hasShortcut: true, latchedModifierTrigger: .rightCommand) == Headline(before: "Listening. Double-tap Right ⌘ to finish", showsShortcut: false))

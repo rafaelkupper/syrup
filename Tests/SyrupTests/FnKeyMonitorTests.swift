@@ -138,6 +138,11 @@ struct FnKeyGestureTests {
         // Another key AND modifier release both land inside the same poll: MUST emit .combined (not .released)
         // and leave the gesture in .up with previousUpTime updated.
         #expect(gesture.advance(sample(1.03, fn: false, lastKeyAt: 1.01)) == .combined)
+        // Key pressed right after the release-edge combine (inside the new previousUpTime window) is ignored.
+        var postCombineWindow = FnKeyGesture()
+        #expect(postCombineWindow.advance(sample(1.0, fn: true)) == .pressed)
+        #expect(postCombineWindow.advance(sample(1.03, fn: false, lastKeyAt: 1.01)) == .combined)
+        #expect(postCombineWindow.advance(sample(1.125, fn: true, lastKeyAt: 1.08)) == nil)
         // Next clean press after a brief pause emits .pressed (proves phase became .up, not .ignoring,
         // and previousUpTime updated to 1.03 so the 1.01 key does not block it).
         #expect(gesture.advance(sample(1.125, fn: true, lastKeyAt: 1.01)) == .pressed)
@@ -192,6 +197,12 @@ struct FnKeyGestureTests {
         #expect(primedDown.advance(sample(1.0, fn: true)) == nil)
         #expect(primedDown.advance(sample(1.5, fn: false)) == nil)
         #expect(primedDown.advance(sample(2.0, fn: true)) == .pressed)
+
+        // prime(isDown: false) directly clears a pending first tap even without an intermediate modifier press.
+        var primedClearsTap = FnKeyGesture()
+        _ = tap(&primedClearsTap, at: 1.0)
+        primedClearsTap.prime(isDown: false)
+        #expect(tap(&primedClearsTap, at: 1.2) == false)
 
         // prime(isDown: false) clears prior tap, clears previousUpTime, and exits .ignoring.
         var primedUp = FnKeyGesture()
@@ -723,6 +734,10 @@ struct FnKeyHotkeyTests {
         defer { fixture.finish() }
         fixture.tap(at: 1)
         fixture.tap(at: 1.3)
+        // Exact fnToggleMaximumTap (0.5 s) does not stop the recording.
+        fixture.press(4.0, fn: true)
+        fixture.press(4.5, fn: false)
+        await expectStillRecording(fixture, clock)
         fixture.press(5, fn: true)
         fixture.press(7, fn: false)
         await expectStillRecording(fixture, clock)

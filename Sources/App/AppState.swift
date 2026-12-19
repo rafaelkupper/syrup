@@ -355,11 +355,15 @@ final class AppState {
         )
     }
 
-    func perform(
+    private struct RunStartOptions {
+        let modeOverride: HotkeyMode?
+        let isPreQualifiedModifierHold: Bool
+    }
+
+    private func perform(
         _ command: PipelineCommand,
         stopReason: RunStopReason = .hotkey,
-        runModeOverride: HotkeyMode? = nil,
-        preQualifiedModifierHold: Bool = false
+        startOptions: RunStartOptions? = nil
     ) {
         switch command {
         case .ignore:
@@ -367,8 +371,8 @@ final class AppState {
         case .startRun(let workflowID):
             startRun(
                 workflowID: workflowID,
-                runModeOverride: runModeOverride,
-                preQualifiedModifierHold: preQualifiedModifierHold
+                runModeOverride: startOptions?.modeOverride,
+                preQualifiedModifierHold: startOptions?.isPreQualifiedModifierHold == true
             )
         case .startRevision:
             startRevision(startedFromMenu: stopReason == .menu)
@@ -389,8 +393,10 @@ final class AppState {
         guard isHotkeyPaused == false else { return }
         perform(
             command(for: .triggerPressed(workflowID: workflowID)),
-            runModeOverride: runMode,
-            preQualifiedModifierHold: preQualifiedModifierHold
+            startOptions: RunStartOptions(
+                modeOverride: runMode,
+                isPreQualifiedModifierHold: preQualifiedModifierHold
+            )
         )
     }
 
@@ -578,10 +584,10 @@ final class AppState {
         return (workflow, foreground.processID)
     }
 
-    func startRun(
-        workflowID: UUID? = nil,
-        runModeOverride: HotkeyMode? = nil,
-        preQualifiedModifierHold: Bool = false
+    private func startRun(
+        workflowID: UUID?,
+        runModeOverride: HotkeyMode?,
+        preQualifiedModifierHold: Bool
     ) {
         let (workflow, foregroundPID) = resolvedWorkflow(workflowID: workflowID)
 
@@ -696,7 +702,7 @@ final class AppState {
         return configuration
     }
 
-    private func startRevisionRun(configuration: RunConfiguration, startedFromMenu: Bool = false) {
+    private func startRevisionRun(configuration: RunConfiguration, startedFromMenu: Bool) {
         let run = PipelineRun(
             configuration: configuration,
             triggerWorkflowID: nil,

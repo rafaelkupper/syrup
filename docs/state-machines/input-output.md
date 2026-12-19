@@ -124,7 +124,7 @@ Tests: `FnKeyGestureTests`: `holdingAndReleasingFnAloneIsAGesture`, `anotherKeyD
 
 Open questions:
 
-- Suspected, unverified: a key pressed within one 30 ms poll of Fn reads as Fn alone. Sequence, hold mode, idle: Fn down; another key down less than 30 ms later, before the next poll; hold both 300 ms or more; release both. The first poll that sees Fn starts a run and dates the press after the key, so no combination is seen and the release delivers a dictation. In toggle mode the same chord released within 500 ms stops a recording. The model's key press always lands after a poll, so it cannot see this.
+- **Fixed on `parity/phase2`:** both the first-down-interval chord race (via `previousUpTime` checking `secondsSinceKeyDown <= sample.time - previousUpTime`) and the release-edge combination race (checking combinations before release) are now closed in `FnKeyGesture`, which also emits `.holdQualified` at 300 ms and supports `prime(isDown:)` and `suppressCurrentPress(isKeyDown:)`.
 
 ### Fn polling
 
@@ -160,7 +160,7 @@ Tests: `FnKeyHotkeyTests.pollingRunsOnlyWhileEnabledAndListening`. `FnShortcutMo
 Open questions:
 
 - Stopping is why F1 happened: the release of a run Fn started is never sampled, so `HotkeyController` now cancels a recording Fn started when it stops the monitor.
-- Turning the Fn option on, or resuming, while Fn is held starts a hold-mode recording at once, because start resets the gesture. The model includes this; whether it is wanted is a product question.
+- Turning the modifier trigger on, or resuming, while the modifier is already held now calls `gesture.prime(isDown:)` on `start()`, putting the gesture into `.ignoring` until release so an already-held key never misfires.
 
 ### Fn hold, latch, and toggle
 
@@ -938,7 +938,7 @@ Open questions:
 The inventory's one suspicion, turning the Fn option off during an ordinary Fn hold, became F1, confirmed and fixed. These three came up while checking the code for this document. None has been reproduced, and no model covers them.
 
 - **Removing a workflow during its hold drops the release.** Section: [Shortcut registration, pause, and Esc](#shortcut-registration-pause-and-esc). Sequence: hold mode; press workflow W's shortcut (recording starts); remove W from the workflow list while holding; release. `rebuildWorkflowShortcuts` detaches W and the membership guard drops a queued release, so recording continues until Esc, pausing, or the duration limit.
-- **A key pressed within one Fn poll of Fn reads as Fn alone.** Section: [Fn gesture](#fn-gesture). Sequence: hold mode, idle; Fn down; another key down less than 30 ms later, before the next poll; hold both 300 ms or more; release both. The press is dated at the first poll that sees Fn, after the key, so no combination is seen and the release delivers a dictation. In toggle mode the same chord released within 500 ms stops a recording.
+- **A key pressed within one Fn poll of Fn reads as Fn alone — fixed.** Closed on `parity/phase2` by tracking `previousUpTime` in `FnKeyGesture` and checking combinations before release, covered in `FnKeyGestureTests` and `ModifierTriggerHardwareTests`.
 - **Fn ends no toggle run after a mode switch.** Section: [Fn hold, latch, and toggle](#fn-hold-latch-and-toggle). Sequence: toggle mode; Fn double-tap (recording starts); set the hotkey mode to hold; Fn tap or hold. Both are ignored, so only Esc, the dictate shortcut, or the duration limit ends the run.
 
 ## Small machines

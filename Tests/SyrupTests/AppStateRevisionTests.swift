@@ -438,5 +438,23 @@ struct AppStateRevisionTests {
         #expect(state.activeRun?.isLatched != true)
         await expectPasteboardWrites(pasteboard, ["Revised result", "Revised result", "Revised result"])
         await expectState(state, .idle)
+
+        // 4. Default startRevision() starts unlatched in Hybrid mode, and stopping after a loud buffer
+        //    clears isHybridRecordingLatched while still in releaseTail.
+        state.startRevision()
+        await eventually { recorder.startCount == 4 }
+        #expect(state.activeRun?.isLatched == false)
+        #expect(state.isHybridRecordingLatched == false)
+        clock.advance(by: .milliseconds(100))
+        state.revisionTriggerReleased()
+        #expect(state.isHybridRecordingLatched == true)
+        recorder.yield(dBFS: -10)
+        await eventually { state.activeRun?.lastLevelAt != nil }
+        state.revisionTriggerPressed()
+        #expect(state.pipelineState == .recording)
+        #expect(state.activeRun?.recordingPhase == .releaseTail)
+        #expect(state.isHybridRecordingLatched == false)
+        state.cancelRequested()
+        await state.waitForPendingWork()
     }
 }
