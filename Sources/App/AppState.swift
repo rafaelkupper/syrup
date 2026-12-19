@@ -286,6 +286,9 @@ final class AppState {
         settings.onInteractiveRecordingCueChanged = { [weak self] in
             self?.syncRecordingCueInteraction()
         }
+        settings.onAutomationAccessChanged = { [weak self] in
+            self?.automation?.syncAccess()
+        }
         history.onRecordsRemoved = { [weak results] removedIDs in
             results?.handleRecordsRemoved(removedIDs)
         }

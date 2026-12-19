@@ -5,11 +5,13 @@ import io
 import json
 from pathlib import Path
 import plistlib
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-import release
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import release  # noqa: E402
 
 
 class PublisherConfigurationTests(unittest.TestCase):
@@ -96,6 +98,51 @@ class PublisherConfigurationTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "publisher configuration"):
                     release.main()
                 run.assert_not_called()
+
+    def test_verify_requires_signed_hardened_universal_cli_helper(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory) / "Syrup.app"
+            (app / "Contents/MacOS").mkdir(parents=True)
+            (app / "Contents/MacOS/Syrup").write_bytes(b"app")
+
+            with patch.object(release, "run"):
+                with self.assertRaisesRegex(SystemExit, "Missing CLI helper"):
+                    release.verify(app, "TEAMID1234")
+
+            helper = app / "Contents/Helpers/syrup"
+            helper.parent.mkdir(parents=True)
+            helper.write_bytes(b"cli")
+
+            checked_nested = []
+            lipo_targets = []
+
+            def fake_run(*command, **kwargs):
+                cmd = [str(x) for x in command]
+                if cmd[:2] == ["codesign", "--verify"] and "--deep" not in cmd:
+                    checked_nested.append(Path(cmd[-1]))
+
+            def fake_check_output(command, **kwargs):
+                cmd = [str(x) for x in command]
+                if cmd[0] == "lipo":
+                    lipo_targets.append(Path(cmd[-1]))
+                    return b"arm64 x86_64\n"
+                if "--entitlements" in cmd:
+                    return plistlib.dumps({})
+                if "-dv" in cmd:
+                    return b"TeamIdentifier=TEAMID1234\nTimestamp=2026-01-01\nflags=0x10000(runtime)\n"
+                raise AssertionError(f"Unexpected check_output: {cmd}")
+
+            with patch.object(release, "run", side_effect=fake_run), \
+                    patch.object(release.subprocess, "check_output", side_effect=fake_check_output):
+                release.verify(app, "TEAMID1234")
+
+            self.assertIn(helper, checked_nested)
+            self.assertIn(helper, lipo_targets)
+
+    def test_manifest_reads_syrup_version_with_embedded_cli_target(self):
+        version, build = release.manifest()
+        self.assertRegex(version, r"^\d+\.\d+(\.\d+)?$")
+        self.assertGreater(build, 0)
 
 
 if __name__ == "__main__":

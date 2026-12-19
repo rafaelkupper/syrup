@@ -17,7 +17,10 @@ targets:
   Syrup:
     type: application
     platform: macOS
-    sources: [Sources]
+    sources:
+      - path: Sources
+        excludes:
+          - ControlTool/**
     info:
       path: Sources/App/Info.plist
       properties:
@@ -36,6 +39,13 @@ targets:
       - package: Sparkle
       - package: FluidAudio
       - package: KeyboardShortcuts
+      - target: SyrupCLI
+        embed: true
+        link: false
+        codeSign: true
+        copy:
+          destination: wrapper
+          subpath: Contents/Helpers
     settings:
       base:
         SWIFT_VERSION: "6.0"
@@ -63,6 +73,30 @@ targets:
         Debug:
           # Keep Debug debuggable: hardened runtime blocks LLDB attach, and the
           # default-injected get-task-allow entitlement only matters here.
+          ENABLE_HARDENED_RUNTIME: false
+        Release:
+          ENABLE_HARDENED_RUNTIME: true
+          CODE_SIGN_INJECT_BASE_ENTITLEMENTS: false
+  SyrupCLI:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Sources/Control
+      - path: Sources/ControlTool
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        PRODUCT_NAME: syrup
+        PRODUCT_MODULE_NAME: SyrupCLI
+        PRODUCT_BUNDLE_IDENTIFIER: org.syrup.SyrupApp.cli
+        SKIP_INSTALL: true
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: $(SYRUP_CODE_SIGN_IDENTITY)
+        DEVELOPMENT_TEAM: $(SYRUP_DEVELOPMENT_TEAM)
+        SYRUP_CODE_SIGN_IDENTITY: "-"
+        SYRUP_DEVELOPMENT_TEAM: ""
+      configs:
+        Debug:
           ENABLE_HARDENED_RUNTIME: false
         Release:
           ENABLE_HARDENED_RUNTIME: true

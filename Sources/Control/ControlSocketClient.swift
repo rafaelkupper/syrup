@@ -1,0 +1,66 @@
+import Darwin
+import Foundation
+
+protocol ControlTransport: Sendable {
+    func send(_ request: ControlRequest) throws -> ControlResponse
+}
+
+/// Same-UID `AF_UNIX` client for talking to the running Syrup control server.
+struct ControlSocketClient: ControlTransport, Sendable {
+    let socketPath: String
+    let readTimeoutSeconds: Int
+    let writeTimeoutSeconds: Int
+    let expectedPeerUID: uid_t
+
+    init(
+        socketPath: String = ControlSocketAddress.defaultSocketPath(),
+        readTimeoutSeconds: Int = 120,
+        writeTimeoutSeconds: Int = 5,
+        expectedPeerUID: uid_t = geteuid()
+    ) {
+        self.socketPath = socketPath
+        self.readTimeoutSeconds = readTimeoutSeconds
+        self.writeTimeoutSeconds = writeTimeoutSeconds
+        self.expectedPeerUID = expectedPeerUID
+    }
+
+    func send(_ request: ControlRequest) throws -> ControlResponse {
+        var address = try ControlSocketAddress.makeSockAddr(path: socketPath)
+        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else {
+            throw ControlSocketError.ioError
+        }
+        defer { Darwin.close(fd) }
+
+        try ControlSocketAddress.configureSocket(
+            fd,
+            readTimeoutSeconds: readTimeoutSeconds,
+            writeTimeoutSeconds: writeTimeoutSeconds
+        )
+
+        let connectStatus = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard connectStatus == 0 else {
+            switch errno {
+            case ENOENT, ECONNREFUSED:
+                throw ControlSocketError.unreachable
+            default:
+                throw ControlSocketError.ioError
+            }
+        }
+
+        try ControlSocketAddress.verifyPeerUID(fd, expectedUID: expectedPeerUID)
+
+        let encoded = try ControlWire.encode(request)
+        try ControlSocketIO.writeFrame(encoded, to: fd)
+        let responseBytes = try ControlSocketIO.readFrame(from: fd)
+        do {
+            return try ControlWire.decode(ControlResponse.self, from: responseBytes)
+        } catch {
+            throw ControlSocketError.invalidFrame
+        }
+    }
+}

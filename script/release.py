@@ -54,8 +54,11 @@ def verify_archive(archive, team_id):
 
 def verify(app, team_id):
     run("codesign", "--verify", "--deep", "--strict", "--verbose=2", app)
+    helper = app / "Contents/Helpers/syrup"
+    if not helper.is_file():
+        raise SystemExit(f"Missing CLI helper: {helper}")
     for nested in app.rglob("*"):
-        if nested.suffix in (".xpc", ".app", ".framework") or (nested.is_file() and nested.name == "Autoupdate"):
+        if nested.suffix in (".xpc", ".app", ".framework") or (nested.is_file() and (nested.name == "Autoupdate" or nested == helper)):
             run("codesign", "--verify", "--strict", "--verbose=2", nested)
             entitlements = subprocess.check_output(["codesign", "-d", "--entitlements", ":-", str(nested)], stderr=subprocess.DEVNULL)
             helper_entitlements = plistlib.loads(entitlements) if entitlements else {}
@@ -70,7 +73,7 @@ def verify(app, team_id):
     entitlements = subprocess.check_output(["codesign", "-d", "--entitlements", ":-", str(app)], stderr=subprocess.DEVNULL)
     if plistlib.loads(entitlements).get("com.apple.security.get-task-allow", False):
         raise SystemExit("Release has get-task-allow")
-    for binary in (app / "Contents/MacOS/Syrup", app / "Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle"):
+    for binary in (app / "Contents/MacOS/Syrup", helper, app / "Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle"):
         arches = subprocess.check_output(["lipo", "-archs", str(binary)]).decode().split()
         if set(arches) != {"arm64", "x86_64"}:
             raise SystemExit(f"Not universal: {binary}")
