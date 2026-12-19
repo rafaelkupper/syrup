@@ -61,6 +61,9 @@ final class PipelineRun {
     /// Opt-ins frozen at the trigger, so turning one on mid-run never applies to that run. Turning one
     /// off mid-run still wins: the run checks the live setting again before it keeps anything.
     let keepsUsageStats: Bool
+    /// True only when an opt-in `syrup://` link started this run, so links cannot stop or cancel
+    /// physical-hotkey runs.
+    let startedByDeepLink: Bool
     /// When true, records produced by this run stay in memory even if history persistence is enabled
     /// (for example, reprocessing or retrying a pre-opt-in volatile record).
     let forcesMemoryOnlyHistory: Bool
@@ -94,6 +97,7 @@ final class PipelineRun {
         startedFromRevisionMenu: Bool = false,
         isPreQualifiedModifierHold: Bool = false,
         holdsPaste: Bool = false,
+        startedByDeepLink: Bool = false,
         activities: any ProcessActivityControlling,
         isVoiceInput: Bool = true,
         providerSnapshot: TransformerSnapshot? = nil,
@@ -131,6 +135,7 @@ final class PipelineRun {
         pinsDeliveryTarget = settings.pinDeliveryTarget
         lowersOtherAudio = settings.lowerOtherAudioWhileRecording
         keepsUsageStats = settings.keepsUsageStats
+        self.startedByDeepLink = startedByDeepLink
         self.forcesMemoryOnlyHistory = forcesMemoryOnlyHistory
         if case .transcribeOnly = configuration.purpose {
             glossaryBlock = nil

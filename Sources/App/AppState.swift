@@ -154,6 +154,17 @@ final class AppState {
     private var isRevisionRun: Bool { activeRun?.configuration.purpose.isRevision == true }
     /// Run tasks that have not returned yet, keyed by run ID. See `launch`.
     @ObservationIgnored private var runTasks: [UUID: Task<Void, Never>] = [:]
+    /// Single-flight side-channel text transformation task (AppIntents / CLI).
+    @ObservationIgnored var activeAutomationTransformTask: Task<String, any Error>?
+    @ObservationIgnored private var pendingShowSettings = false
+    @ObservationIgnored var showSettingsWindow: (() -> Void)? {
+        didSet {
+            if let showSettingsWindow, pendingShowSettings {
+                pendingShowSettings = false
+                showSettingsWindow()
+            }
+        }
+    }
     @ObservationIgnored var foregroundActivityChanged: ((Bool) -> Void)?
     /// Once-per-launch notices from the selection read at a run's start (`resolveRunContext`).
     @ObservationIgnored private var didNotifyEmptySelectionContext = false
@@ -535,12 +546,28 @@ final class AppState {
         switch action {
         case .finish:
             guard controls.allowsFinish else { return }
-            hotkeyController?.retireModifierGestureForCueAction()
-            perform(command(for: .finishRecording), stopReason: .cue)
+            finishRecordingExternally()
         case .cancel:
             guard controls.allowsCancel else { return }
-            hotkeyController?.retireModifierGestureForCueAction()
-            cancelRequested()
+            cancelRunExternally()
+        }
+    }
+
+    func finishRecordingExternally() {
+        hotkeyController?.retireModifierGestureForCueAction()
+        perform(command(for: .finishRecording), stopReason: .cue)
+    }
+
+    func cancelRunExternally() {
+        hotkeyController?.retireModifierGestureForCueAction()
+        cancelRequested()
+    }
+
+    func requestShowSettingsWindow() {
+        if let showSettingsWindow {
+            showSettingsWindow()
+        } else {
+            pendingShowSettings = true
         }
     }
 
@@ -627,6 +654,7 @@ final class AppState {
     /// run, puts the output volume back, and writes pending history.
     func prepareForTermination() async {
         dismissWorkflowSwitcher()
+        activeAutomationTransformTask?.cancel()
         if activeRun != nil || pipelineState != .idle {
             cancelActiveRun()
         }
@@ -709,17 +737,58 @@ final class AppState {
     ) {
         dismissWorkflowSwitcher()
         let (workflow, foregroundPID) = resolvedWorkflow(workflowID: workflowID)
+        launchWorkflowRun(
+            workflow: workflow,
+            triggerWorkflowID: workflowID,
+            foregroundPID: foregroundPID,
+            runModeOverride: runModeOverride,
+            preQualifiedModifierHold: preQualifiedModifierHold,
+            holdsPaste: holdsPasteNow
+        )
+    }
 
+    func startAutomationRun(
+        workflowID: UUID?,
+        holdsPaste: Bool,
+        startedByDeepLink: Bool
+    ) {
+        dismissWorkflowSwitcher()
+        let workflow = workflowID.flatMap { id in
+            settings.workflowList.workflows.first { $0.id == id }
+        } ?? settings.activeWorkflow
+        guard workflow.input == .voice, workflow.includeSelectionContext == false else { return }
+        let effectiveHoldsPaste = holdsPaste || holdsPasteNow
+        let foregroundPID = effectiveHoldsPaste ? nil : frontmostApplication(false).processID
+        launchWorkflowRun(
+            workflow: workflow,
+            triggerWorkflowID: workflowID,
+            foregroundPID: foregroundPID,
+            runModeOverride: .toggle,
+            holdsPaste: effectiveHoldsPaste,
+            startedByDeepLink: startedByDeepLink
+        )
+    }
+
+    private func launchWorkflowRun(
+        workflow: Workflow,
+        triggerWorkflowID: UUID?,
+        foregroundPID: pid_t?,
+        runModeOverride: HotkeyMode?,
+        preQualifiedModifierHold: Bool = false,
+        holdsPaste: Bool,
+        startedByDeepLink: Bool = false
+    ) {
         let inputs = settings.runInputs(for: workflow)
         let initialConfiguration = RunConfigurationBuilder.configuration(for: inputs)
         let run = PipelineRun(
             configuration: initialConfiguration,
-            triggerWorkflowID: workflowID,
+            triggerWorkflowID: triggerWorkflowID,
             triggeredAt: recordingClock.now,
             settings: settings,
             hotkeyModeOverride: runModeOverride,
             isPreQualifiedModifierHold: preQualifiedModifierHold,
-            holdsPaste: holdsPasteNow,
+            holdsPaste: holdsPaste,
+            startedByDeepLink: startedByDeepLink,
             activities: processActivity,
             isVoiceInput: workflow.input == .voice,
             providerSnapshot: initialConfiguration.purpose.isTransformation ? providerSnapshot(for: initialConfiguration) : nil,
@@ -880,7 +949,7 @@ final class AppState {
         }
     }
 
-    private func providerSnapshot(for configuration: RunConfiguration) -> TransformerSnapshot {
+    func providerSnapshot(for configuration: RunConfiguration) -> TransformerSnapshot {
         if let profileID = configuration.openAIProfileID,
            settings.providerProfileList.profile(id: profileID) == nil {
             return .failed(TranslationError.missingProviderProfile)

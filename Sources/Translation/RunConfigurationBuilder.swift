@@ -173,6 +173,47 @@ enum RunConfigurationBuilder {
         return (configuration, inputText)
     }
 
+    /// A direct text transformation from AppIntents or the CLI: no audio capture or selection read.
+    /// Spoken dictation editing instructions are always off, delivery is always copy-only, and voice
+    /// workflows still apply workflow and global replacements (without speech mishearing rules).
+    static func textTransformation(
+        workflow: Workflow,
+        provider: TranslationProvider,
+        glossary: GlossaryList,
+        replacements: [Correction] = []
+    ) -> RunConfiguration? {
+        guard workflow.kind.isTranscribeOnly == false else { return nil }
+        let instruction = PromptBuilder.instruction(
+            for: workflow.kind,
+            glossary: glossary,
+            context: nil,
+            dictation: .off
+        )
+        let corrections: [Correction]
+        if workflow.input == .voice {
+            var composed = workflow.corrections
+            composed.append(contentsOf: replacements.prefix(ReplacementList.maximumUsed))
+            corrections = composed
+        } else {
+            corrections = []
+        }
+        return RunConfiguration(
+            workflowID: workflow.id,
+            deliveryOverride: .copyOnly,
+            workflowName: workflow.name,
+            dictationLocaleID: workflow.dictationLocaleID,
+            instruction: instruction,
+            provider: provider,
+            openAIProfileID: provider == .openAICompatible ? workflow.openAIProfileID : nil,
+            transformation: snapshot(for: workflow, instruction: instruction, isContextual: false),
+            purpose: .dictation,
+            contextText: nil,
+            speechVocabulary: [],
+            speechEngine: workflow.speechEngine,
+            corrections: corrections
+        )
+    }
+
     /// Reprocesses a stored dictation transcript through another workflow. Always copies only
     /// and leaves corrections empty because `record.transcript` already holds the post-correction text.
     static func reprocess(
