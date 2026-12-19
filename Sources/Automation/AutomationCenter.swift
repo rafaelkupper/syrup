@@ -15,6 +15,51 @@ enum AutomationCenter {
         let snapshot = host.automationSnapshot()
         try verifyAccess(for: command, source: source, access: snapshot.access)
 
+        if case .transform(let text, let reference) = command {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.isEmpty == false else {
+                throw .emptyText
+            }
+            guard trimmed.count <= maximumTransformCharacters else {
+                throw .textTooLong
+            }
+            let workflow = try resolveWorkflowOrActive(reference, in: snapshot)
+            guard workflow.isTranscribeOnly == false else {
+                throw .noTextTransformation
+            }
+            do {
+                let output = try await host.automationTransform(text: trimmed, workflowID: workflow.id)
+                return .transformed(output)
+            } catch let error as AutomationError {
+                throw error
+            } catch is CancellationError {
+                throw .transformFailed(.cancelled)
+            } catch {
+                throw .transformFailed(.failed)
+            }
+        }
+
+        return try performSynchronous(command, source: source, snapshot: snapshot, on: host)
+    }
+
+    @MainActor
+    @discardableResult
+    static func performDeepLink(
+        _ command: AutomationCommand,
+        on host: any AutomationHost
+    ) throws(AutomationError) -> AutomationOutcome {
+        let snapshot = host.automationSnapshot()
+        try verifyAccess(for: command, source: .deepLink, access: snapshot.access)
+        return try performSynchronous(command, source: .deepLink, snapshot: snapshot, on: host)
+    }
+
+    @MainActor
+    private static func performSynchronous(
+        _ command: AutomationCommand,
+        source: AutomationSource,
+        snapshot: AutomationSnapshot,
+        on host: any AutomationHost
+    ) throws(AutomationError) -> AutomationOutcome {
         switch command {
         case .status:
             return .status(snapshot)
@@ -46,32 +91,12 @@ enum AutomationCenter {
             host.automationSetHotkeysPaused(paused, reason: reason)
             return .ok
 
-        case .transform(let text, let reference):
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.isEmpty == false else {
-                throw .emptyText
-            }
-            guard trimmed.count <= maximumTransformCharacters else {
-                throw .textTooLong
-            }
-            let workflow = try resolveWorkflowOrActive(reference, in: snapshot)
-            guard workflow.isTranscribeOnly == false else {
-                throw .noTextTransformation
-            }
-            do {
-                let output = try await host.automationTransform(text: trimmed, workflowID: workflow.id)
-                return .transformed(output)
-            } catch let error as AutomationError {
-                throw error
-            } catch is CancellationError {
-                throw .transformFailed(.cancelled)
-            } catch {
-                throw .transformFailed(.failed)
-            }
-
         case .openSettings:
             host.automationOpenSettings()
             return .ok
+
+        case .transform:
+            throw .disabled
         }
     }
 

@@ -154,7 +154,10 @@ fi
 rsync -a --delete "$source_root/Sources/" "$test_root/Sources/"
 rsync -a --delete "$source_root/Tests/" "$test_root/Tests/"
 cp "$source_root/project.yml" "$source_root/Syrup.entitlements" "$test_root/"
-sed -i '' "s/org\.syrup\.SyrupApp/org.syrup.SyrupIsolatedTests.$run_token/" "$test_root/project.yml"
+sed -i '' \
+    -e "s/org\.syrup\.SyrupApp/org.syrup.SyrupIsolatedTests.$run_token/" \
+    -e "s/SYRUP_URL_SCHEME: syrup/SYRUP_URL_SCHEME: syrup-test-$run_token/" \
+    "$test_root/project.yml"
 cd "$test_root"
 xcodegen
 resolved_path=Syrup.xcodeproj/project.xcworkspace/xcshareddata/swiftpm

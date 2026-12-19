@@ -37,6 +37,12 @@ final class SyrupAppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    /// Opt-in `syrup://` deep links enter through `AutomationRuntime` without hiding or activating
+    /// the app on its own; only `syrup://settings` opens the Settings window.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        AutomationRuntime.shared.handleIncomingURLs(urls)
+    }
+
     /// Every quit path (menu, Command-Q, logout, an update relaunch) ends the run, restores the
     /// output volume, and writes pending history before the process exits.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

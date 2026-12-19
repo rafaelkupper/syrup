@@ -23,6 +23,11 @@ targets:
       properties:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleURLTypes:
+          - CFBundleURLName: org.syrup.SyrupApp.links
+            CFBundleTypeRole: Viewer
+            CFBundleURLSchemes:
+              - $(SYRUP_URL_SCHEME)
         SUFeedURL: $(SYRUP_UPDATE_FEED_URL)
         SUPublicEDKey: $(SYRUP_UPDATE_PUBLIC_KEY)
         SUEnableSystemProfiling: false
@@ -48,6 +53,7 @@ targets:
         SYRUP_DEVELOPMENT_TEAM: ""
         SYRUP_UPDATE_FEED_URL: ""
         SYRUP_UPDATE_PUBLIC_KEY: ""
+        SYRUP_URL_SCHEME: syrup
         GENERATE_INFOPLIST_FILE: true
         PRODUCT_BUNDLE_IDENTIFIER: org.syrup.SyrupApp
         INFOPLIST_KEY_LSUIElement: true
