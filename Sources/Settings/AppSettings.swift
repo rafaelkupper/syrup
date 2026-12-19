@@ -31,6 +31,7 @@ final class AppSettings {
     @ObservationIgnored var onWorkflowListChanged: (() -> Void)?
     @ObservationIgnored var onShowRecordingCueChanged: (() -> Void)?
     @ObservationIgnored var onInteractiveRecordingCueChanged: (() -> Void)?
+    @ObservationIgnored var onAutomationAccessChanged: (() -> Void)?
     /// The only way to change `persistHistory`.
     @ObservationIgnored private(set) lazy var privacyOptIns = PrivacyOptIns(settings: self)
 
@@ -255,6 +256,40 @@ final class AppSettings {
             }
         }
     }
+    var allowDeepLinks: Bool {
+        didSet {
+            userDefaults.set(allowDeepLinks, forKey: Self.allowDeepLinksKey)
+            if allowDeepLinks != oldValue {
+                onAutomationAccessChanged?()
+            }
+        }
+    }
+    var allowDeepLinksToStartDictation: Bool {
+        didSet {
+            userDefaults.set(
+                allowDeepLinksToStartDictation,
+                forKey: Self.allowDeepLinksToStartDictationKey
+            )
+            if allowDeepLinksToStartDictation != oldValue {
+                onAutomationAccessChanged?()
+            }
+        }
+    }
+    var allowCommandLine: Bool {
+        didSet {
+            userDefaults.set(allowCommandLine, forKey: Self.allowCommandLineKey)
+            if allowCommandLine != oldValue {
+                onAutomationAccessChanged?()
+            }
+        }
+    }
+    var automationAccess: AutomationAccess {
+        AutomationAccess(
+            deepLinks: allowDeepLinks,
+            deepLinksStartDictation: allowDeepLinks && allowDeepLinksToStartDictation,
+            commandLine: allowCommandLine
+        )
+    }
     var includeCommonTechTerms: Bool {
         didSet {
             userDefaults.set(includeCommonTechTerms, forKey: Self.includeCommonTechTermsKey)
@@ -381,6 +416,18 @@ final class AppSettings {
             forKey: Self.interactiveRecordingCueKey,
             in: userDefaults
         ) ?? false
+        self.allowDeepLinks = Self.storedStrictBool(
+            forKey: Self.allowDeepLinksKey,
+            in: userDefaults
+        ) ?? false
+        self.allowDeepLinksToStartDictation = Self.storedStrictBool(
+            forKey: Self.allowDeepLinksToStartDictationKey,
+            in: userDefaults
+        ) ?? false
+        self.allowCommandLine = Self.storedStrictBool(
+            forKey: Self.allowCommandLineKey,
+            in: userDefaults
+        ) ?? false
         self.includeCommonTechTerms = userDefaults.object(forKey: Self.includeCommonTechTermsKey) as? Bool ?? true
         self.showLiveTranscript = userDefaults.object(forKey: Self.showLiveTranscriptKey) as? Bool ?? true
         self.workflowList = Self.resolvedWorkflowList(in: userDefaults)
@@ -457,6 +504,9 @@ final class AppSettings {
     private static let historyRetentionDaysKey = "historyRetentionDays"
     private static let showRecordingCueKey = "showRecordingCue"
     private static let interactiveRecordingCueKey = "interactiveRecordingCue"
+    private static let allowDeepLinksKey = "allowDeepLinks"
+    private static let allowDeepLinksToStartDictationKey = "allowDeepLinksToStartDictation"
+    private static let allowCommandLineKey = "allowCommandLine"
     private static let includeCommonTechTermsKey = "includeCommonTechTerms"
     private static let showLiveTranscriptKey = "showLiveTranscript"
     private static let avoidBluetoothMicrophoneKey = "avoidBluetoothMicrophone"
@@ -848,8 +898,12 @@ final class AppSettings {
         )
     }
 
-    var hasAnyNewerVersionBlob: Bool {
+    var hasNewerWorkflowBlob: Bool {
         hasNewerVersionBlob(forKey: Self.workflowListKey, currentVersion: WorkflowList.currentVersion)
+    }
+
+    var hasAnyNewerVersionBlob: Bool {
+        hasNewerWorkflowBlob
             || hasNewerVersionBlob(forKey: Self.glossaryListKey, currentVersion: GlossaryList.currentVersion)
             || hasNewerVersionBlob(forKey: Self.replacementListKey, currentVersion: ReplacementList.currentVersion)
             || hasNewerVersionBlob(forKey: Self.providerProfilesKey, currentVersion: ProviderProfileList.currentVersion)

@@ -77,13 +77,29 @@ final class AppState {
     /// A hybrid-mode recording latched open by a short tap or menu revision start, waiting for a second press to finish.
     var isHybridRecordingLatched = false
 
-    var isHotkeyPaused = false {
+    private(set) var pauseReasons: Set<PauseReason> = [] {
         didSet {
             if isHotkeyPaused {
                 dismissWorkflowSwitcher()
                 cancelRequested()
             }
             hotkeyController?.setListening(isHotkeyPaused == false)
+        }
+    }
+
+    var isHotkeyPaused: Bool {
+        get { pauseReasons.isEmpty == false }
+        set { setHotkeysPaused(newValue, reason: .manual) }
+    }
+
+    func setHotkeysPaused(_ paused: Bool, reason: PauseReason) {
+        if paused {
+            pauseReasons.insert(reason)
+        } else {
+            pauseReasons.remove(reason)
+            if reason == .manual {
+                pauseReasons.remove(.link)
+            }
         }
     }
     @ObservationIgnored private var hotkeyController: HotkeyController?
