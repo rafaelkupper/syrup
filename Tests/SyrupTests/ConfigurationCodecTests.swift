@@ -133,7 +133,9 @@ struct ConfigurationCodecTests {
 
     @Test
     func allowlistsMatchSettingsEnumsExactly() {
+        #expect(PortablePreferences.schema1HotkeyModes == ["hold", "toggle"])
         #expect(PortablePreferences.validHotkeyModes == Set(HotkeyMode.allCases.map(\.rawValue)))
+        #expect(PortablePreferences.validModifierTriggers == Set(ModifierTrigger.allCases.map(\.rawValue)))
         #expect(PortablePreferences.validSuccessSounds == Set(SuccessSound.allCases.map(\.rawValue)))
     }
 
@@ -169,6 +171,8 @@ struct ConfigurationCodecTests {
 
         let decoded = try ConfigurationCodec.decode(data)
         #expect(decoded == config)
+        #expect(decoded.schemaVersion == 1)
+        try ConfigurationCodec.validate(decoded)
         #expect(decoded.workflowList.version == 4)
         #expect(decoded.replacementList.replacements.count == 2)
         #expect(decoded.replacementList.replacements[1] == Correction(heard: "", replacement: ""))
@@ -280,7 +284,7 @@ struct ConfigurationCodecTests {
 
         // Future schemaVersion -> .newerVersion even with unknown body shape.
         #expect(throws: ConfigurationCodecError.newerVersion) {
-            _ = try ConfigurationCodec.decode(Data(#"{"format":"syrup-configuration","schemaVersion":2,"future":"shape"}"#.utf8))
+            _ = try ConfigurationCodec.decode(Data(#"{"format":"syrup-configuration","schemaVersion":3,"future":"shape"}"#.utf8))
         }
 
         // Future child versions -> .newerVersion even when body shape is completely unknown.
@@ -328,7 +332,17 @@ struct ConfigurationCodecTests {
         }
         #expect(throws: ConfigurationCodecError.invalidDocument) {
             _ = try ConfigurationCodec.encode(PortableConfiguration(
-                schemaVersion: 2,
+                schemaVersion: 0,
+                workflowList: valid.workflowList,
+                glossaryList: valid.glossaryList,
+                replacementList: valid.replacementList,
+                providerProfiles: valid.providerProfiles,
+                preferences: valid.preferences
+            ))
+        }
+        #expect(throws: ConfigurationCodecError.invalidDocument) {
+            _ = try ConfigurationCodec.encode(PortableConfiguration(
+                schemaVersion: 3,
                 workflowList: valid.workflowList,
                 glossaryList: valid.glossaryList,
                 replacementList: valid.replacementList,
@@ -841,5 +855,136 @@ struct ConfigurationCodecTests {
             providerProfiles: ProviderProfileList(),
             preferences: base.preferences
         ))
+    }
+
+    @Test
+    func schema1AndSchema2RulesEnforceHybridAndModifierTriggerCompatibilitySymmetrically() throws {
+        let base = sampleConfiguration()
+
+        // requiredSchemaVersion picks 1 for hold/toggle without modifierTrigger, 2 for hybrid or any modifierTrigger.
+        var holdNoTrigger = base.preferences
+        holdNoTrigger.hotkeyMode = "hold"
+        holdNoTrigger.modifierTrigger = nil
+        #expect(PortableConfiguration.requiredSchemaVersion(for: holdNoTrigger) == 1)
+
+        var hybridNoTrigger = holdNoTrigger
+        hybridNoTrigger.hotkeyMode = "hybrid"
+        #expect(PortableConfiguration.requiredSchemaVersion(for: hybridNoTrigger) == 2)
+
+        var holdWithTrigger = holdNoTrigger
+        holdWithTrigger.dictateWithFnKey = false
+        holdWithTrigger.modifierTrigger = "rightCommand"
+        #expect(PortableConfiguration.requiredSchemaVersion(for: holdWithTrigger) == 2)
+
+        // Valid schema 2 documents round-trip with 32 preference keys and schemaVersion 2.
+        for (mode, trigger, fnFlag) in [
+            ("hybrid", "off", false),
+            ("hybrid", "fn", true),
+            ("hybrid", "rightCommand", false),
+            ("hybrid", "rightOption", false),
+            ("hold", "rightCommand", false),
+            ("toggle", "rightOption", false),
+            ("hold", "fn", true),
+            ("toggle", "off", false),
+        ] {
+            var prefs = base.preferences
+            prefs.hotkeyMode = mode
+            prefs.modifierTrigger = trigger
+            prefs.dictateWithFnKey = fnFlag
+            let config = PortableConfiguration(
+                workflowList: base.workflowList,
+                glossaryList: base.glossaryList,
+                replacementList: base.replacementList,
+                providerProfiles: base.providerProfiles,
+                preferences: prefs
+            )
+            #expect(config.schemaVersion == 2)
+            let data = try ConfigurationCodec.encode(config)
+            let obj = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let prefObj = try #require(obj["preferences"] as? [String: Any])
+            #expect(obj["schemaVersion"] as? Int == 2)
+            #expect(prefObj.count == 32)
+            #expect(prefObj["modifierTrigger"] as? String == trigger)
+            let decoded = try ConfigurationCodec.decode(data)
+            #expect(decoded == config)
+            #expect(decoded.schemaVersion == 2)
+            try ConfigurationCodec.validate(decoded)
+        }
+
+        // Schema 1 rejects hybrid hotkeyMode and any modifierTrigger key (including explicit null).
+        var schema1HybridPrefs = base.preferences
+        schema1HybridPrefs.hotkeyMode = "hybrid"
+        schema1HybridPrefs.modifierTrigger = nil
+        let schema1Hybrid = PortableConfiguration(
+            schemaVersion: 1,
+            workflowList: base.workflowList,
+            glossaryList: base.glossaryList,
+            replacementList: base.replacementList,
+            providerProfiles: base.providerProfiles,
+            preferences: schema1HybridPrefs
+        )
+        #expect(throws: ConfigurationCodecError.invalidDocument) {
+            _ = try ConfigurationCodec.encode(schema1Hybrid)
+        }
+        #expect(throws: ConfigurationCodecError.invalidDocument) {
+            _ = try ConfigurationCodec.decode(try JSONEncoder().encode(schema1Hybrid))
+        }
+
+        var schema1WithTrigger = try jsonObject(from: base)
+        var s1Prefs = try #require(schema1WithTrigger["preferences"] as? [String: Any])
+        s1Prefs["modifierTrigger"] = NSNull()
+        schema1WithTrigger["preferences"] = s1Prefs
+        #expect(throws: ConfigurationCodecError.invalidDocument) {
+            _ = try ConfigurationCodec.decode(try encodeJSON(schema1WithTrigger))
+        }
+        s1Prefs["modifierTrigger"] = "fn"
+        schema1WithTrigger["preferences"] = s1Prefs
+        #expect(throws: ConfigurationCodecError.invalidDocument) {
+            _ = try ConfigurationCodec.decode(try encodeJSON(schema1WithTrigger))
+        }
+        var schema1ModelTriggerPrefs = base.preferences
+        schema1ModelTriggerPrefs.modifierTrigger = "fn"
+        #expect(throws: ConfigurationCodecError.invalidDocument) {
+            _ = try ConfigurationCodec.encode(PortableConfiguration(
+                schemaVersion: 1,
+                workflowList: base.workflowList,
+                glossaryList: base.glossaryList,
+                replacementList: base.replacementList,
+                providerProfiles: base.providerProfiles,
+                preferences: schema1ModelTriggerPrefs
+            ))
+        }
+
+        // Schema 2 rejects missing/null modifierTrigger, unknown values, unknown hotkeyMode, and dictateWithFnKey mismatches.
+        let invalidSchema2Cases: [(String, String?, Bool)] = [
+            ("hold", nil, false),
+            ("hybrid", nil, false),
+            ("hybrid", "leftCommand", false),
+            ("double", "off", false),
+            ("hybrid", "fn", false),
+            ("hybrid", "off", true),
+            ("hold", "rightCommand", true),
+            ("toggle", "rightOption", true),
+        ]
+        for (mode, trigger, fnFlag) in invalidSchema2Cases {
+            var prefs = base.preferences
+            prefs.hotkeyMode = mode
+            prefs.modifierTrigger = trigger
+            prefs.dictateWithFnKey = fnFlag
+            let config = PortableConfiguration(
+                schemaVersion: 2,
+                workflowList: base.workflowList,
+                glossaryList: base.glossaryList,
+                replacementList: base.replacementList,
+                providerProfiles: base.providerProfiles,
+                preferences: prefs
+            )
+            #expect(throws: ConfigurationCodecError.invalidDocument) {
+                _ = try ConfigurationCodec.encode(config)
+            }
+            #expect(throws: ConfigurationCodecError.invalidDocument) {
+                _ = try ConfigurationCodec.decode(try JSONEncoder().encode(config))
+            }
+        }
     }
 }

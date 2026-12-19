@@ -953,6 +953,90 @@ struct AppSettingsTests {
         #expect(try cleanReloaded.deleteProviderProfile(id: otherProfile.id, keychainStore: keychain) == false)
         #expect(try keychain.hasSecret(for: .profile(otherProfile.id)))
     }
+
+    @Test
+    func modifierTriggerAndHybridModePersistMigrateAndReconcileDowngradesWithoutWriteBack() throws {
+        #expect(ModifierTrigger.allCases == [.off, .fn, .rightCommand, .rightOption])
+        #expect(ModifierTrigger.allCases.map(\.id) == ["off", "fn", "rightCommand", "rightOption"])
+        #expect(ModifierTrigger.allCases.map(\.displayName) == ["Off", "Fn", "Right ⌘", "Right ⌥"])
+        #expect(ModifierTrigger.allCases.map(\.spokenName) == ["Off", "Fn", "Right Command", "Right Option"])
+        #expect(HotkeyMode.allCases == [.hold, .toggle, .hybrid])
+        #expect(HotkeyMode.allCases.map(\.id) == ["hold", "toggle", "hybrid"])
+        #expect(HotkeyMode.allCases.map(\.displayName) == ["Hold to talk", "Press to toggle", "Hybrid"])
+
+        // Pure reconciliation matrix.
+        #expect(ModifierTrigger.stored(raw: nil, legacyFn: false) == .off)
+        #expect(ModifierTrigger.stored(raw: nil, legacyFn: true) == .fn)
+        #expect(ModifierTrigger.stored(raw: "leftOption", legacyFn: false) == .off)
+        #expect(ModifierTrigger.stored(raw: "leftOption", legacyFn: true) == .off)
+        #expect(ModifierTrigger.stored(raw: "fn", legacyFn: true) == .fn)
+        #expect(ModifierTrigger.stored(raw: "fn", legacyFn: false) == .off)
+        #expect(ModifierTrigger.stored(raw: "off", legacyFn: false) == .off)
+        #expect(ModifierTrigger.stored(raw: "off", legacyFn: true) == .fn)
+        #expect(ModifierTrigger.stored(raw: "rightCommand", legacyFn: false) == .rightCommand)
+        #expect(ModifierTrigger.stored(raw: "rightCommand", legacyFn: true) == .fn)
+        #expect(ModifierTrigger.stored(raw: "rightOption", legacyFn: false) == .rightOption)
+        #expect(ModifierTrigger.stored(raw: "rightOption", legacyFn: true) == .fn)
+
+        let suiteName = testDomainName("ModifierTriggerSettings")
+        let defaults = try #require(TestDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // Default is .off and does not write back on init.
+        let initial = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+        #expect(initial.modifierTrigger == .off)
+        #expect(initial.dictateWithFnKey == false)
+        #expect(defaults.object(forKey: "modifierTrigger") == nil)
+
+        // Setting hybrid and modifier triggers persists both canonical and legacy mirror keys.
+        initial.hotkeyMode = .hybrid
+        initial.modifierTrigger = .rightCommand
+        #expect(defaults.string(forKey: "hotkeyMode") == "hybrid")
+        #expect(defaults.string(forKey: "modifierTrigger") == "rightCommand")
+        #expect(defaults.bool(forKey: "dictateWithFnKey") == false)
+        #expect(initial.dictateWithFnKey == false)
+
+        // Compatibility setter preserves non-Fn trigger when setting false, switches to .fn on true, and clears .fn on false.
+        initial.dictateWithFnKey = false
+        #expect(initial.modifierTrigger == .rightCommand)
+        initial.dictateWithFnKey = true
+        #expect(initial.modifierTrigger == .fn)
+        #expect(defaults.string(forKey: "modifierTrigger") == "fn")
+        #expect(defaults.bool(forKey: "dictateWithFnKey") == true)
+        initial.dictateWithFnKey = false
+        #expect(initial.modifierTrigger == .off)
+        #expect(defaults.string(forKey: "modifierTrigger") == "off")
+        #expect(defaults.bool(forKey: "dictateWithFnKey") == false)
+
+        initial.modifierTrigger = .rightOption
+        let reloaded = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+        #expect(reloaded.hotkeyMode == .hybrid)
+        #expect(reloaded.modifierTrigger == .rightOption)
+
+        // Upgrade from Syrup 1.1: legacy Bool true with no modifierTrigger key loads .fn without write-back.
+        defaults.removeObject(forKey: "modifierTrigger")
+        defaults.set(true, forKey: "dictateWithFnKey")
+        let upgraded = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+        #expect(upgraded.modifierTrigger == .fn)
+        #expect(defaults.object(forKey: "modifierTrigger") == nil)
+
+        // Downgrade edit: Syrup 1.1 turns Fn off while modifierTrigger was "fn".
+        defaults.set("fn", forKey: "modifierTrigger")
+        defaults.set(false, forKey: "dictateWithFnKey")
+        #expect(AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" }).modifierTrigger == .off)
+
+        // Downgrade edit: Syrup 1.1 turns Fn on while modifierTrigger was "rightCommand".
+        defaults.set("rightCommand", forKey: "modifierTrigger")
+        defaults.set(true, forKey: "dictateWithFnKey")
+        #expect(AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" }).modifierTrigger == .fn)
+
+        // Unknown future trigger reads as .off without overwriting UserDefaults.
+        defaults.set("futureKey", forKey: "modifierTrigger")
+        defaults.set(false, forKey: "dictateWithFnKey")
+        let future = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+        #expect(future.modifierTrigger == .off)
+        #expect(defaults.string(forKey: "modifierTrigger") == "futureKey")
+    }
 }
 
 private struct FrozenVersionHeaderMirror: Decodable {

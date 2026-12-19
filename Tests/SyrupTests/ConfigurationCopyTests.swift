@@ -15,8 +15,8 @@ struct ConfigurationCopyTests {
         #expect(singular.message == "Replace your Syrup configuration?")
         #expect(singular.confirmTitle == "Replace Configuration")
         #expect(singular.detail.contains("1 workflow, 1 glossary term, 1 replacement, and 1 provider profile"))
-        #expect(singular.detail.contains("app routing, delivery, Fn key, and endpoint settings"))
-        #expect(singular.detail.contains("saved API keys, history, usage stats, privacy settings, keyboard shortcuts, and microphone stay untouched"))
+        #expect(singular.detail.contains("app routing, delivery, shortcut mode, modifier key, and endpoint settings"))
+        #expect(singular.detail.contains("saved API keys, history, usage stats, privacy settings, recorded keyboard shortcuts, and microphone stay untouched"))
 
         let plural = ConfigurationCopy.importConfirmation(for: ConfigurationImportSummary(
             workflowCount: 3,

@@ -14,7 +14,8 @@ enum ConfigurationCodec {
 
     static func validate(_ configuration: PortableConfiguration) throws {
         guard configuration.format == PortableConfiguration.formatIdentifier,
-              configuration.schemaVersion == PortableConfiguration.currentSchemaVersion
+              configuration.schemaVersion >= PortableConfiguration.baseSchemaVersion,
+              configuration.schemaVersion <= PortableConfiguration.currentSchemaVersion
         else {
             throw ConfigurationCodecError.invalidDocument
         }
@@ -28,6 +29,7 @@ enum ConfigurationCodec {
             mishearingCount: configuration.glossaryList.terms.reduce(0) { $0 + $1.mishearings.count }
         )
         try validate(
+            schemaVersion: configuration.schemaVersion,
             workflowVersion: configuration.workflowList.version,
             workflows: configuration.workflowList.workflows,
             activeWorkflowID: configuration.workflowList.activeWorkflowID,
@@ -38,7 +40,8 @@ enum ConfigurationCodec {
             replacements: configuration.replacementList.replacements,
             profileVersion: configuration.providerProfiles.version,
             profiles: configuration.providerProfiles.profiles,
-            preferences: configuration.preferences
+            preferences: configuration.preferences,
+            hasModifierTriggerKey: configuration.preferences.modifierTrigger != nil
         )
     }
 
@@ -101,7 +104,7 @@ enum ConfigurationCodec {
             throw ConfigurationCodecError.tooLarge
         }
 
-        try validateHeader(data)
+        let schemaVersion = try validateHeader(data)
 
         let raw: RawDocument
         do {
@@ -125,6 +128,7 @@ enum ConfigurationCodec {
 
         let workflows = try raw.workflowList.workflows.map(parseRawWorkflow)
         try validate(
+            schemaVersion: schemaVersion,
             workflowVersion: raw.workflowList.version,
             workflows: workflows,
             activeWorkflowID: raw.workflowList.activeWorkflowID,
@@ -135,7 +139,8 @@ enum ConfigurationCodec {
             replacements: raw.replacementList.replacements,
             profileVersion: raw.providerProfiles.version,
             profiles: raw.providerProfiles.profiles,
-            preferences: raw.preferences
+            preferences: raw.preferences,
+            hasModifierTriggerKey: raw.hasModifierTriggerKey
         )
 
         var workflowList = WorkflowList(
@@ -146,6 +151,7 @@ enum ConfigurationCodec {
         workflowList.version = raw.workflowList.version
 
         return PortableConfiguration(
+            schemaVersion: schemaVersion,
             workflowList: workflowList,
             glossaryList: GlossaryList(
                 version: raw.glossaryList.version,
@@ -162,7 +168,7 @@ enum ConfigurationCodec {
 
     // MARK: - Header probing
 
-    private static func validateHeader(_ data: Data) throws {
+    private static func validateHeader(_ data: Data) throws -> Int {
         let header: HeaderProbe
         do {
             header = try JSONDecoder().decode(HeaderProbe.self, from: data)
@@ -176,7 +182,9 @@ enum ConfigurationCodec {
         guard header.format == PortableConfiguration.formatIdentifier else {
             throw ConfigurationCodecError.invalidDocument
         }
-        guard let schemaVersion = header.schemaVersion, schemaVersion >= 1 else {
+        guard let schemaVersion = header.schemaVersion,
+              schemaVersion >= PortableConfiguration.baseSchemaVersion
+        else {
             throw ConfigurationCodecError.invalidDocument
         }
         if schemaVersion > PortableConfiguration.currentSchemaVersion {
@@ -196,6 +204,7 @@ enum ConfigurationCodec {
            profilesVersion > ProviderProfileList.currentVersion {
             throw ConfigurationCodecError.newerVersion
         }
+        return schemaVersion
     }
 
     // MARK: - Raw workflow parsing
@@ -336,6 +345,7 @@ enum ConfigurationCodec {
     }
 
     private static func validate(
+        schemaVersion: Int,
         workflowVersion: Int,
         workflows: [Workflow],
         activeWorkflowID: UUID,
@@ -346,7 +356,8 @@ enum ConfigurationCodec {
         replacements: [Correction],
         profileVersion: Int,
         profiles: [ProviderProfile],
-        preferences: PortablePreferences
+        preferences: PortablePreferences,
+        hasModifierTriggerKey: Bool
     ) throws {
         guard workflows.isEmpty == false,
               workflowVersion >= WorkflowList.baseVersion,
@@ -411,12 +422,35 @@ enum ConfigurationCodec {
             throw ConfigurationCodecError.invalidDocument
         }
 
-        try validatePreferences(preferences)
+        try validatePreferences(
+            preferences,
+            schemaVersion: schemaVersion,
+            hasModifierTriggerKey: hasModifierTriggerKey
+        )
     }
 
-    private static func validatePreferences(_ preferences: PortablePreferences) throws {
-        guard PortablePreferences.validHotkeyModes.contains(preferences.hotkeyMode),
-              TranslationProvider(rawValue: preferences.translationProvider) != nil,
+    private static func validatePreferences(
+        _ preferences: PortablePreferences,
+        schemaVersion: Int,
+        hasModifierTriggerKey: Bool
+    ) throws {
+        if schemaVersion == PortableConfiguration.baseSchemaVersion {
+            guard PortablePreferences.schema1HotkeyModes.contains(preferences.hotkeyMode),
+                  hasModifierTriggerKey == false
+            else {
+                throw ConfigurationCodecError.invalidDocument
+            }
+        } else {
+            guard PortablePreferences.validHotkeyModes.contains(preferences.hotkeyMode),
+                  let trigger = preferences.modifierTrigger,
+                  PortablePreferences.validModifierTriggers.contains(trigger),
+                  preferences.dictateWithFnKey == (trigger == ModifierTrigger.fn.rawValue)
+            else {
+                throw ConfigurationCodecError.invalidDocument
+            }
+        }
+
+        guard TranslationProvider(rawValue: preferences.translationProvider) != nil,
               TonePreset(rawValue: preferences.tonePreset) != nil,
               PortablePreferences.validSuccessSounds.contains(preferences.successSound),
               PortablePreferences.isValidCLIModel(preferences.codexModel),
@@ -490,6 +524,30 @@ enum ConfigurationCodec {
         let replacementList: RawReplacementList
         let providerProfiles: RawProviderProfileList
         let preferences: PortablePreferences
+        let hasModifierTriggerKey: Bool
+
+        private enum CodingKeys: String, CodingKey {
+            case workflowList
+            case glossaryList
+            case replacementList
+            case providerProfiles
+            case preferences
+        }
+
+        private enum PreferenceKeyProbe: String, CodingKey {
+            case modifierTrigger
+        }
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            workflowList = try container.decode(RawWorkflowList.self, forKey: .workflowList)
+            glossaryList = try container.decode(RawGlossaryList.self, forKey: .glossaryList)
+            replacementList = try container.decode(RawReplacementList.self, forKey: .replacementList)
+            providerProfiles = try container.decode(RawProviderProfileList.self, forKey: .providerProfiles)
+            preferences = try container.decode(PortablePreferences.self, forKey: .preferences)
+            let preferenceKeys = try container.nestedContainer(keyedBy: PreferenceKeyProbe.self, forKey: .preferences)
+            hasModifierTriggerKey = preferenceKeys.contains(.modifierTrigger)
+        }
     }
 
     private struct RawWorkflowList: Decodable {

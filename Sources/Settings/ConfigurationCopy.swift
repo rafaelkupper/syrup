@@ -16,7 +16,7 @@ enum ConfigurationCopy {
 
     static func importConfirmation(for summary: ConfigurationImportSummary) -> Confirmation {
         let counts = countSummary(for: summary)
-        let detail = "This file contains \(counts). Importing replaces your current workflows, glossary, replacements, provider profiles, app routing, delivery, Fn key, and endpoint settings. Your saved API keys, history, usage stats, privacy settings, keyboard shortcuts, and microphone stay untouched."
+        let detail = "This file contains \(counts). Importing replaces your current workflows, glossary, replacements, provider profiles, app routing, delivery, shortcut mode, modifier key, and endpoint settings. Your saved API keys, history, usage stats, privacy settings, recorded keyboard shortcuts, and microphone stay untouched."
         return Confirmation(
             message: "Replace your Syrup configuration?",
             detail: detail,

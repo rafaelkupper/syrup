@@ -10,10 +10,13 @@ enum ConfigurationCodecError: Error, Equatable, Sendable {
     case invalidEndpoint
 }
 
-/// The exact 31 portable scalar preferences transferred by configuration export/import.
+/// The portable scalar preferences transferred by configuration export/import.
+/// Schema 1 exports omit `modifierTrigger` (exact 31 keys); schema 2 exports include `modifierTrigger` (32 keys).
 /// Machine-local paths, devices, privacy opt-ins, and secrets are intentionally excluded.
 struct PortablePreferences: Equatable, Sendable, Codable {
-    static let validHotkeyModes: Set<String> = ["hold", "toggle"]
+    static let schema1HotkeyModes: Set<String> = ["hold", "toggle"]
+    static let validHotkeyModes: Set<String> = ["hold", "toggle", "hybrid"]
+    static let validModifierTriggers: Set<String> = ["off", "fn", "rightCommand", "rightOption"]
     static let validSuccessSounds: Set<String> = ["chime", "click", "boop", "drop", "swipe", "ping", "sonar"]
     static let minimumRecordingDurationSeconds = 1
     static let maximumRecordingDurationSeconds = 3600
@@ -32,6 +35,7 @@ struct PortablePreferences: Equatable, Sendable, Codable {
     var maximumRecordingDurationSeconds: Int
     var avoidBluetoothMicrophone: Bool
     var dictateWithFnKey: Bool
+    var modifierTrigger: String? = nil
     var lowerOtherAudioWhileRecording: Bool
     var preferFastTranscription: Bool
     var showRecordingCue: Bool
@@ -61,10 +65,18 @@ struct PortablePreferences: Equatable, Sendable, Codable {
 }
 
 /// Non-secret portable snapshot of Syrup's workflows, glossary, replacements, provider profiles,
-/// and 31 portable preferences.
+/// and portable preferences (schema 1 or schema 2).
 struct PortableConfiguration: Equatable, Sendable, Codable {
     static let formatIdentifier = "syrup-configuration"
-    static let currentSchemaVersion = 1
+    static let baseSchemaVersion = 1
+    static let currentSchemaVersion = 2
+
+    static func requiredSchemaVersion(for preferences: PortablePreferences) -> Int {
+        if preferences.hotkeyMode == "hybrid" || preferences.modifierTrigger != nil {
+            return currentSchemaVersion
+        }
+        return baseSchemaVersion
+    }
 
     let format: String
     let schemaVersion: Int
@@ -76,7 +88,7 @@ struct PortableConfiguration: Equatable, Sendable, Codable {
 
     init(
         format: String = Self.formatIdentifier,
-        schemaVersion: Int = Self.currentSchemaVersion,
+        schemaVersion: Int? = nil,
         workflowList: WorkflowList,
         glossaryList: GlossaryList,
         replacementList: ReplacementList,
@@ -84,7 +96,7 @@ struct PortableConfiguration: Equatable, Sendable, Codable {
         preferences: PortablePreferences
     ) {
         self.format = format
-        self.schemaVersion = schemaVersion
+        self.schemaVersion = schemaVersion ?? Self.requiredSchemaVersion(for: preferences)
         self.workflowList = workflowList
         self.glossaryList = glossaryList
         self.replacementList = replacementList

@@ -412,4 +412,92 @@ struct ConfigurationTransferTests {
             _ = try settings.exportConfigurationData()
         }
     }
+
+    @Test
+    func conditionalSchema1AndSchema2ExportsAndImportsRoundTripCorrectly() throws {
+        let (sourceDefaults, sourceSuite) = try makeDefaults("ConfigSchema2Source")
+        let (targetDefaults, targetSuite) = try makeDefaults("ConfigSchema2Target")
+        let (targetKeychain, targetSecretDir) = makeKeychain("ConfigSchema2TargetSecrets")
+        defer {
+            sourceDefaults.removePersistentDomain(forName: sourceSuite)
+            targetDefaults.removePersistentDomain(forName: targetSuite)
+            try? FileManager.default.removeItem(at: targetSecretDir)
+        }
+
+        let source = AppSettings(userDefaults: sourceDefaults, defaultMicrophoneIDProvider: { "" })
+        let target = AppSettings(userDefaults: targetDefaults, defaultMicrophoneIDProvider: { "" })
+
+        // Schema-1 combinations stay at schemaVersion 1 with nil modifierTrigger and exact 31 preference keys.
+        for (mode, trigger) in [
+            (HotkeyMode.hold, ModifierTrigger.off),
+            (.hold, .fn),
+            (.toggle, .off),
+            (.toggle, .fn),
+        ] {
+            source.hotkeyMode = mode
+            source.modifierTrigger = trigger
+            let config = try source.portableConfiguration()
+            #expect(config.schemaVersion == 1)
+            #expect(config.preferences.modifierTrigger == nil)
+            #expect(config.preferences.dictateWithFnKey == (trigger == .fn))
+            let data = try source.exportConfigurationData()
+            let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let prefs = try #require(json["preferences"] as? [String: Any])
+            #expect(json["schemaVersion"] as? Int == 1)
+            #expect(prefs.count == 31)
+            #expect(prefs["modifierTrigger"] == nil)
+        }
+
+        // Schema-2 combinations export schemaVersion 2 with explicit modifierTrigger and mirrored dictateWithFnKey.
+        for (mode, trigger) in [
+            (HotkeyMode.hybrid, ModifierTrigger.off),
+            (.hybrid, .fn),
+            (.hybrid, .rightCommand),
+            (.hybrid, .rightOption),
+            (.hold, .rightCommand),
+            (.toggle, .rightOption),
+        ] {
+            source.hotkeyMode = mode
+            source.modifierTrigger = trigger
+            let config = try source.portableConfiguration()
+            #expect(config.schemaVersion == 2)
+            #expect(config.preferences.modifierTrigger == trigger.rawValue)
+            #expect(config.preferences.dictateWithFnKey == (trigger == .fn))
+            let data = try source.exportConfigurationData()
+            let decoded = try ConfigurationCodec.decode(data)
+            #expect(decoded.schemaVersion == 2)
+            _ = try target.applyConfiguration(decoded, keychainStore: targetKeychain)
+            #expect(target.hotkeyMode == mode)
+            #expect(target.modifierTrigger == trigger)
+            #expect(targetDefaults.string(forKey: "hotkeyMode") == mode.rawValue)
+            #expect(targetDefaults.string(forKey: "modifierTrigger") == trigger.rawValue)
+            #expect(targetDefaults.bool(forKey: "dictateWithFnKey") == (trigger == .fn))
+            let reloaded = AppSettings(userDefaults: targetDefaults, defaultMicrophoneIDProvider: { "" })
+            #expect(reloaded.hotkeyMode == mode)
+            #expect(reloaded.modifierTrigger == trigger)
+        }
+
+        // Importing a schema-1 config over a schema-2 target passes preflight & apply and resets to schema-1 values.
+        source.hotkeyMode = .toggle
+        source.modifierTrigger = .fn
+        let schema1FnData = try source.exportConfigurationData()
+        let decodedSchema1Fn = try ConfigurationCodec.decode(schema1FnData)
+        #expect(decodedSchema1Fn.schemaVersion == 1)
+        _ = try target.preflightConfigurationImport(decodedSchema1Fn, keychainStore: targetKeychain)
+        _ = try target.applyConfiguration(decodedSchema1Fn, keychainStore: targetKeychain)
+        #expect(target.hotkeyMode == .toggle)
+        #expect(target.modifierTrigger == .fn)
+        #expect(targetDefaults.string(forKey: "modifierTrigger") == "fn")
+        #expect(targetDefaults.bool(forKey: "dictateWithFnKey") == true)
+
+        source.hotkeyMode = .hold
+        source.modifierTrigger = .off
+        let decodedSchema1Off = try ConfigurationCodec.decode(try source.exportConfigurationData())
+        #expect(decodedSchema1Off.schemaVersion == 1)
+        _ = try target.applyConfiguration(decodedSchema1Off, keychainStore: targetKeychain)
+        #expect(target.hotkeyMode == .hold)
+        #expect(target.modifierTrigger == .off)
+        #expect(targetDefaults.string(forKey: "modifierTrigger") == "off")
+        #expect(targetDefaults.bool(forKey: "dictateWithFnKey") == false)
+    }
 }

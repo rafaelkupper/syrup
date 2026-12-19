@@ -6,6 +6,7 @@ import OSLog
 enum HotkeyMode: String, CaseIterable, Identifiable, Sendable {
     case hold
     case toggle
+    case hybrid
 
     var id: String { rawValue }
 
@@ -15,6 +16,8 @@ enum HotkeyMode: String, CaseIterable, Identifiable, Sendable {
             "Hold to talk"
         case .toggle:
             "Press to toggle"
+        case .hybrid:
+            "Hybrid"
         }
     }
 }
@@ -139,8 +142,15 @@ final class AppSettings {
             userDefaults.set(selectedMicrophoneID, forKey: Self.selectedMicrophoneIDKey)
         }
     }
+    var modifierTrigger: ModifierTrigger {
+        didSet {
+            userDefaults.set(modifierTrigger.rawValue, forKey: Self.modifierTriggerKey)
+            userDefaults.set(modifierTrigger == .fn, forKey: Self.dictateWithFnKeyKey)
+        }
+    }
     var dictateWithFnKey: Bool {
-        didSet { userDefaults.set(dictateWithFnKey, forKey: Self.dictateWithFnKeyKey) }
+        get { modifierTrigger == .fn }
+        set { modifierTrigger = newValue ? .fn : (modifierTrigger == .fn ? .off : modifierTrigger) }
     }
     var keepsUsageStats: Bool {
         didSet { userDefaults.set(keepsUsageStats, forKey: Self.keepsUsageStatsKey) }
@@ -316,7 +326,10 @@ final class AppSettings {
         self.selectedMicrophoneID = userDefaults.string(forKey: Self.selectedMicrophoneIDKey)
             ?? defaultMicrophoneIDProvider?()
             ?? ""
-        self.dictateWithFnKey = userDefaults.bool(forKey: Self.dictateWithFnKeyKey)
+        self.modifierTrigger = ModifierTrigger.stored(
+            raw: userDefaults.string(forKey: Self.modifierTriggerKey),
+            legacyFn: userDefaults.bool(forKey: Self.dictateWithFnKeyKey)
+        )
         self.keepsUsageStats = userDefaults.object(forKey: Self.keepsUsageStatsKey) as? Bool ?? true
         // Opt-in: they need a capable model (see TranslationProvider.supportsSpokenEdits).
         self.handlesSelfCorrections = userDefaults.object(forKey: Self.handlesSelfCorrectionsKey) as? Bool ?? false
@@ -427,6 +440,7 @@ final class AppSettings {
     private static let includeCommonTechTermsKey = "includeCommonTechTerms"
     private static let showLiveTranscriptKey = "showLiveTranscript"
     private static let avoidBluetoothMicrophoneKey = "avoidBluetoothMicrophone"
+    private static let modifierTriggerKey = "modifierTrigger"
     private static let dictateWithFnKeyKey = "dictateWithFnKey"
     private static let handlesSelfCorrectionsKey = "handlesSelfCorrections"
     private static let handlesSpokenFormattingKey = "handlesSpokenFormatting"
@@ -825,6 +839,9 @@ final class AppSettings {
         guard hasAnyNewerVersionBlob == false else {
             throw ConfigurationTransferError.protectedByNewerVersion
         }
+        let requiresSchema2 = hotkeyMode == .hybrid
+            || modifierTrigger == .rightCommand
+            || modifierTrigger == .rightOption
         return PortableConfiguration(
             workflowList: workflowList,
             glossaryList: glossaryList,
@@ -844,7 +861,8 @@ final class AppSettings {
                 soundVolume: soundVolume,
                 maximumRecordingDurationSeconds: maximumRecordingDurationSeconds,
                 avoidBluetoothMicrophone: avoidBluetoothMicrophone,
-                dictateWithFnKey: dictateWithFnKey,
+                dictateWithFnKey: modifierTrigger == .fn,
+                modifierTrigger: requiresSchema2 ? modifierTrigger.rawValue : nil,
                 lowerOtherAudioWhileRecording: lowerOtherAudioWhileRecording,
                 preferFastTranscription: preferFastTranscription,
                 showRecordingCue: showRecordingCue,
@@ -924,7 +942,13 @@ final class AppSettings {
         let summary = try preflightConfigurationImport(configuration, keychainStore: keychainStore)
 
         let preferences = configuration.preferences
+        let resolvedModifierTrigger: ModifierTrigger? = if let rawTrigger = preferences.modifierTrigger {
+            ModifierTrigger(rawValue: rawTrigger)
+        } else {
+            preferences.dictateWithFnKey ? .fn : .off
+        }
         guard let nextHotkeyMode = HotkeyMode(rawValue: preferences.hotkeyMode),
+              let nextModifierTrigger = resolvedModifierTrigger,
               let nextProvider = TranslationProvider(rawValue: preferences.translationProvider),
               let nextTonePreset = TonePreset(rawValue: preferences.tonePreset),
               let nextSuccessSound = SuccessSound(rawValue: preferences.successSound)
@@ -972,7 +996,7 @@ final class AppSettings {
         soundVolume = preferences.soundVolume
         maximumRecordingDurationSeconds = preferences.maximumRecordingDurationSeconds
         avoidBluetoothMicrophone = preferences.avoidBluetoothMicrophone
-        dictateWithFnKey = preferences.dictateWithFnKey
+        modifierTrigger = nextModifierTrigger
         lowerOtherAudioWhileRecording = preferences.lowerOtherAudioWhileRecording
         preferFastTranscription = preferences.preferFastTranscription
         showRecordingCue = preferences.showRecordingCue
