@@ -12,6 +12,9 @@ protocol StateMachineModel {
     func successors(of state: State) -> [(action: Action, next: State)]
 }
 
+extension ModelChecker: Sendable where Model: Sendable, Model.State: Sendable, Model.Action: Sendable {}
+extension ModelChecker.Edge: Sendable where Model.Action: Sendable {}
+
 /// Explicit-state model checking, the technique TLC uses: a breadth-first walk of every state a
 /// finite model can reach, keeping for each state the action that first reached it, so any finding
 /// comes with the shortest trace that produces it.

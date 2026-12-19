@@ -46,6 +46,7 @@ struct FloatingPanelTests {
 
     @Test func workflowSwitcherPanelConfigurationAndKeyHandlingOffscreen() throws {
         let panel = OffscreenSpyWorkflowSwitcherPanel()
+        #expect(panel.windowNumber > 0)
         #expect(panel.styleMask.contains(.borderless))
         #expect(panel.styleMask.contains(.nonactivatingPanel))
         #expect(panel.canBecomeKey == true)
@@ -170,8 +171,8 @@ struct FloatingPanelTests {
     @Test func workflowSwitcherControllerHandlesNavigationClickRefusalReentrancyAndObservers() throws {
         let spyWindow = SpyWorkflowSwitcherWindow()
         var screenFrame: NSRect? = NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let workspaceCenter = NotificationCenter()
-        let appCenter = NotificationCenter()
+        let workspaceCenter = CountingNotificationCenter()
+        let appCenter = CountingNotificationCenter()
         var makeCount = 0
         let controller = WorkflowSwitcherController(
             makeWindow: {
@@ -191,11 +192,15 @@ struct FloatingPanelTests {
         #expect(makeCount == 1)
         #expect(spyWindow.presentCount == 1)
         #expect(spyWindow.frame == WorkflowSwitcherLayout.panelFrame(for: state, in: screenFrame!))
+        #expect(spyWindow.lastSetFrameDisplay == true)
 
         spyWindow.onKeyEvent?(.ignored)
         spyWindow.onKeyEvent?(.moveDown)
         #expect(spyWindow.lastModel?.state.highlightedWorkflowID == state.rows[1].id)
         #expect(results.isEmpty)
+
+        // Capture onKeyEvent closure before teardown to verify stale key events are ignored after dismiss.
+        let capturedKeyClosure = spyWindow.onKeyEvent
 
         // Simulate reentrant windowDidResignKey inside orderOutWindow: must not fire a second result.
         spyWindow.fireResignDuringOrderOut = true
@@ -205,14 +210,23 @@ struct FloatingPanelTests {
         #expect(spyWindow.onKeyEvent == nil)
         #expect(spyWindow.onCancelOperation == nil)
         #expect(spyWindow.onDidResignKey == nil)
+        #expect(workspaceCenter.removeObserverCount == 2)
+        #expect(appCenter.removeObserverCount == 1)
         spyWindow.fireResignDuringOrderOut = false
+
+        // Stale key event and redundant dismiss do nothing and never double-remove observers.
+        capturedKeyClosure?(.chooseHighlighted)
+        controller.dismiss()
+        #expect(results == [.chosen(state.rows[1].id)])
+        #expect(workspaceCenter.removeObserverCount == 2)
+        #expect(appCenter.removeObserverCount == 1)
 
         // Posting notifications after session end does nothing (observers were torn down).
         workspaceCenter.post(name: NSWorkspace.didActivateApplicationNotification, object: nil)
         workspaceCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         appCenter.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
         #expect(results == [.chosen(state.rows[1].id)])
-        #expect(spyWindow.orderOutCount == 1)
+        #expect(spyWindow.orderOutCount == 2)
 
         // 2. Mouse click through model.onChoose delivers .chosen and tears down.
         results.removeAll()
@@ -220,7 +234,7 @@ struct FloatingPanelTests {
         #expect(makeCount == 1) // Reuses existing window.
         spyWindow.lastModel?.onChoose?(state.rows[2].id)
         #expect(results == [.chosen(state.rows[2].id)])
-        #expect(spyWindow.orderOutCount == 2)
+        #expect(spyWindow.orderOutCount == 3)
 
         // 3. Escape key and cancelOperation deliver .dismissed.
         results.removeAll()
@@ -262,14 +276,22 @@ struct FloatingPanelTests {
         #expect(results.isEmpty)
         spyWindow.allowsKey = true
 
-        // 7. Re-presenting replaces prior session without firing old callback; external dismiss does not call onResult.
+        // 7. Re-presenting replaces prior session (tearing down its observers) without firing old callback;
+        //    external dismiss tears down observers and does not call onResult.
         var firstResults: [WorkflowSwitcherResult] = []
         var secondResults: [WorkflowSwitcherResult] = []
+        let wsRemovalsBeforeRepresent = workspaceCenter.removeObserverCount
+        let appRemovalsBeforeRepresent = appCenter.removeObserverCount
         #expect(controller.present(state) { firstResults.append($0) } == true)
         #expect(controller.present(state) { secondResults.append($0) } == true)
+        #expect(workspaceCenter.removeObserverCount == wsRemovalsBeforeRepresent + 2)
+        #expect(appCenter.removeObserverCount == appRemovalsBeforeRepresent + 1)
         #expect(firstResults.isEmpty)
         let orderOutBeforeDismiss = spyWindow.orderOutCount
         controller.dismiss()
+        #expect(workspaceCenter.removeObserverCount == wsRemovalsBeforeRepresent + 4)
+        #expect(appCenter.removeObserverCount == appRemovalsBeforeRepresent + 2)
+        workspaceCenter.post(name: NSWorkspace.didActivateApplicationNotification, object: nil)
         #expect(secondResults.isEmpty)
         #expect(spyWindow.orderOutCount == orderOutBeforeDismiss + 1)
 
@@ -323,8 +345,17 @@ struct FloatingPanelTests {
         #expect(parentCreated == 1)
         #expect(childCreated == 0)
         let parent = try #require(parentRef)
+        #expect(parent.windowNumber > 0)
+        #expect(parent.lastSetFrameDisplay == true)
+        #expect(parent.frame.origin == NSPoint(
+            x: screen.midX - RecordingCueLayout.parentPanelSize.width / 2,
+            y: screen.minY + RecordingCueLayout.bottomMargin
+        ))
         #expect(parent.canBecomeKey == false)
         #expect(parent.canBecomeMain == false)
+        #expect(parent.isOpaque == false)
+        #expect(parent.backgroundColor == .clear)
+        #expect(parent.hasShadow == false)
         #expect(parent.isMovable == false)
         #expect(parent.ignoresMouseEvents == true)
         #expect(parent.becomesKeyOnlyIfNeeded == false)
@@ -334,6 +365,11 @@ struct FloatingPanelTests {
         #expect(parent.animationBehavior == .none)
         #expect(parent.collectionBehavior == [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle])
         #expect(controller.isPointerOverInteractiveControl() == false)
+
+        // Zero-sized SwiftUI slot updates are ignored; non-zero update before interaction is stored without creating child.
+        controller.updateControlSlotRect(CGRect(x: 20, y: 20, width: 0, height: 22))
+        controller.updateControlSlotRect(CGRect(x: 20, y: 20, width: 52, height: 0))
+        #expect(childCreated == 0)
 
         // 2. Enabling .finishAndCancel lazily creates tightly sized non-activating child panel attached above parent.
         let runID = UUID()
@@ -345,7 +381,10 @@ struct FloatingPanelTests {
         )
         controller.setInteraction(finishAndCancel)
         #expect(childCreated == 1)
+        #expect(model.controls == .finishAndCancel)
         let child = try #require(childRef)
+        #expect(child.windowNumber > 0)
+        #expect(child.lastSetFrameDisplay == true)
         #expect(child.canBecomeKey == false)
         #expect(child.canBecomeMain == false)
         #expect(child.isMovable == false)
@@ -365,12 +404,18 @@ struct FloatingPanelTests {
         // Pointer hit-test checks visibility, ignoresMouseEvents, and exact frame containment.
         pointer = NSPoint(x: child.frame.midX, y: child.frame.midY)
         #expect(controller.isPointerOverInteractiveControl() == true)
+        child.ignoresMouseEvents = true
+        #expect(controller.isPointerOverInteractiveControl() == false)
+        child.ignoresMouseEvents = false
         pointer = NSPoint(x: child.frame.minX - 5, y: child.frame.midY)
         #expect(controller.isPointerOverInteractiveControl() == false)
 
-        // 3. Measured SwiftUI control slot rect updates child window position accurately.
+        // 3. Measured SwiftUI control slot rect via model callback updates child window position accurately
+        //    and deduplicates equal rects.
         let swiftUISlot = CGRect(x: 280, y: 60, width: 52, height: 22)
-        controller.updateControlSlotRect(swiftUISlot)
+        let setFrameBeforeSlot = child.setFrameCount
+        model.onControlSlotRectChanged?(swiftUISlot)
+        #expect(child.setFrameCount == setFrameBeforeSlot + 1)
         let expectedMeasuredAppKit = RecordingCueLayout.appKitRect(
             fromSwiftUIRect: swiftUISlot,
             parentHeight: RecordingCueLayout.parentPanelSize.height
@@ -381,9 +426,12 @@ struct FloatingPanelTests {
             width: RecordingCueLayout.controlSlotWidth,
             height: RecordingCueLayout.buttonSize
         ))
+        // Duplicate equal rect does not re-sync frame.
+        model.onControlSlotRectChanged?(swiftUISlot)
+        #expect(child.setFrameCount == setFrameBeforeSlot + 1)
 
         // 4. Transition .finishAndCancel -> .cancelOnly shrinks child window to rightmost Cancel button ONLY
-        // so Finish region becomes click-through immediately and Cancel stays at exact same maxX!
+        //    so Finish region becomes click-through immediately and Cancel stays at exact same maxX!
         let cancelMaxXBefore = child.frame.maxX
         let cancelOnly = RecordingCueInteraction(
             runID: runID,
@@ -393,6 +441,7 @@ struct FloatingPanelTests {
         )
         controller.setInteraction(cancelOnly)
         #expect(childCreated == 1)
+        #expect(model.controls == .cancelOnly)
         #expect(child.frame.width == RecordingCueLayout.buttonSize)
         #expect(child.frame.maxX == cancelMaxXBefore)
         // Pointer over former Finish spot is now outside child window -> false!
@@ -402,45 +451,119 @@ struct FloatingPanelTests {
         pointer = NSPoint(x: child.frame.midX, y: child.frame.midY)
         #expect(controller.isPointerOverInteractiveControl() == true)
 
-        // 5. Synchronous revocation on .success / .error / .hidden / setInteraction(nil) detaches & disables immediately!
+        // Passing controls == .none detaches immediately and clears activeInteraction.
+        let noneInteraction = RecordingCueInteraction(runID: runID, controls: .none, onPressBegan: {}, onAction: { _ in })
+        controller.setInteraction(noneInteraction)
+        #expect(child.ignoresMouseEvents == true)
+        #expect(child.isVisible == false)
+        #expect(parent.attachedChildren.isEmpty)
+        #expect(model.interaction == nil)
+        // Slot rect update while interaction is nil stores rect without resurrecting child!
+        let preStoredSlot = CGRect(x: 260, y: 58, width: 52, height: 22)
+        controller.updateControlSlotRect(preStoredSlot)
+        #expect(child.isVisible == false)
+        // Re-enabling interaction immediately uses that stored slot rect and restores ignoresMouseEvents = false.
+        controller.setInteraction(finishAndCancel)
+        #expect(child.isVisible == true)
+        #expect(child.ignoresMouseEvents == false)
+        let preStoredAppKit = RecordingCueLayout.appKitRect(
+            fromSwiftUIRect: preStoredSlot,
+            parentHeight: RecordingCueLayout.parentPanelSize.height
+        )
+        #expect(child.frame.origin == NSPoint(x: parent.frame.minX + preStoredAppKit.minX, y: parent.frame.minY + preStoredAppKit.minY))
+
+        // 5. Synchronous revocation on .success clears activeInteraction, measuredSlot, and detaches immediately!
         controller.apply(.success)
         #expect(child.ignoresMouseEvents == true)
         #expect(child.isVisible == false)
         #expect(parent.attachedChildren.isEmpty)
         #expect(model.interaction == nil)
         #expect(controller.isPointerOverInteractiveControl() == false)
+        // Late geometry update after .success must NOT resurrect child!
+        controller.updateControlSlotRect(CGRect(x: 240, y: 56, width: 52, height: 22))
+        #expect(child.isVisible == false)
 
-        // Setting interaction during .success / .error / .hidden is ignored cleanly.
+        // Setting interaction during .success is ignored cleanly.
         controller.setInteraction(finishAndCancel)
         #expect(child.isVisible == false)
         #expect(model.interaction == nil)
 
-        controller.apply(.error("Failed"))
-        controller.setInteraction(cancelOnly)
-        #expect(child.isVisible == false)
-
+        // Verify measured slot was reset on .success by moving to .processing -> .error -> .recording -> .hidden.
         controller.apply(.processing)
+        controller.updateControlSlotRect(CGRect(x: 290, y: 55, width: 52, height: 22))
         controller.setInteraction(cancelOnly)
         #expect(child.isVisible == true)
         #expect(child.ignoresMouseEvents == false)
 
-        // Applying .hidden revokes child synchronously (never waiting for 250 ms fade-out task!).
+        // .error revokes synchronously, clears activeInteraction and measuredControlSlotRect!
+        controller.apply(.error("Failed"))
+        #expect(child.ignoresMouseEvents == true)
+        #expect(child.isVisible == false)
+        #expect(parent.attachedChildren.isEmpty)
+        controller.updateControlSlotRect(CGRect(x: 245, y: 55, width: 52, height: 22))
+        #expect(child.isVisible == false)
+        controller.setInteraction(cancelOnly)
+        #expect(child.isVisible == false)
+
+        // Entering .processing after .error with no new slot uses default slot (proves .error cleared measuredControlSlotRect).
+        controller.apply(.processing)
+        controller.setInteraction(cancelOnly)
+        let defaultCancelFrame = try #require(RecordingCueLayout.controlWindowFrame(
+            parentFrame: parent.frame,
+            controls: .cancelOnly,
+            slotRectInParent: nil
+        ))
+        // Note: updateControlSlotRect above during .error stored (245, 55); let's check .recording resets measuredControlSlotRect!
+        controller.apply(.recording(caption: nil))
+        controller.setInteraction(finishAndCancel)
+        #expect(child.frame == expectedFullFrame)
+
+        // Set custom slot during .recording, then apply .hidden -> revokes synchronously and clears both activeInteraction & measuredSlot!
+        controller.updateControlSlotRect(CGRect(x: 270, y: 54, width: 52, height: 22))
         controller.apply(.hidden)
         #expect(child.ignoresMouseEvents == true)
         #expect(child.isVisible == false)
         #expect(parent.attachedChildren.isEmpty)
+        controller.updateControlSlotRect(CGRect(x: 275, y: 54, width: 52, height: 22))
+        #expect(child.isVisible == false)
+
+        // Check .hidden cleared measuredSlot (before any post-.hidden update) and .success cleared measuredSlot cleanly.
+        controller.apply(.recording(caption: nil))
+        controller.updateControlSlotRect(CGRect(x: 270, y: 54, width: 52, height: 22))
+        controller.apply(.hidden)
+        controller.apply(.processing)
+        controller.setInteraction(cancelOnly)
+        #expect(child.frame == defaultCancelFrame)
+
+        controller.updateControlSlotRect(CGRect(x: 270, y: 54, width: 52, height: 22))
+        controller.apply(.success)
+        controller.apply(.processing)
+        controller.setInteraction(cancelOnly)
+        #expect(child.frame == defaultCancelFrame)
+
+        controller.updateControlSlotRect(CGRect(x: 270, y: 54, width: 52, height: 22))
+        controller.apply(.error("Boom"))
+        controller.apply(.processing)
+        controller.setInteraction(cancelOnly)
+        #expect(child.frame == defaultCancelFrame)
+
+        controller.apply(.hidden)
 
         // Default panel factories produce properly configured non-activating panels offscreen.
         let defaultParent = RecordingCueController.defaultParentPanel(model: model)
+        #expect(defaultParent.windowNumber > 0)
         #expect(defaultParent.ignoresMouseEvents == true)
         #expect(defaultParent.canBecomeKey == false)
-        #expect(defaultParent.contentView is NSHostingView<AnyView> || defaultParent.contentView != nil)
+        #expect(defaultParent.contentView != nil)
+        #expect(defaultParent.contentView?.autoresizingMask == [.width, .height])
 
         let defaultChild = RecordingCueController.defaultControlPanel(model: model, frame: expectedFullFrame)
+        #expect(defaultChild.windowNumber > 0)
         #expect(defaultChild.ignoresMouseEvents == false)
         #expect(defaultChild.becomesKeyOnlyIfNeeded == true)
         #expect(defaultChild.canBecomeKey == false)
         #expect(defaultChild.contentView is FirstMouseHostingView<RecordingCueControlsOverlayView>)
+        #expect(defaultChild.contentView?.autoresizingMask == [.width, .height])
     }
 
     @Test func firstMouseButtonAndHostingViewHandlePressDragCancelAndInvalidationOffscreen() throws {
@@ -491,6 +614,10 @@ struct FloatingPanelTests {
         #expect(updatedButtons.count == 1)
         #expect(updatedButtons[0].accessibilityLabel() == "Cancel processing")
 
+        func bgAlpha(_ view: NSView) -> CGFloat? {
+            view.layer?.backgroundColor.flatMap { NSColor(cgColor: $0)?.alphaComponent }
+        }
+
         // Direct FirstMouseButton state machine testing inside an offscreen window.
         let button = FirstMouseButton(frame: NSRect(x: 0, y: 0, width: 22, height: 22))
         #expect(button.acceptsFirstMouse(for: nil) == true)
@@ -503,6 +630,7 @@ struct FloatingPanelTests {
         #expect(button.wantsLayer == true)
         #expect(button.layer?.cornerRadius == 11)
         #expect(button.layer?.masksToBounds == true)
+        #expect(bgAlpha(button) == 0.16)
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 60, height: 60),
@@ -526,13 +654,15 @@ struct FloatingPanelTests {
             ))
         }
 
-        // Nil binding ignores mouse events.
+        // Nil binding ignores mouse events; dragging without a pending press does not highlight.
         button.mouseDown(with: try mouseEvent(.leftMouseDown, at: NSPoint(x: 11, y: 11)))
+        button.mouseDragged(with: try mouseEvent(.leftMouseDragged, at: NSPoint(x: 11, y: 11)))
         button.mouseUp(with: try mouseEvent(.leftMouseUp, at: NSPoint(x: 11, y: 11)))
+        #expect(button.isHighlighted == false)
         #expect(pressBeganCount == 0)
         #expect(triggeredActions.isEmpty)
 
-        // Configure Finish binding: press + inside release fires once.
+        // Configure Finish binding: resting alpha is 0.24; press -> 0.38; inside release fires once and resets -> 0.24.
         let finishBinding = FirstMouseButton.Binding(
             runID: runID,
             action: .finish,
@@ -544,12 +674,18 @@ struct FloatingPanelTests {
         #expect(button.contentTintColor == .white)
         #expect(button.toolTip == "Finish")
         #expect(button.accessibilityLabel() == "Finish")
+        #expect(bgAlpha(button) == 0.24)
 
         button.mouseDown(with: try mouseEvent(.leftMouseDown, at: NSPoint(x: 11, y: 11)))
         #expect(pressBeganCount == 1)
         #expect(button.isHighlighted == true)
+        #expect(bgAlpha(button) == 0.38)
         button.mouseUp(with: try mouseEvent(.leftMouseUp, at: NSPoint(x: 11, y: 11)))
         #expect(button.isHighlighted == false)
+        #expect(bgAlpha(button) == 0.24)
+        #expect(triggeredActions == [.finish])
+        // Second mouseUp without a new mouseDown must not fire again.
+        button.mouseUp(with: try mouseEvent(.leftMouseUp, at: NSPoint(x: 11, y: 11)))
         #expect(triggeredActions == [.finish])
 
         // Drag outside + release outside cancels without firing action.
@@ -557,6 +693,7 @@ struct FloatingPanelTests {
         #expect(pressBeganCount == 2)
         button.mouseDragged(with: try mouseEvent(.leftMouseDragged, at: NSPoint(x: 50, y: 50)))
         #expect(button.isHighlighted == false)
+        #expect(bgAlpha(button) == 0.24)
         button.mouseUp(with: try mouseEvent(.leftMouseUp, at: NSPoint(x: 50, y: 50)))
         #expect(triggeredActions == [.finish])
 
@@ -566,16 +703,53 @@ struct FloatingPanelTests {
         #expect(button.isHighlighted == false)
         button.mouseDragged(with: try mouseEvent(.leftMouseDragged, at: NSPoint(x: 11, y: 11)))
         #expect(button.isHighlighted == true)
+        #expect(bgAlpha(button) == 0.38)
         button.mouseUp(with: try mouseEvent(.leftMouseUp, at: NSPoint(x: 11, y: 11)))
         #expect(triggeredActions == [.finish, .finish])
 
-        // Mid-press invalidation (new runID or nil binding) clears pending press so mouseUp is inert.
+        // Mid-press configure with SAME (runID, action) preserves pending press and highlight.
+        button.mouseDown(with: try mouseEvent(.leftMouseDown, at: NSPoint(x: 11, y: 11)))
+        button.configure(binding: finishBinding, symbolName: "checkmark", accessibilityLabel: "Finish", toolTip: "Finish")
+        #expect(button.isHighlighted == true)
+        #expect(bgAlpha(button) == 0.38)
+        button.mouseUp(with: try mouseEvent(.leftMouseUp, at: NSPoint(x: 11, y: 11)))
+        #expect(triggeredActions == [.finish, .finish, .finish])
+
+        // Mid-press configure with DIFFERENT runID (same action) invalidates pending press.
+        let otherRunFinish = FirstMouseButton.Binding(
+            runID: UUID(),
+            action: .finish,
+            onPressBegan: { pressBeganCount += 1 },
+            onAction: { triggeredActions.append($0) }
+        )
+        button.mouseDown(with: try mouseEvent(.leftMouseDown, at: NSPoint(x: 11, y: 11)))
+        button.configure(binding: otherRunFinish, symbolName: "checkmark", accessibilityLabel: "Finish", toolTip: "Finish")
+        #expect(button.isHighlighted == false)
+        #expect(bgAlpha(button) == 0.24)
+        button.mouseUp(with: try mouseEvent(.leftMouseUp, at: NSPoint(x: 11, y: 11)))
+        #expect(triggeredActions == [.finish, .finish, .finish])
+
+        // Mid-press configure with SAME runID (different action: Cancel) invalidates pending press and sets Cancel alpha 0.16.
+        let cancelBinding = FirstMouseButton.Binding(
+            runID: otherRunFinish.runID,
+            action: .cancel,
+            onPressBegan: { pressBeganCount += 1 },
+            onAction: { triggeredActions.append($0) }
+        )
+        button.mouseDown(with: try mouseEvent(.leftMouseDown, at: NSPoint(x: 11, y: 11)))
+        button.configure(binding: cancelBinding, symbolName: "xmark", accessibilityLabel: "Cancel", toolTip: "Cancel")
+        #expect(button.isHighlighted == false)
+        #expect(bgAlpha(button) == 0.16)
+        button.mouseUp(with: try mouseEvent(.leftMouseUp, at: NSPoint(x: 11, y: 11)))
+        #expect(triggeredActions == [.finish, .finish, .finish])
+
+        // Mid-press invalidation with nil binding clears pending press so mouseUp is inert.
         button.mouseDown(with: try mouseEvent(.leftMouseDown, at: NSPoint(x: 11, y: 11)))
         #expect(button.isHighlighted == true)
         button.configure(binding: nil, symbolName: "checkmark", accessibilityLabel: "Finish", toolTip: "Finish")
         #expect(button.isHighlighted == false)
         button.mouseUp(with: try mouseEvent(.leftMouseUp, at: NSPoint(x: 11, y: 11)))
-        #expect(triggeredActions == [.finish, .finish])
+        #expect(triggeredActions == [.finish, .finish, .finish])
 
         // RecordingCueModel.triggerAccessibilityAction respects controls policy.
         model.interaction = RecordingCueInteraction(
@@ -585,9 +759,9 @@ struct FloatingPanelTests {
             onAction: { triggeredActions.append($0) }
         )
         model.triggerAccessibilityAction(.finish)
-        #expect(triggeredActions == [.finish, .finish])
+        #expect(triggeredActions == [.finish, .finish, .finish])
         model.triggerAccessibilityAction(.cancel)
-        #expect(triggeredActions == [.finish, .finish, .cancel])
+        #expect(triggeredActions == [.finish, .finish, .finish, .cancel])
         model.interaction = RecordingCueInteraction(
             runID: runID,
             controls: .finishAndCancel,
@@ -595,13 +769,15 @@ struct FloatingPanelTests {
             onAction: { triggeredActions.append($0) }
         )
         model.triggerAccessibilityAction(.finish)
-        #expect(triggeredActions == [.finish, .finish, .cancel, .finish])
+        #expect(triggeredActions == [.finish, .finish, .finish, .cancel, .finish])
     }
 }
 
 @MainActor
 private final class OffscreenRecordingCuePanel: RecordingCuePanel {
     private(set) var attachedChildren: [NSWindow] = []
+    private(set) var setFrameCount = 0
+    private(set) var lastSetFrameDisplay: Bool?
     private weak var fakeParent: NSWindow?
     private var orderedVisible = false
 
@@ -609,6 +785,12 @@ private final class OffscreenRecordingCuePanel: RecordingCuePanel {
     override var parent: NSWindow? {
         get { fakeParent }
         set { fakeParent = newValue }
+    }
+
+    override func setFrame(_ frameRect: NSRect, display flag: Bool) {
+        setFrameCount += 1
+        lastSetFrameDisplay = flag
+        super.setFrame(frameRect, display: flag)
     }
 
     override func orderFrontRegardless() {
@@ -637,6 +819,15 @@ private final class OffscreenRecordingCuePanel: RecordingCuePanel {
     }
 }
 
+private final class CountingNotificationCenter: NotificationCenter, @unchecked Sendable {
+    private(set) var removeObserverCount = 0
+
+    override func removeObserver(_ observer: Any) {
+        removeObserverCount += 1
+        super.removeObserver(observer)
+    }
+}
+
 @MainActor
 private final class OffscreenSpyWorkflowSwitcherPanel: WorkflowSwitcherPanel {
     var orderFrontCount = 0
@@ -662,6 +853,7 @@ private final class SpyWorkflowSwitcherWindow: WorkflowSwitcherWindowing {
     private(set) var presentCount = 0
     private(set) var orderOutCount = 0
     private(set) var lastModel: WorkflowSwitcherModel?
+    private(set) var lastSetFrameDisplay: Bool?
 
     func updateContent(model: WorkflowSwitcherModel) {
         lastModel = model
@@ -669,6 +861,7 @@ private final class SpyWorkflowSwitcherWindow: WorkflowSwitcherWindowing {
 
     func setFrame(_ frameRect: NSRect, display flag: Bool) {
         frame = frameRect
+        lastSetFrameDisplay = flag
     }
 
     func presentKeyWindow() -> Bool {

@@ -85,6 +85,17 @@ struct RecordingCueControlsPolicyTests {
             #expect(PipelineTransitions.command(for: .finishRecording, in: state, run: run, hasLastResult: true) == .ignore)
         }
     }
+
+    @MainActor
+    @Test func defaultRecordingCuePresentingReportsPointerNotOverControl() {
+        final class MinimalCueSpy: RecordingCuePresenting {
+            func apply(_ state: RecordingCueState) {}
+            func updateLevel(_ level: Double) {}
+            func updateTranscript(_ text: String) {}
+        }
+        let spy = MinimalCueSpy()
+        #expect(spy.isPointerOverInteractiveControl() == false)
+    }
 }
 
 @MainActor
@@ -198,6 +209,7 @@ struct InteractiveRecordingCueTests {
         #expect(state.pipelineState == .idle)
         #expect(state.isConfirmingCancel == false)
         #expect(cue.currentControls == .none)
+        if state.pipelineState != .idle { state.cancelRequested() }
         await state.waitForPendingWork()
 
         // Start a second run; stale interaction from the first run cannot finish or cancel it!
@@ -324,6 +336,8 @@ struct InteractiveRecordingCueTests {
         state.performCueAction(.cancel, runID: selectionRunID)
         #expect(state.pipelineState == .idle)
         #expect(cue.currentControls == .none)
+        if state.pipelineState != .idle { state.cancelRequested() }
+        recorder.resumeFinish()
         await state.waitForPendingWork()
     }
 }

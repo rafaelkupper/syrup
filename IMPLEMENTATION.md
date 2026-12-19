@@ -37,7 +37,7 @@ There is no hosted CI. Run `script/ci_test.sh` locally for the production compil
 
 | Area | Responsibility |
 | --- | --- |
-| `Sources/App/` | Entry point, production wiring (`AppState.production`) and test host, menu, pipeline state and the active run (`AppState`), the voice run's phases (`AppState+VoiceRun`), transformation and the delivery commit (`AppState+Delivery`), the event table (`PipelineTransitions`), editor delivery (`DeliveryCoordinator`), menu bar icon, recording cue, success flash, and error reset (`StatusIndicator`), Copy and Paste Last (`ResultActions`), speech warm-up and each run's model (`SpeechReadiness`), output-volume changes (`OutputVolumeChain`), user messages, feedback, metrics |
+| `Sources/App/` | Entry point, production wiring (`AppState.production`) and test host, menu, pipeline state and the active run (`AppState`), the voice run's phases (`AppState+VoiceRun`), transformation and the delivery commit (`AppState+Delivery`), pre-recording switcher HUD lifecycle (`AppState+WorkflowSwitcher`), the event table (`PipelineTransitions`), editor delivery (`DeliveryCoordinator`), menu bar icon, recording cue, success flash, and error reset (`StatusIndicator`), Copy and Paste Last (`ResultActions`), speech warm-up and each run's model (`SpeechReadiness`), output-volume changes (`OutputVolumeChain`), user messages, feedback, metrics |
 | `Sources/Audio/`, `Sources/Transcription/` | Input devices, bounded live buffers, speech permission/assets, Apple transcription |
 | `Sources/Translation/` | Prompt composition, the one `RunConfiguration` builder, provider configuration, atomic and streamed output |
 | `Sources/Context/`, `Sources/Paste/`, `Sources/Clipboard/` | Opt-in selection, editor identity, paste/typing, clipboard commit/recovery |
@@ -45,7 +45,8 @@ There is no hosted CI. Run `script/ci_test.sh` locally for the production compil
 | `Sources/Settings/`, `Sources/Hotkey/` | Preferences (`AppSettings`), configuration transfer/copy, settings panes (including provider profiles), shortcuts |
 | `Sources/History/`, `Sources/Learning/` | Opt-in history, glossary proposals, mishearing checks, cleanup of the retired learning flow |
 | `Sources/Stats/`, `Sources/Onboarding/` | Usage counts for Home (on by default, no content), first-run window |
-| `Sources/RecordingCue/`, `Sources/Assets.xcassets/` | Recording/output feedback and app icons |
+| `Sources/RecordingCue/`, `Sources/Assets.xcassets/` | Recording/output feedback, optional interactive Finish/Cancel child hit window, and app icons |
+| `Sources/WorkflowSwitcher/` | Pre-recording keyboard workflow switcher HUD state model, key map, view, and non-activating key panel controller |
 | `Tests/SyrupTests/` | Component and workflow regression tests |
 
 `Transcriber` and `TextTransformer` are the engine/provider seams. `userMessage(for:)` (`Sources/App/UserMessage.swift`) maps typed boundary errors into the one line a person sees. UI state belongs on the main actor; heavy work and file operations use the established asynchronous paths. See [ARCHITECTURE.md](ARCHITECTURE.md) for contracts and [AGENTS.md](AGENTS.md) for privacy and clipboard invariants.

@@ -11,8 +11,7 @@ import Testing
 struct FnShortcutConformanceTests {
     @Test(arguments: FnShortcutModelTests.configurations)
     func theRealControllerTakesEveryTransitionAsTheModelDoes(model: FnShortcutModel) async {
-        let checker = ModelChecker(model)
-        let tour = ConformanceCoverage.tour(for: checker)
+        let (checker, tour) = await ConformanceCoverage.buildTour(for: model)
         let clock = ContinuousClock()
         let started = clock.now
         var steps = 0

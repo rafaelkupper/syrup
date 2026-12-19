@@ -51,12 +51,13 @@ Invariants:
 - Paused shortcuts change nothing; pausing cancels a run that has not committed. Enforced by the guards in `triggerPressed` and friends and by `isHotkeyPaused`'s `didSet`; model-checked.
 - The cancel shortcut is enabled exactly while not paused and the state is recording, transcribing, or translating. Enforced by `pipelineState`'s `didSet`; checked by the conformance replay.
 - From every state, idle can be reached, and without further input every run ends, given the duration limit. Model-checked.
+- `PipelineEvent.finishRecording` maps to `.stopRecording` in `.recording` when an active run exists (and `.ignore` otherwise), driving interactive cue Finish with `RunStopReason.cue`. `RunLifecycleModel` and `RunLifecycleConformanceTests` explore and replay `.cueFinish`, `.cueCancel`, and live `cueControls` across all 6 configurations.
 
 Tests: `PipelineTransitionsTests` (the whole event table), `AppStateTriggerTests`, `AppStateRevisionTests`, `HotkeyPauseTests`, `RunLifecycleModelTests`, `RunLifecycleConformanceTests`.
 
 ## Recording phase
 
-While the state is recording, `PipelineRun.recordingPhase` decides what a stop does. In hold mode, a hold released within 300 ms is a tap and is discarded (except for pre-qualified Right ⌘ / Right ⌥ holds, which already waited 300 ms in `FnKeyGesture`). In hybrid mode, releasing within 300 ms while unlatched routes through `PipelineCommand.latchOrStopRecording`, sets `PipelineRun.isLatched = true`, and keeps recording hands-free until a second press of the same shortcut stops it (revisions started from the menu in hybrid mode start latched); releasing at or past 300 ms stops like hold mode. A hotkey stop after a loud buffer starts a release tail, so a last word spoken while releasing is kept; it ends at the first quiet buffer or after 200 ms. Menu stops, the duration limit, and failures stop at once.
+While the state is recording, `PipelineRun.recordingPhase` decides what a stop does. In hold mode, a hold released within 300 ms is a tap and is discarded (except for pre-qualified Right ⌘ / Right ⌥ holds, which already waited 300 ms in `FnKeyGesture`). In hybrid mode, releasing within 300 ms while unlatched routes through `PipelineCommand.latchOrStopRecording`, sets `PipelineRun.isLatched = true`, and keeps recording hands-free until a second press of the same shortcut stops it (revisions started from the menu in hybrid mode start latched); releasing at or past 300 ms stops like hold mode. A hotkey stop after a loud buffer starts a release tail, so a last word spoken while releasing is kept; it ends at the first quiet buffer or after 200 ms. Menu stops, interactive cue Finish stops (`RunStopReason.cue`), the duration limit, and failures stop at once; `cue` and `failure` also cut an active release tail short immediately, and `cue` skips the `< 300 ms` hold discard.
 
 State: [`PipelineRun.recordingPhase`](../../Sources/App/PipelineRun.swift#L64), [`PipelineRun.lastBufferWasQuiet`](../../Sources/App/PipelineRun.swift#L65), [`PipelineRun.releaseTailDeadline`](../../Sources/App/PipelineRun.swift#L70), [`PipelineRun.recordingDurationTask`](../../Sources/App/PipelineRun.swift#L62), [`PipelineRun.stopWaiter`](../../Sources/App/PipelineRun.swift#L63), decisions in [`ReleaseTail`](../../Sources/App/ReleaseTail.swift#L19) and [`requestStopRecording`](../../Sources/App/AppState+VoiceRun.swift#L337).
 
@@ -66,8 +67,8 @@ stateDiagram-v2
     Capturing --> Discarded: hold released within 300 ms
     Capturing --> ReleaseTail: hotkey stop after a loud buffer
     Capturing --> Stopping: hotkey stop after a quiet buffer
-    Capturing --> Stopping: menu stop, duration limit, or failure
-    ReleaseTail --> Stopping: quiet buffer, 200 ms deadline, or failure
+    Capturing --> Stopping: menu stop, cue finish, duration limit, or failure
+    ReleaseTail --> Stopping: quiet buffer, 200 ms deadline, cue finish, or failure
     ReleaseTail --> ReleaseTail: loud buffer or another hotkey press
     Stopping --> [*]: the run task finishes the recorder
     Discarded --> [*]
@@ -87,7 +88,7 @@ Tests: `ReleaseTailDecisionTests`, `ReleaseTailPipelineTests`, `ShortTapTests`, 
 
 ## Run task and the commit point
 
-A voice run's task is `runPipeline`: open the microphone, wait for the run's configuration, start transcription, wait for the stop, wait for the transcript, wait for the provider, then commit. The commit, in `commit(_:runID:recordReleaseToClipboard:)`, writes the clipboard, appends the success record, and sets `deliveryCommitted`; after it, Esc and trigger presses no longer apply, and the run pastes and succeeds. After every wait the task checks that it still owns the pipeline, so a cancelled run's late transcript or provider output changes nothing.
+A voice run's task is `runPipeline`: open the microphone, wait for the run's configuration, start transcription, wait for the stop, wait for the transcript, wait for the provider, then commit. The commit, in `commit(_:runID:recordReleaseToClipboard:)`, writes the clipboard, appends the success record, sets `deliveryCommitted`, and synchronously revokes any interactive recording cue controls (`syncRecordingCueInteraction()`) before any paste delay awaits; after it, Esc, cue Cancel, and trigger presses no longer apply, and the run pastes and succeeds. After every wait the task checks that it still owns the pipeline, so a cancelled run's late transcript or provider output changes nothing.
 
 State: the task's position (implicit in `runPipeline`'s awaits), [`VoiceRunWork`](../../Sources/App/AppState+VoiceRun.swift#L6), [`PipelineRun.failure`](../../Sources/App/PipelineRun.swift#L71), [`PipelineRun.failedRecordID`](../../Sources/App/PipelineRun.swift#L73), [`PipelineRun.deliveryCommitted`](../../Sources/App/PipelineRun.swift#L74), [`PipelineRun.preparedTransformer`](../../Sources/App/PipelineRun.swift#L76).
 

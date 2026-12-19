@@ -92,10 +92,7 @@ class WorkflowSwitcherPanel: NSPanel, WorkflowSwitcherWindowing {
         )
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
         level = .statusBar
-        hidesOnDeactivate = false
-        isReleasedWhenClosed = false
         isMovable = false
         animationBehavior = .none
         collectionBehavior = [

@@ -21,7 +21,8 @@ Checked against the source on 2026-11-14, branch `state-machines` at `c339c8b`; 
 | [Audio fan-out](#audio-fan-out) | `AudioFanOut` | Implicit | Medium | Not formally validated |
 | [Level tap](#level-tap) | `AudioLevelTap` | Implicit | Medium | Not formally validated |
 | [Output ducking and the restore record](#output-ducking-and-the-restore-record) | `OutputDucker` | Implicit | High | Not formally validated |
-| [Recording cue panel](#recording-cue-panel) | `RecordingCueController`, `RecordingCueModel` | Mixed | Medium | Not formally validated |
+| [Recording cue panel](#recording-cue-panel) | `RecordingCueController`, `RecordingCueModel`, `RecordingCueControls`, `FirstMouseButton` | Mixed | Medium | Policy model-checked in `RunLifecycleModel`; panel tested offscreen |
+| [Workflow switcher HUD](#workflow-switcher-hud) | `WorkflowSwitcherController`, `WorkflowSwitcherState`, `AppState+WorkflowSwitcher` | Mixed | Medium | Unit and offscreen panel tests |
 | [Cue typewriter task](#cue-typewriter-task) | `RecordingCueController` | Implicit | Low | Not formally validated |
 | [Clipboard write and rollback](#clipboard-write-and-rollback) | `ClipboardWriter` | Implicit | High | Not formally validated |
 | [Selection capture](#selection-capture) | `SelectionReader` | Mixed | High | Not formally validated |
@@ -41,7 +42,7 @@ Checked against the source on 2026-11-14, branch `state-machines` at `c339c8b`; 
 
 ### Shortcut registration, pause, and Esc
 
-`HotkeyController` decides which global shortcuts are attached: dictate, revise, Paste Last, and one per workflow while listening, none while paused, and Esc only while listening and a run can be cancelled. Key callbacks reach the app as main-actor tasks, so a press queued just before a pause or a workflow removal still runs later; workflow callbacks recheck membership, and `AppState`'s trigger methods recheck the pause.
+`HotkeyController` decides which global shortcuts are attached: dictate, revise, Paste Last, Switch default workflow (`.switchWorkflow`), and one per workflow while listening, none while paused, and Esc only while listening and a run can be cancelled. Pressing `.switchWorkflow` checks `AppState.canToggleWorkflowSwitcher` *before* suppressing any active modifier hold so it never cancels an active Right ⌘ / Right ⌥ recording. Key callbacks reach the app as main-actor tasks, so a press queued just before a pause or a workflow removal still runs later; workflow callbacks recheck membership, and `AppState`'s trigger methods recheck the pause.
 
 State: [`HotkeyController.isListening`](../../Sources/Hotkey/HotkeyController.swift#L59), [`HotkeyController.isCancelShortcutEnabled`](../../Sources/Hotkey/HotkeyController.swift#L58), [`HotkeyController.registeredWorkflowIDs`](../../Sources/Hotkey/HotkeyController.swift#L61), [`SystemHotkeyRegistration.keyDownActions`](../../Sources/Hotkey/HotkeyController.swift#L36) and [`keyUpActions`](../../Sources/Hotkey/HotkeyController.swift#L37), the weak [`HotkeyController.appState`](../../Sources/Hotkey/HotkeyController.swift#L62). Driven by [`AppState.isHotkeyPaused`](../../Sources/App/AppState.swift#L63) and [`AppState.pipelineState`](../../Sources/App/AppState.swift#L36), whose `didSet` calls [`pipelineStateChanged`](../../Sources/Hotkey/HotkeyController.swift#L219), which sets the Esc bit.
 
@@ -125,6 +126,7 @@ Tests: `FnKeyGestureTests`: `holdingAndReleasingFnAloneIsAGesture`, `anotherKeyD
 Open questions:
 
 - **Fixed on `parity/phase2`:** both the first-down-interval chord race (via `previousUpTime` checking `secondsSinceKeyDown <= sample.time - previousUpTime`) and the release-edge combination race (checking combinations before release) are now closed in `FnKeyGesture`, which also emits `.holdQualified` at 300 ms and supports `prime(isDown:)` and `suppressCurrentPress(isKeyDown:)`.
+- **Interactive recording cue arbitration (Phase 2 Unit 3):** `FnKeyMonitor` and `HotkeyController` add `CueLeftClickArbitrator` (`observed(lastCount:)` / `claimed(count:)`) using zero-TCC `CGEventSource.counterForEventType(.hidSystemState, eventType: .leftMouseDown)` and `ModifierMouseFilter` (`.allButtons` / `.ignoreLeftClick`) so clicking Finish or Cancel while holding Right ⌘ / Right ⌥ never triggers `.combined` in either AppKit-first or poll-first ordering, while outside clicks, keyboard chords, opposite modifiers, and right/center clicks still cancel. Triggering Finish or Cancel from the cue calls `HotkeyController.retireModifierGestureForCueAction()` to suppress any still-held modifier until physical up and clear `fnStartedRun`, `isFnLatched`, `fnStartedToggleRun`, and `isFnDoubleTapArmed` without cancelling the run. `FnShortcutModel` and `FnShortcutConformanceTests` now model-check explicit cue Finish and Cancel retirement across all 6 configurations.
 
 ### Fn polling
 
@@ -708,12 +710,18 @@ stateDiagram-v2
 Invariants:
 
 - An old hide never orders out a visible cue. Enforced: `fadeIn` cancels the hide task, and the task rechecks that the state is still hidden ([L126-127](../../Sources/RecordingCue/RecordingCueController.swift#L126), [L152](../../Sources/RecordingCue/RecordingCueController.swift#L152)).
-- The panel never takes focus or clicks. Enforced at creation: non-activating and `ignoresMouseEvents` ([L160](../../Sources/RecordingCue/RecordingCueController.swift#L160), [L168](../../Sources/RecordingCue/RecordingCueController.swift#L168)).
+- The parent `460 × 92` panel never takes focus or clicks (`ignoresMouseEvents = true` always). When `interactiveRecordingCue` is enabled and `RecordingCueControls.resolve(...)` is `.finishAndCancel` or `.cancelOnly`, `RecordingCueController` lazily attaches one tightly sized non-activating child `RecordingCuePanel` (`canBecomeKey = false`, `becomesKeyOnlyIfNeeded = true`, `addChildWindow(..., ordered: .above)`) solely over the trailing button strip (`52 × 22` or `22 × 22` over the fixed rightmost Cancel slot) hosting `FirstMouseHostingView` + `FirstMouseButton` (`acceptsFirstMouse -> true`, capturing `(runID, action)` on mouse-down). Leaving interactive phases (`.hidden`, `.success`, `.error`, `setInteraction(nil)`, or `deliveryCommitted`) synchronously detaches the child panel and sets `ignoresMouseEvents = true` immediately without waiting for the 250 ms fade-out task.
 - The transcript is cleared on hidden, recording, and processing ([L53-80](../../Sources/RecordingCue/RecordingCueController.swift#L53)). Enforced; on success and error it stays in the model, and the view not showing it there is assumed.
 - Applying the state already shown does nothing ([L48](../../Sources/RecordingCue/RecordingCueController.swift#L48)). Enforced; that a new run is separated from the last by another state is assumed.
 - Level and transcript updates belong to the current run. Assumed: `AppState` checks the run ID before calling ([AppState+VoiceRun.swift L78](../../Sources/App/AppState+VoiceRun.swift#L78)).
 
-Tests: `RecordingCuePresentationTests`: `cueMirrorsSuccessfulRunLifecycle`, `cueReceivesPartialTranscripts`, `cueHidesOnCancelWithoutSuccessFlash`, `failedRunShowsErrorStateThenHides`, `disabledCueSettingKeepsCueHiddenThroughRun`, `disabledLiveTranscriptKeepsCueButSkipsPartials`, `revisionRunShowsRevisionCaption`; `StatusDisplayCharacterizationTests`. All use a presenter spy, not this panel.
+Tests: `RecordingCuePresentationTests`: `cueMirrorsSuccessfulRunLifecycle`, `cueReceivesPartialTranscripts`, `cueHidesOnCancelWithoutSuccessFlash`, `failedRunShowsErrorStateThenHides`, `disabledCueSettingKeepsCueHiddenThroughRun`, `disabledLiveTranscriptKeepsCueButSkipsPartials`, `revisionRunShowsRevisionCaption`; `StatusDisplayCharacterizationTests`; `InteractiveRecordingCueTests`; `FloatingPanelTests`; and `RunLifecycleConformanceTests` (which asserts live `cueControls` on every step).
+
+### Workflow switcher HUD
+
+`WorkflowSwitcherController` and `AppState+WorkflowSwitcher` manage the pre-recording keyboard workflow switcher HUD. Opening requires `canToggleWorkflowSwitcher` (`pipelineState.acceptsNewRun && activeRun == nil && !isHotkeyPaused && !results.isPastingLast`), binds an opaque `WorkflowSwitcherSession` (`id` + `configurationImportGeneration`), presents a non-activating key `WorkflowSwitcherPanel` (`canBecomeKey = true`, `canBecomeMain = false`, never activating `NSApp`), and installs workspace/screen/resign-key observers that dismiss immediately on focus change, space change, screen reconfiguration, key refusal, run/revision/retry/reprocess/paste-last start, pause, workflow list change, or termination. Any committed choice validates both session identity and import generation before invoking `AppState.selectDefaultWorkflow(id:)`.
+
+Tests: `WorkflowSwitcherStateTests`, `WorkflowSwitcherIntegrationTests`, `FloatingPanelTests`.
 
 Open questions:
 

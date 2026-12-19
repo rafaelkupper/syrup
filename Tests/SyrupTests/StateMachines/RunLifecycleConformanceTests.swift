@@ -13,8 +13,7 @@ import Testing
 struct RunLifecycleConformanceTests {
     @Test(arguments: RunLifecycleModelTests.configurations)
     func theRealAppStateTakesEveryTransitionAsTheModelDoes(model: RunLifecycleModel) async {
-        let checker = ModelChecker(model)
-        let tour = ConformanceCoverage.tour(for: checker)
+        let (checker, tour) = await ConformanceCoverage.buildTour(for: model)
         let clock = ContinuousClock()
         let started = clock.now
         var steps = 0
@@ -62,9 +61,19 @@ extension ModelChecker {
 /// How much of a model the conformance replays cover. Every reachable state by default; every
 /// transition with `TEST_RUNNER_SYRUP_FULL_CONFORMANCE=1`, which takes a few minutes.
 enum ConformanceCoverage {
-    static func tour<Model>(for checker: ModelChecker<Model>) -> [(start: Int, steps: [(action: Model.Action, target: Int)])] {
+    nonisolated static func tour<Model>(for checker: ModelChecker<Model>) -> [(start: Int, steps: [(action: Model.Action, target: Int)])] {
         ProcessInfo.processInfo.environment["SYRUP_FULL_CONFORMANCE"] == "1"
             ? checker.tour(covering: .transitions) : checker.tour(covering: .states)
+    }
+
+    nonisolated static func buildTour<Model: StateMachineModel & Sendable>(
+        for model: Model
+    ) async -> (checker: ModelChecker<Model>, tour: [(start: Int, steps: [(action: Model.Action, target: Int)])])
+    where Model.State: Sendable, Model.Action: Sendable {
+        await Task.detached(priority: .userInitiated) {
+            let checker = ModelChecker(model)
+            return (checker, Self.tour(for: checker))
+        }.value
     }
 }
 

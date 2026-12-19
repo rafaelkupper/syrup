@@ -47,8 +47,6 @@ class RecordingCuePanel: NSPanel {
         hasShadow = false
         level = .statusBar
         self.ignoresMouseEvents = ignoresMouseEvents
-        hidesOnDeactivate = false
-        isReleasedWhenClosed = false
         isMovable = false
         becomesKeyOnlyIfNeeded = ignoresMouseEvents == false
         animationBehavior = .none
@@ -142,9 +140,6 @@ final class RecordingCueController: RecordingCuePresenting {
             model.recordingStartedAt = Date()
             model.phase = .recording(caption: caption)
             fadeIn(repositioning: previousState == .hidden)
-            if activeInteraction != nil {
-                syncControlPanel()
-            }
         case .processing:
             typewriterGeneration += 1
             typewriterTask?.cancel()
@@ -154,9 +149,6 @@ final class RecordingCueController: RecordingCuePresenting {
             model.isOutputPreview = false
             model.phase = .processing
             fadeIn(repositioning: previousState == .hidden)
-            if activeInteraction != nil {
-                syncControlPanel()
-            }
         case .success:
             activeInteraction = nil
             measuredControlSlotRect = nil
@@ -250,7 +242,6 @@ final class RecordingCueController: RecordingCuePresenting {
                   slotRectInParent: measuredControlSlotRect
               )
         else {
-            detachControlPanel()
             return
         }
 

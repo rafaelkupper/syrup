@@ -1348,13 +1348,13 @@ struct ModifierTriggerControllerTests {
             isButtonDown: { $0 == .left },
             secondsSince: { $0 == .leftMouseDown ? 0.01 : 100 },
             uptime: { 5.0 },
-            ignoreLeftMouse: true
+            mouseFilter: .ignoreLeftClick
         )
         #expect(sample.isFnDown == true)
         #expect(sample.hasOtherModifiers == false)
         #expect(sample.secondsSinceKeyDown == 100)
 
-        // Keyboard chord, opposite Command, and right/center mouse still trigger interference even when ignoreLeftMouse == true!
+        // Keyboard chord, opposite Command, and right/center mouse still trigger interference even when ignoring left clicks!
         let withKeyDown = ModifierTriggerHardware.sample(
             for: .rightCommand,
             isKeyDown: { $0 == CGKeyCode(kVK_RightCommand) },
@@ -1362,7 +1362,7 @@ struct ModifierTriggerControllerTests {
             isButtonDown: { $0 == .left },
             secondsSince: { $0 == .keyDown ? 0.02 : 100 },
             uptime: { 5.0 },
-            ignoreLeftMouse: true
+            mouseFilter: .ignoreLeftClick
         )
         #expect(withKeyDown.secondsSinceKeyDown == 0.02)
 
@@ -1373,7 +1373,7 @@ struct ModifierTriggerControllerTests {
             isButtonDown: { $0 == .right },
             secondsSince: { $0 == .rightMouseDown ? 0.03 : 100 },
             uptime: { 5.0 },
-            ignoreLeftMouse: true
+            mouseFilter: .ignoreLeftClick
         )
         #expect(withRightButton.hasOtherModifiers == true)
         #expect(withRightButton.secondsSinceKeyDown == 0.03)
@@ -1385,7 +1385,7 @@ struct ModifierTriggerControllerTests {
             isButtonDown: { $0 == .center },
             secondsSince: { $0 == .otherMouseDown ? 0.04 : 100 },
             uptime: { 5.0 },
-            ignoreLeftMouse: true
+            mouseFilter: .ignoreLeftClick
         )
         #expect(withCenterButton.hasOtherModifiers == true)
         #expect(withCenterButton.secondsSinceKeyDown == 0.04)
@@ -1397,15 +1397,45 @@ struct ModifierTriggerControllerTests {
             isButtonDown: { $0 == .left },
             secondsSince: { _ in 100 },
             uptime: { 5.0 },
-            ignoreLeftMouse: true
+            mouseFilter: .ignoreLeftClick
         )
         #expect(withOpposite.hasOtherModifiers == true)
+    }
+
+    @Test func cueLeftClickArbitratorCoversAllTransitions() {
+        var arb = CueLeftClickArbitrator()
+        // Same seeded count does not defer even when pointer is over control.
+        arb.seed(leftDownCount: 10)
+        #expect(arb.shouldIgnoreLeftMouse(leftDownCount: 10, isPointerOverControl: { true }) == false)
+
+        // Ordering B: new count while over control defers 1 poll; if unclaimed, second poll returns false and does not re-defer.
+        #expect(arb.shouldIgnoreLeftMouse(leftDownCount: 11, isPointerOverControl: { true }) == true)
+        #expect(arb.shouldIgnoreLeftMouse(leftDownCount: 11, isPointerOverControl: { true }) == false)
+        #expect(arb.shouldIgnoreLeftMouse(leftDownCount: 11, isPointerOverControl: { true }) == false)
+
+        // Ordering B claimed: new count defers, then claimClick keeps ignoring until count changes.
+        #expect(arb.shouldIgnoreLeftMouse(leftDownCount: 12, isPointerOverControl: { true }) == true)
+        arb.claimClick(leftDownCount: 12)
+        #expect(arb.shouldIgnoreLeftMouse(leftDownCount: 12, isPointerOverControl: { false }) == true)
+        // New click outside control clears claim and returns false.
+        #expect(arb.shouldIgnoreLeftMouse(leftDownCount: 13, isPointerOverControl: { false }) == false)
+        // Same outside count stays false even if pointer moves over control.
+        #expect(arb.shouldIgnoreLeftMouse(leftDownCount: 13, isPointerOverControl: { true }) == false)
+
+        // seed resets claimed and deferred states cleanly.
+        arb.claimClick(leftDownCount: 14)
+        arb.seed(leftDownCount: 14)
+        #expect(arb.shouldIgnoreLeftMouse(leftDownCount: 14, isPointerOverControl: { true }) == false)
+
+        #expect(arb.shouldIgnoreLeftMouse(leftDownCount: 15, isPointerOverControl: { true }) == true)
+        arb.seed(leftDownCount: 14)
+        #expect(arb.shouldIgnoreLeftMouse(leftDownCount: 15, isPointerOverControl: { true }) == true)
     }
 
     @Test func rightModifierCueClickArbitrationHandlesBothOrderingsDragOffUnclaimedAndRetirement() async throws {
         // Test Ordering A (mouseDown claims before poll), Ordering B (poll defers 1 tick, then mouseDown claims),
         // Ordering B unclaimed (poll defers 1 tick, next poll cancels), drag-off + release without cancel,
-        // outside click still cancels, and Finish retires still-held Right ⌘ cleanly!
+        // outside click still cancels, and Finish/Cancel retire still-held Right ⌘ cleanly!
         let settings = makeTestSettings()
         settings.modifierTrigger = .rightCommand
         settings.hotkeyMode = .hold
@@ -1421,11 +1451,13 @@ struct ModifierTriggerControllerTests {
         var leftDownCount: UInt32 = 10
         var lastLeftDownAt: TimeInterval = -100
         var lastKeyDownAt: TimeInterval = -100
+        var lastObservedFilter: ModifierMouseFilter?
 
         let monitor = FnKeyMonitor(
             trigger: .rightCommand,
-            sample: { trigger, ignoreLeftMouse in
-                ModifierTriggerHardware.sample(
+            sample: { trigger, mouseFilter in
+                lastObservedFilter = mouseFilter
+                return ModifierTriggerHardware.sample(
                     for: trigger,
                     isKeyDown: { $0 == CGKeyCode(kVK_RightCommand) && rightCmdDown },
                     flags: { rightCmdDown ? .maskCommand : [] },
@@ -1438,7 +1470,7 @@ struct ModifierTriggerControllerTests {
                         }
                     },
                     uptime: { time },
-                    ignoreLeftMouse: ignoreLeftMouse
+                    mouseFilter: mouseFilter
                 )
             },
             leftMouseDownCount: { leftDownCount }
@@ -1464,6 +1496,14 @@ struct ModifierTriggerControllerTests {
         )
         state.install(controller)
 
+        // When idle, polling with pointer over cue still uses .allButtons.
+        cue.pointerOverControl = true
+        leftDownCount += 1
+        time = 0.5
+        monitor.poll()
+        #expect(lastObservedFilter == .allButtons)
+        cue.pointerOverControl = false
+
         var expectedStarts = 0
         func startRightCommandHold(at startTime: TimeInterval) async {
             expectedStarts += 1
@@ -1477,13 +1517,32 @@ struct ModifierTriggerControllerTests {
         }
 
         // 1. Ordering A: AppKit mouseDown claims click BEFORE poll; Finish delivers and retires still-held Right ⌘!
-        await startRightCommandHold(at: 1.0)
+        //    Check synchronously right after .holdQualified (before any 30 ms timer tick) that hovering over the cue
+        //    with NO new click (count unchanged from .holdQualified seed) uses .allButtons rather than deferring!
+        expectedStarts += 1
+        rightCmdDown = true
+        leftButtonDown = false
+        cue.pointerOverControl = true
+        time = 1.0
+        monitor.poll()
+        time = 1.35
+        monitor.poll() // .holdQualified seeds leftDownCount and starts recording synchronously
+        #expect(state.pipelineState == .recording)
+        time = 1.38
+        monitor.poll()
+        #expect(lastObservedFilter == .allButtons)
+        cue.pointerOverControl = false
+        await eventually { state.pipelineState == .recording && recorder.startCount == expectedStarts }
+
+        // Stale runID on press-began must NOT claim the click!
+        state.handleRecordingCuePressBegan(runID: UUID())
         leftDownCount += 1
         leftButtonDown = true
         lastLeftDownAt = 1.45
         try #require(cue.latestInteraction).onPressBegan() // AppKit mouseDown first
         time = 1.48
         monitor.poll() // Must NOT emit .combined!
+        #expect(lastObservedFilter == .ignoreLeftClick)
         #expect(state.pipelineState == .recording)
 
         // Release inside Finish while Right ⌘ is STILL physically held down.
@@ -1508,6 +1567,7 @@ struct ModifierTriggerControllerTests {
         lastLeftDownAt = 3.45
         time = 3.46
         monitor.poll() // Poll arrives BEFORE AppKit mouseDown -> deferred 1 poll!
+        #expect(lastObservedFilter == .ignoreLeftClick)
         #expect(state.pipelineState == .recording)
 
         try #require(cue.latestInteraction).onPressBegan() // AppKit mouseDown arrives and claims!
@@ -1541,6 +1601,7 @@ struct ModifierTriggerControllerTests {
         #expect(state.pipelineState == .recording)
         time = 5.49
         monitor.poll() // Unclaimed on poll 2 -> normal .combined cancels recording!
+        #expect(lastObservedFilter == .allButtons)
         #expect(state.pipelineState == .idle)
         leftButtonDown = false
         rightCmdDown = false
@@ -1549,13 +1610,16 @@ struct ModifierTriggerControllerTests {
         await state.waitForPendingWork()
 
         // 4. Outside click (pointerOverControl == false) cancels immediately on first poll!
+        //    And stale runID on handleRecordingCuePressBegan must NOT rescue an outside click.
         await startRightCommandHold(at: 7.0)
         cue.pointerOverControl = false
         leftDownCount += 1
         leftButtonDown = true
         lastLeftDownAt = 7.45
+        state.handleRecordingCuePressBegan(runID: UUID())
         time = 7.46
         monitor.poll()
+        #expect(lastObservedFilter == .allButtons)
         #expect(state.pipelineState == .idle)
         leftButtonDown = false
         rightCmdDown = false
@@ -1578,6 +1642,267 @@ struct ModifierTriggerControllerTests {
         time = 9.55
         monitor.poll()
         await state.waitForPendingWork()
+
+        // 6. Cue Cancel while Right ⌘ is still held retires the still-held modifier so holding past 300 ms
+        //    afterwards NEVER misfires a second dictation!
+        await startRightCommandHold(at: 11.0)
+        leftDownCount += 1
+        leftButtonDown = true
+        lastLeftDownAt = 11.45
+        try #require(cue.latestInteraction).onPressBegan()
+        leftButtonDown = false
+        try #require(cue.latestInteraction).onAction(.cancel)
+        #expect(state.pipelineState == .idle)
+        time = 11.50
+        monitor.poll()
+        time = 11.90
+        monitor.poll()
+        #expect(state.pipelineState == .idle)
+        rightCmdDown = false
+        time = 12.0
+        monitor.poll()
+        await state.waitForPendingWork()
+    }
+
+    @Test func cueRetirementClearsAllModifierFlagsAndNonCapturingPhasesUseAllButtonsFilter() async throws {
+        // 1. Nil recordingCue returns false from isPointerOverInteractiveRecordingCueControl().
+        let nilCueState = AppState.fixture(settings: makeTestSettings(), recordingCue: nil)
+        #expect(nilCueState.isPointerOverInteractiveRecordingCueControl() == false)
+
+        // 2. Stopping and transcribing phases while Right ⌘ is still held must NOT claim or filter left clicks!
+        do {
+            let settings = makeTestSettings()
+            settings.modifierTrigger = .rightCommand
+            settings.hotkeyMode = .hold
+            settings.showRecordingCue = true
+            settings.interactiveRecordingCue = true
+            let cue = PointerSpyRecordingCue()
+            cue.pointerOverControl = true
+            let recorder = CueFinishGatedRecorder()
+            let transcriber = FakeTranscriber(.suspended)
+            var time: TimeInterval = 0
+            var rightCmdDown = false
+            var leftDownCount: UInt32 = 20
+            var lastObservedFilter: ModifierMouseFilter?
+
+            let monitor = FnKeyMonitor(
+                trigger: .rightCommand,
+                sample: { trigger, mouseFilter in
+                    lastObservedFilter = mouseFilter
+                    return ModifierTriggerHardware.sample(
+                        for: trigger,
+                        isKeyDown: { $0 == CGKeyCode(kVK_RightCommand) && rightCmdDown },
+                        flags: { rightCmdDown ? .maskCommand : [] },
+                        isButtonDown: { _ in false },
+                        secondsSince: { _ in 100 },
+                        uptime: { time },
+                        mouseFilter: mouseFilter
+                    )
+                },
+                leftMouseDownCount: { leftDownCount }
+            )
+            defer { monitor.stop() }
+
+            let state = AppState.fixture(
+                settings: settings,
+                audioRecorder: recorder,
+                transcriber: transcriber,
+                maximumRecordingDurationNanoseconds: 50_000_000,
+                recordingClock: FastForwardClock(),
+                recordingCue: cue
+            )
+            let controller = HotkeyController(
+                appState: state,
+                registration: RegistrationSpy(),
+                fnKeyMonitor: monitor,
+                isTypingInSyrup: { false }
+            )
+            state.install(controller)
+
+            rightCmdDown = true
+            time = 1.0
+            monitor.poll()
+            time = 1.35
+            monitor.poll()
+            // Maximum recording duration transitions recordingPhase to .stopping while Right ⌘ is still held!
+            await eventually { state.activeRun?.recordingPhase == .stopping }
+            #expect(state.pipelineState == .recording)
+            leftDownCount += 1
+            controller.notifyCueControlPressBegan() // Must be ignored in .stopping!
+            time = 1.40
+            monitor.poll()
+            #expect(lastObservedFilter == .allButtons)
+
+            // Resume finish -> pipelineState == .transcribing while Right ⌘ is still held!
+            recorder.resumeFinish()
+            await eventually { state.pipelineState == .transcribing }
+            leftDownCount += 1
+            controller.notifyCueControlPressBegan() // Must be ignored in .transcribing!
+            time = 1.45
+            monitor.poll()
+            #expect(lastObservedFilter == .allButtons)
+
+            state.cancelRequested()
+            await state.waitForPendingWork()
+        }
+
+        // 3. retireModifierGestureForCueAction() clears fnStartedRun, isFnLatched, fnStartedToggleRun, and isFnDoubleTapArmed
+        //    without falsely setting any of them to true!
+        do {
+            // 3a. Hold mode: latched run -> cue Finish clears isFnLatched immediately while still .recording (.stopping).
+            let settings = makeTestSettings()
+            settings.modifierTrigger = .rightCommand
+            settings.hotkeyMode = .hold
+            settings.showRecordingCue = true
+            settings.interactiveRecordingCue = true
+            let recorder = CueFinishGatedRecorder()
+            let cue = PointerSpyRecordingCue()
+            var sample = FnKeySample(isFnDown: false, hasOtherModifiers: false, secondsSinceKeyDown: 100, time: 0)
+            let monitor = FnKeyMonitor(trigger: .rightCommand, sample: { _ in sample })
+            defer { monitor.stop() }
+
+            let state = AppState.fixture(
+                settings: settings,
+                audioRecorder: recorder,
+                transcriber: FakeTranscriber(.suspended),
+                maximumRecordingDurationNanoseconds: 0,
+                recordingClock: ManualRecordingClock(),
+                recordingCue: cue
+            )
+            let registration = RegistrationSpy()
+            let controller = HotkeyController(
+                appState: state,
+                registration: registration,
+                fnKeyMonitor: monitor,
+                isTypingInSyrup: { false }
+            )
+            state.install(controller)
+
+            func poll(_ t: TimeInterval, down: Bool, others: Bool = false) {
+                sample = FnKeySample(isFnDown: down, hasOtherModifiers: others, secondsSinceKeyDown: 100, time: t)
+                monitor.poll()
+            }
+
+            // 3a. Hold mode: hold-started run (fnStartedRun == true) -> cue Finish enters .stopping (pipelineState stays .recording)
+            //     and clears fnStartedRun immediately so a subsequent .combined does NOT cancel the stopping run!
+            poll(0.1, down: true)
+            poll(0.45, down: true)
+            await eventually { recorder.startCount == 1 }
+            try #require(cue.latestInteraction).onAction(.finish)
+            #expect(state.pipelineState == .recording)
+            #expect(state.activeRun?.recordingPhase == .stopping)
+            monitor.onEvent?(.combined)
+            #expect(state.pipelineState == .recording)
+            #expect(state.activeRun?.recordingPhase == .stopping)
+            poll(0.50, down: false)
+            recorder.resumeFinish()
+            await eventually { state.pipelineState == .transcribing }
+            state.cancelRequested()
+            await state.waitForPendingWork()
+
+            // Double-tap latches recording.
+            poll(1.0, down: true); poll(1.05, down: false)
+            poll(1.15, down: true); poll(1.20, down: false)
+            #expect(state.activeModifierLatchTrigger == .rightCommand)
+            await eventually { recorder.startCount == 2 }
+
+            // Cue Finish enters .stopping (pipelineState stays .recording), and latch clears IMMEDIATELY!
+            try #require(cue.latestInteraction).onAction(.finish)
+            #expect(state.pipelineState == .recording)
+            #expect(state.activeRun?.recordingPhase == .stopping)
+            #expect(state.activeModifierLatchTrigger == nil)
+            recorder.resumeFinish()
+            await eventually { state.pipelineState == .transcribing }
+            state.cancelRequested()
+            await state.waitForPendingWork()
+
+            // 3b. Carbon-started recording: retireModifierGestureForCueAction must NOT set fnStartedRun/isFnLatched/fnStartedToggleRun to true!
+            registration.fireKeyDown(.dictate)
+            await eventually { recorder.startCount == 3 }
+            controller.retireModifierGestureForCueAction()
+            #expect(state.activeModifierLatchTrigger == nil)
+            // Delivering .combined must NOT cancel the Carbon-started recording (proves fnStartedRun stayed false!).
+            monitor.onEvent?(.combined)
+            #expect(state.pipelineState == .recording)
+            state.cancelRequested()
+            await state.waitForPendingWork()
+
+            // 3c. Idle with armed double-tap: retireModifierGestureForCueAction clears isFnDoubleTapArmed so second tap does not start!
+            poll(3.0, down: true); poll(3.05, down: false) // arms double-tap
+            controller.retireModifierGestureForCueAction()
+            monitor.onEvent?(.released(heldFor: 0.05, completesDoubleTap: true))
+            #expect(state.pipelineState == .idle)
+
+            // Idle without armed double-tap: retireModifierGestureForCueAction must NOT set isFnDoubleTapArmed = true!
+            controller.retireModifierGestureForCueAction()
+            monitor.onEvent?(.released(heldFor: 0.05, completesDoubleTap: true))
+            #expect(state.pipelineState == .idle)
+
+            // 3d. Toggle mode: retireModifierGestureForCueAction clears fnStartedToggleRun on modifier-started toggle run
+            //     AND does not set it true on a Carbon-started toggle run.
+            settings.hotkeyMode = .toggle
+            poll(5.0, down: true); poll(5.05, down: false)
+            poll(5.15, down: true); poll(5.20, down: false)
+            await eventually { recorder.startCount == 4 }
+            controller.retireModifierGestureForCueAction()
+            // Single tap must NOT stop the run because fnStartedToggleRun was cleared!
+            poll(6.0, down: true); poll(6.05, down: false)
+            #expect(state.activeRun?.recordingPhase == .capturing)
+            state.cancelRequested()
+            await state.waitForPendingWork()
+
+            registration.fireKeyDown(.dictate)
+            await eventually { recorder.startCount == 5 }
+            controller.retireModifierGestureForCueAction()
+            poll(7.0, down: true); poll(7.05, down: false)
+            #expect(state.activeRun?.recordingPhase == .capturing)
+            state.cancelRequested()
+            await state.waitForPendingWork()
+        }
+    }
+}
+
+@MainActor
+private final class CueFinishGatedRecorder: AudioRecording {
+    var onFailure: (@MainActor (any Error) -> Void)?
+    private(set) var startCount = 0
+    private var continuation: AudioBufferSequence.Continuation?
+    private var finishWaiter: CheckedContinuation<Void, Never>?
+    private var finishResumed = false
+
+    func start() async throws -> AudioBufferSequence {
+        startCount += 1
+        finishResumed = false
+        let (stream, continuation) = AudioBufferSequence.makeStream()
+        self.continuation = continuation
+        return stream
+    }
+
+    func stop() {
+        continuation?.finish()
+        continuation = nil
+        resumeFinish()
+    }
+
+    func finish() async throws {
+        continuation?.finish()
+        continuation = nil
+        if finishResumed {
+            finishResumed = false
+            return
+        }
+        await withCheckedContinuation { waiter in
+            finishWaiter = waiter
+        }
+    }
+
+    func resumeFinish() {
+        if let waiter = finishWaiter {
+            finishWaiter = nil
+            waiter.resume()
+        } else {
+            finishResumed = true
+        }
     }
 }
 

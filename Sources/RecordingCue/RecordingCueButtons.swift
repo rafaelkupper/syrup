@@ -129,7 +129,7 @@ final class FirstMouseButton: NSButton {
         }
         activeBinding = binding
         let configuration = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .bold)
-        image = NSImage(systemSymbolName: symbolName, accessibilityDescription: accessibilityLabel)?
+        image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
             .withSymbolConfiguration(configuration)
         contentTintColor = .white
         self.toolTip = toolTip

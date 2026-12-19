@@ -98,8 +98,8 @@ final class HotkeyController {
         fnKeyMonitor.onEvent = { [weak self] event in
             self?.handleFnKey(event)
         }
-        fnKeyMonitor.shouldIgnoreLeftMouseForPoll = { [weak self] leftDownCount in
-            self?.shouldIgnoreLeftMouse(leftDownCount: leftDownCount) ?? false
+        fnKeyMonitor.mouseFilterForPoll = { [weak self] leftDownCount in
+            self?.mouseFilterForPoll(leftDownCount: leftDownCount) ?? .allButtons
         }
 
         registration.onKeyDown(for: .dictate) { [weak self] in
@@ -225,14 +225,13 @@ final class HotkeyController {
         return true
     }
 
-    private func shouldIgnoreLeftMouse(leftDownCount: UInt32) -> Bool {
-        cueClickArbitrator.shouldIgnoreLeftMouse(
-            ownsCapturingRun: delayedModifierOwnsCapturingRun,
+    private func mouseFilterForPoll(leftDownCount: UInt32) -> ModifierMouseFilter {
+        guard delayedModifierOwnsCapturingRun, let appState else { return .allButtons }
+        let ignoreLeft = cueClickArbitrator.shouldIgnoreLeftMouse(
             leftDownCount: leftDownCount,
-            isPointerOverControl: { [weak appState] in
-                appState?.isPointerOverInteractiveRecordingCueControl() ?? false
-            }
+            isPointerOverControl: { appState.isPointerOverInteractiveRecordingCueControl() }
         )
+        return ignoreLeft ? .ignoreLeftClick : .allButtons
     }
 
     /// Claims the current HID left-mouse-down count when AppKit `mouseDown` lands on an
