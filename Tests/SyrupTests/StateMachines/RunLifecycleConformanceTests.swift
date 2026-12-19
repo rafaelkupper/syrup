@@ -577,8 +577,18 @@ final class ConformanceRecorder: AudioRecording {
 @MainActor
 final class RegistrationSpy: HotkeyRegistering {
     private(set) var enabled: Set<KeyboardShortcuts.Name> = []
-    func onKeyDown(for name: KeyboardShortcuts.Name, action: @escaping () -> Void) {}
-    func onKeyUp(for name: KeyboardShortcuts.Name, action: @escaping () -> Void) {}
+    private var keyDownActions: [KeyboardShortcuts.Name: () -> Void] = [:]
+    private var keyUpActions: [KeyboardShortcuts.Name: () -> Void] = [:]
+    func onKeyDown(for name: KeyboardShortcuts.Name, action: @escaping () -> Void) { keyDownActions[name] = action }
+    func onKeyUp(for name: KeyboardShortcuts.Name, action: @escaping () -> Void) { keyUpActions[name] = action }
     func enable(_ name: KeyboardShortcuts.Name) { enabled.insert(name) }
     func disable(_ name: KeyboardShortcuts.Name) { enabled.remove(name) }
+    func fireKeyDown(_ name: KeyboardShortcuts.Name) {
+        guard enabled.contains(name) else { return }
+        keyDownActions[name]?()
+    }
+    func fireKeyUp(_ name: KeyboardShortcuts.Name) {
+        guard enabled.contains(name) else { return }
+        keyUpActions[name]?()
+    }
 }

@@ -1,9 +1,11 @@
 import Foundation
 @testable import Syrup
 
-/// A finite model of starting and stopping recordings with the Fn key and the dictate shortcut:
-/// `FnKeyGesture` (taps, holds, double-taps, combinations), `HotkeyController`'s Fn rules (a run Fn
-/// started, the hold-mode latch, toggle-mode arming, and Fn's flags ending with Fn's run), the Fn
+/// A finite model of starting and stopping recordings with standalone modifier triggers (`Fn`,
+/// `Right ⌘`, `Right ⌥`) and the dictate Carbon shortcut across all three hotkey modes:
+/// `FnKeyGesture` (taps, holds, hold qualification, double-taps, combinations, priming, suppression),
+/// `HotkeyController`'s modifier rules (immediate Fn vs delayed Right-⌘/Right-⌥ hold qualification,
+/// double-tap latching, toggle-mode arming and ownership, Carbon shortcut priority), the modifier
 /// option, pausing shortcuts, typing in Syrup's own fields, and `AppState`'s pipeline as these see it.
 ///
 /// Time moves in ticks of 0.125 s, which is exact in binary and never lands on a threshold, and every
@@ -13,6 +15,7 @@ import Foundation
 /// immediate (no release tail) and a run that ends when it finishes or fails.
 struct FnShortcutModel: StateMachineModel {
     let hotkeyMode: HotkeyMode
+    let trigger: ModifierTrigger
     static let tick = 0.125
     static let ageCap = 5
     /// `HotkeyController.fnToggleMaximumTap`, which is private.
@@ -20,15 +23,24 @@ struct FnShortcutModel: StateMachineModel {
     /// `AppState.minimumHold`, which is main-actor isolated; a test keeps the two equal.
     static let minimumHold: Duration = .milliseconds(300)
 
+    init(hotkeyMode: HotkeyMode, trigger: ModifierTrigger = .fn) {
+        self.hotkeyMode = hotkeyMode
+        self.trigger = trigger
+    }
+
+    var isDelayedTrigger: Bool {
+        trigger == .rightCommand || trigger == .rightOption
+    }
+
     enum Gesture: Hashable {
         case up
-        case active(age: Int, followsTap: Bool)
+        case active(age: Int, followsTap: Bool, holdQualified: Bool)
         case ignoring
     }
 
     enum App: Hashable {
         case idle
-        case recording(age: Int, byFn: Bool)
+        case recording(age: Int, byFn: Bool, hybridLatched: Bool)
         case busy
         case error
 
@@ -55,12 +67,14 @@ struct FnShortcutModel: StateMachineModel {
         var tapAge: Int?
         var fnStartedRun = false
         var latched = false
-        /// A toggle-mode recording Fn's double-tap started.
+        /// A toggle-mode recording the modifier's double-tap started.
         var fnStartedToggleRun = false
         var armed = false
         var app = App.idle
-        /// `AppState.isFnRecordingLatched`, which Home reads.
+        /// `AppState.activeModifierLatchTrigger != nil` (`isFnRecordingLatched`), which Home reads.
         var latchedMirror = false
+        /// `AppState.isHybridRecordingLatched`, which Home and the cue read.
+        var hybridLatchedMirror = false
 
         var monitorRunning: Bool { fnEnabled && paused == false }
         var escapeAvailable: Bool { paused == false && app.pipeline.allowsCancelShortcut }
@@ -68,14 +82,15 @@ struct FnShortcutModel: StateMachineModel {
         var description: String {
             var parts = ["\(app)", "gesture \(gesture)"]
             if let tapAge { parts.append("tap \(tapAge) ticks ago") }
-            if fnHeld { parts.append(modifierHeld ? "Fn+modifier held" : "Fn held") }
-            if fnEnabled == false { parts.append("Fn option off") }
+            if fnHeld { parts.append(modifierHeld ? "mod+other held" : "mod held") }
+            if fnEnabled == false { parts.append("trigger off") }
             if paused { parts.append("paused") }
             if typingInSyrup { parts.append("typing in Syrup") }
-            if fnStartedRun { parts.append("Fn started the run") }
+            if fnStartedRun { parts.append("modifier started run") }
             if latched { parts.append("latched") }
-            if fnStartedToggleRun { parts.append("Fn toggled the run on") }
-            if latchedMirror { parts.append("Home shows latched") }
+            if fnStartedToggleRun { parts.append("modifier toggled run on") }
+            if latchedMirror { parts.append("Home shows modifier latched") }
+            if hybridLatchedMirror { parts.append("Home shows hybrid latched") }
             if armed { parts.append("armed") }
             return parts.joined(separator: ", ")
         }
@@ -89,7 +104,7 @@ struct FnShortcutModel: StateMachineModel {
 
         var description: String { rawValue }
 
-        /// The Fn key and time alone.
+        /// The modifier key and time alone.
         var isFnOrTime: Bool { [.fnDown, .fnDownWithModifier, .fnUp, .keyWhileFnDown, .tick].contains(self) }
         /// Work finishing, with no further input from the person.
         var isCompletion: Bool { [.runFinishes, .runFails, .errorClears].contains(self) }
@@ -131,6 +146,7 @@ private struct FnTransition {
             age()
         case .dictatePress:
             guard state.paused == false else { return false }
+            suppressModifierForCarbonShortcut()
             triggerPressed(byFn: false)
         case .dictateRelease:
             guard state.paused == false else { return false }
@@ -175,12 +191,19 @@ private struct FnTransition {
 
     private mutating func age() {
         let cap = FnShortcutModel.ageCap
-        if case .active(let age, let follows) = state.gesture {
-            state.gesture = .active(age: min(age + 1, cap), followsTap: follows)
+        if case .active(let age, let follows, let holdQualified) = state.gesture {
+            let nextAge = min(age + 1, cap)
+            state.gesture = .active(age: nextAge, followsTap: follows, holdQualified: holdQualified)
         }
         state.tapAge = state.tapAge.map { min($0 + 1, cap) }
-        if case .recording(let age, let byFn) = state.app {
-            state.app = .recording(age: min(age + 1, cap), byFn: byFn)
+        if case .recording(let age, let byFn, let hybridLatched) = state.app {
+            state.app = .recording(age: min(age + 1, cap), byFn: byFn, hybridLatched: hybridLatched)
+        }
+        if state.monitorRunning,
+           case .active(let currentAge, let follows, holdQualified: false) = state.gesture,
+           seconds(currentAge) >= FnKeyGesture.maximumTap {
+            state.gesture = .active(age: currentAge, followsTap: follows, holdQualified: true)
+            handleFnKey(.holdQualified)
         }
     }
 
@@ -203,9 +226,13 @@ private struct FnTransition {
                 state.gesture = .ignoring
                 return nil
             }
-            state.gesture = .active(age: 0, followsTap: followsTap)
+            state.gesture = .active(age: 0, followsTap: followsTap, holdQualified: false)
             return .pressed
-        case .active(let age, let followsTap):
+        case .active(let age, let followsTap, let holdQualified):
+            if state.modifierHeld || keyJustPressed {
+                state.gesture = state.fnHeld ? .ignoring : .up
+                return .combined
+            }
             guard state.fnHeld else {
                 state.gesture = .up
                 let heldFor = seconds(age)
@@ -214,9 +241,9 @@ private struct FnTransition {
                 state.tapAge = isTap && completesDoubleTap == false ? 0 : nil
                 return .released(heldFor: heldFor, completesDoubleTap: completesDoubleTap)
             }
-            if state.modifierHeld || keyJustPressed {
-                state.gesture = .ignoring
-                return .combined
+            if holdQualified == false, seconds(age) >= FnKeyGesture.maximumTap {
+                state.gesture = .active(age: age, followsTap: followsTap, holdQualified: true)
+                return .holdQualified
             }
             return nil
         case .ignoring:
@@ -227,6 +254,23 @@ private struct FnTransition {
 
     // MARK: - HotkeyController
 
+    private mutating func suppressModifierForCarbonShortcut() {
+        state.tapAge = nil
+        switch state.gesture {
+        case .active:
+            state.gesture = .ignoring
+        case .up:
+            if state.fnHeld { state.gesture = .ignoring }
+        case .ignoring:
+            break
+        }
+        state.armed = false
+        if state.fnStartedRun, state.app.isRecording {
+            state.fnStartedRun = false
+            cancelRequested()
+        }
+    }
+
     private mutating func updateMonitor(wasRunning: Bool) {
         if state.monitorRunning {
             if wasRunning == false {
@@ -236,7 +280,7 @@ private struct FnTransition {
                 state.tapAge = nil
             }
         } else {
-            // Fn could no longer end a recording it started, so it must not keep the microphone open.
+            // The modifier could no longer end a recording it started, so it must not keep the mic open.
             let fnHoldsRecording = state.fnStartedRun || state.latched || state.fnStartedToggleRun
             state.fnStartedRun = false
             state.fnStartedToggleRun = false
@@ -257,12 +301,16 @@ private struct FnTransition {
         }
         switch event {
         case .pressed:
-            guard model.hotkeyMode == .hold, state.latched == false, state.typingInSyrup == false,
-                  state.app == .idle || state.app == .error else { return }
+            guard model.trigger == .fn, model.hotkeyMode != .toggle, state.latched == false,
+                  state.typingInSyrup == false, state.app == .idle || state.app == .error else { return }
             state.fnStartedRun = true
             triggerPressed(byFn: true)
         case .holdQualified:
-            break
+            guard model.isDelayedTrigger, model.hotkeyMode != .toggle, state.latched == false,
+                  state.typingInSyrup == false, state.app == .idle || state.app == .error else { return }
+            state.armed = false
+            state.fnStartedRun = true
+            triggerPressed(byFn: true)
         case .released(let heldFor, let completesDoubleTap):
             if state.fnStartedRun {
                 state.fnStartedRun = false
@@ -279,6 +327,8 @@ private struct FnTransition {
                 }
             } else if model.hotkeyMode == .toggle {
                 toggleTap(heldFor: heldFor, completesDoubleTap: completesDoubleTap)
+            } else if model.isDelayedTrigger {
+                delayedDoubleTap(heldFor: heldFor, completesDoubleTap: completesDoubleTap)
             }
         case .combined:
             if state.fnStartedRun {
@@ -288,12 +338,27 @@ private struct FnTransition {
         }
     }
 
+    private mutating func delayedDoubleTap(heldFor: TimeInterval, completesDoubleTap: Bool) {
+        let wasArmed = state.armed
+        state.armed = false
+        guard state.app == .idle || state.app == .error else { return }
+        if completesDoubleTap {
+            if wasArmed, state.typingInSyrup == false {
+                triggerPressed(byFn: true)
+                setLatched(state.app.isRecording)
+            }
+        } else {
+            state.armed = heldFor < FnKeyGesture.maximumTap
+        }
+    }
+
     private mutating func toggleTap(heldFor: TimeInterval, completesDoubleTap: Bool) {
         let wasArmed = state.armed
         state.armed = false
         switch state.app {
         case .recording:
-            if heldFor < FnShortcutModel.toggleMaximumTap { triggerPressed(byFn: true) }
+            let canStopRecording = model.trigger == .fn || state.fnStartedToggleRun
+            if canStopRecording, heldFor < FnShortcutModel.toggleMaximumTap { triggerPressed(byFn: true) }
         case .idle, .error:
             if completesDoubleTap {
                 if wasArmed, state.typingInSyrup == false {
@@ -310,12 +375,23 @@ private struct FnTransition {
 
     // MARK: - AppState
 
+    private func activeRunMode(byFn: Bool) -> HotkeyMode {
+        if byFn, model.hotkeyMode != .toggle {
+            return .hold
+        }
+        return model.hotkeyMode
+    }
+
+    private func isPreQualified(byFn: Bool) -> Bool {
+        byFn && model.isDelayedTrigger && model.hotkeyMode != .toggle
+    }
+
     private mutating func setApp(_ app: FnShortcutModel.App) {
-        // pipelineState's willSet: leaving recording clears the latch Home shows.
-        if app.isRecording == false { state.latchedMirror = false }
+        if app.isRecording == false {
+            state.latchedMirror = false
+            state.hybridLatchedMirror = false
+        }
         state.app = app
-        // pipelineState's didSet, HotkeyController.pipelineStateChanged: a latch and a toggle run's
-        // flag end with the recording, and Fn's press flag ends with its run.
         if app.isRecording == false {
             setLatched(false)
             state.fnStartedToggleRun = false
@@ -325,9 +401,22 @@ private struct FnTransition {
 
     private func command(for event: PipelineEvent) -> PipelineCommand {
         let traits: ActiveRunTraits? = switch state.app {
-        case .recording, .busy:
-            ActiveRunTraits(isRevision: false, hotkeyMode: model.hotkeyMode, triggerWorkflowID: nil,
-                            deliveryCommitted: false, isLatched: false)
+        case .recording(_, let byFn, let hybridLatched):
+            ActiveRunTraits(
+                isRevision: false,
+                hotkeyMode: activeRunMode(byFn: byFn),
+                triggerWorkflowID: nil,
+                deliveryCommitted: false,
+                isLatched: hybridLatched
+            )
+        case .busy:
+            ActiveRunTraits(
+                isRevision: false,
+                hotkeyMode: model.hotkeyMode,
+                triggerWorkflowID: nil,
+                deliveryCommitted: false,
+                isLatched: false
+            )
         case .idle, .error:
             nil
         }
@@ -350,13 +439,24 @@ private struct FnTransition {
 
     private mutating func perform(_ command: PipelineCommand, byFn: Bool) {
         switch command {
-        case .ignore, .startRevision, .latchOrStopRecording:
+        case .ignore, .startRevision:
             break
         case .startRun:
-            setApp(.recording(age: 0, byFn: byFn))
+            setApp(.recording(age: 0, byFn: byFn, hybridLatched: false))
+        case .latchOrStopRecording:
+            guard case .recording(let age, let startedByFn, _) = state.app else { return }
+            if Duration.milliseconds(Int(seconds(age) * 1000)) < FnShortcutModel.minimumHold {
+                state.app = .recording(age: age, byFn: startedByFn, hybridLatched: true)
+                state.hybridLatchedMirror = true
+            } else {
+                setApp(.busy)
+            }
         case .stopRecording:
-            guard case .recording(let age, _) = state.app else { return }
-            if model.hotkeyMode == .hold, Duration.milliseconds(Int(seconds(age) * 1000)) < FnShortcutModel.minimumHold {
+            guard case .recording(let age, let startedByFn, _) = state.app else { return }
+            let runMode = activeRunMode(byFn: startedByFn)
+            let preQualified = isPreQualified(byFn: startedByFn)
+            if runMode == .hold, preQualified == false,
+               Duration.milliseconds(Int(seconds(age) * 1000)) < FnShortcutModel.minimumHold {
                 cancelRequested()
             } else {
                 setApp(.busy)

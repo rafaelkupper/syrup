@@ -30,7 +30,7 @@ struct FnShortcutConformanceTests {
                 steps += 1
                 if let mismatch = await harness.settle(expecting: harness.expectedObservation(of: next)) {
                     Issue.record(Comment(rawValue: """
-                        The real controller left the model at walk \(walkNumber), step \(index) (\(model.hotkeyMode)).
+                        The real controller left the model at walk \(walkNumber), step \(index) (\(model.testDescription)).
                         Shortest path to the state before the step:
                           \(checker.describeTrace(to: checker.indexOf(current)!))
                         Step: \(step.action)
@@ -42,7 +42,7 @@ struct FnShortcutConformanceTests {
             }
             await harness.finish()
         }
-        print("FnShortcutConformance \(model.hotkeyMode): \(steps) steps in \(tour.count) walks, \(started.duration(to: clock.now))")
+        print("FnShortcutConformance \(model.testDescription): \(steps) steps in \(tour.count) walks, \(started.duration(to: clock.now))")
     }
 }
 
@@ -214,6 +214,7 @@ struct FnObservation: Equatable, CustomStringConvertible {
     var fnStartedToggleRun: Bool
     var armed: Bool
     var latchedMirror: Bool
+    var hybridLatchedMirror: Bool
     var monitorRunning: Bool
     var escapeEnabled: Bool
 
@@ -253,7 +254,7 @@ final class FnShortcutHarness {
         self.model = model
         let settings = makeTestSettings()
         settings.hotkeyMode = model.hotkeyMode
-        settings.dictateWithFnKey = fnEnabled
+        settings.modifierTrigger = fnEnabled ? model.trigger : .off
         settings.autoPasteEnabled = false
         settings.streamingDeliveryEnabled = false
         settings.transformsOnPause = false
@@ -274,7 +275,9 @@ final class FnShortcutHarness {
             selectionReader: selectionReader
         )
         var sampleSource: (() -> FnKeySample)?
-        monitor = FnKeyMonitor(sample: { sampleSource?() ?? FnKeySample(isFnDown: false, hasOtherModifiers: false, secondsSinceKeyDown: 100, time: 0) })
+        monitor = FnKeyMonitor(trigger: model.trigger, sample: { _ in
+            sampleSource?() ?? FnKeySample(isFnDown: false, hasOtherModifiers: false, secondsSinceKeyDown: 100, time: 0)
+        })
         var typingSource: (() -> Bool)?
         controller = HotkeyController(appState: state, registration: registration, fnKeyMonitor: monitor,
                                       isTypingInSyrup: { typingSource?() ?? false })
@@ -311,11 +314,16 @@ final class FnShortcutHarness {
         case .tick:
             fnTime += FnShortcutModel.tick
             clock.advance(by: .milliseconds(125))
-        case .dictatePress: state.triggerPressed()
-        case .dictateRelease: state.triggerReleased()
+            pollIfRunning()
+        case .dictatePress:
+            registration.fireKeyDown(.dictate)
+            for _ in 0..<3 { await Task.yield() }
+        case .dictateRelease:
+            registration.fireKeyUp(.dictate)
+            for _ in 0..<3 { await Task.yield() }
         case .escape: state.cancelRequested()
         case .fnOptionOn, .fnOptionOff:
-            settings.dictateWithFnKey = action == .fnOptionOn
+            settings.modifierTrigger = action == .fnOptionOn ? model.trigger : .off
             state.refreshWorkflowHotkeys()
             pollIfRunning()
         case .pause: state.isHotkeyPaused = true
@@ -339,20 +347,21 @@ final class FnShortcutHarness {
         FnObservation(
             app: Self.abstract(model.app), gesture: model.gesture, tapAge: model.tapAge,
             fnStartedRun: model.fnStartedRun, latched: model.latched, fnStartedToggleRun: model.fnStartedToggleRun, armed: model.armed,
-            latchedMirror: model.latchedMirror, monitorRunning: model.monitorRunning, escapeEnabled: model.escapeAvailable
+            latchedMirror: model.latchedMirror, hybridLatchedMirror: model.hybridLatchedMirror,
+            monitorRunning: model.monitorRunning, escapeEnabled: model.escapeAvailable
         )
     }
 
     /// Recording age and who started a run are not observable; the steps that depend on them are.
     private static func abstract(_ app: FnShortcutModel.App) -> FnShortcutModel.App {
-        if case .recording = app { return .recording(age: 0, byFn: false) }
+        if case .recording(_, _, let hybridLatched) = app { return .recording(age: 0, byFn: false, hybridLatched: hybridLatched) }
         return app
     }
 
     func observation() -> FnObservation {
         let app: FnShortcutModel.App = switch state.pipelineState {
         case .idle: .idle
-        case .recording: .recording(age: 0, byFn: false)
+        case .recording: .recording(age: 0, byFn: false, hybridLatched: state.activeRun?.isLatched == true)
         case .transcribing, .translating: .busy
         case .error: .error
         }
@@ -362,8 +371,9 @@ final class FnShortcutHarness {
         if let phase, String(describing: phase).hasPrefix("active"),
            let values = Mirror(reflecting: phase).children.first?.value,
            let pressedAt = Mirror(reflecting: values).descendant("pressedAt") as? Double,
-           let followsTap = Mirror(reflecting: values).descendant("followsTap") as? Bool {
-            gesture = .active(age: age(since: pressedAt), followsTap: followsTap)
+           let followsTap = Mirror(reflecting: values).descendant("followsTap") as? Bool,
+           let holdQualified = Mirror(reflecting: values).descendant("holdQualified") as? Bool {
+            gesture = .active(age: age(since: pressedAt), followsTap: followsTap, holdQualified: holdQualified)
         } else if let phase, String(describing: phase) == "ignoring" {
             gesture = .ignoring
         } else {
@@ -375,7 +385,9 @@ final class FnShortcutHarness {
             app: app, gesture: gesture, tapAge: lastTap.map(age(since:)),
             fnStartedRun: flag("fnStartedRun"), latched: flag("isFnLatched"),
             fnStartedToggleRun: flag("fnStartedToggleRun"), armed: flag("isFnDoubleTapArmed"),
-            latchedMirror: state.isFnRecordingLatched, monitorRunning: monitor.isRunning,
+            latchedMirror: state.activeModifierLatchTrigger == model.trigger,
+            hybridLatchedMirror: state.isHybridRecordingLatched,
+            monitorRunning: monitor.isRunning,
             escapeEnabled: registration.enabled.contains(.cancelDictation)
         )
     }

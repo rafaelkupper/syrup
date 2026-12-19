@@ -30,6 +30,17 @@ enum HotkeySettingsCopy {
         }
     }
 
+    static let fnTipTitle = "Fn does something else too?"
+    static let fnTipBody = "In Keyboard Settings, set “Press globe key to” to Do Nothing and turn off Press Fn Twice for Dictation, or macOS reacts too. Some third-party keyboards never send Fn to macOS, so Fn can't work on them."
+
+    static func rightModifierTipTitle(for trigger: ModifierTrigger) -> String {
+        "How \(trigger.displayName) avoids normal shortcuts"
+    }
+
+    static func rightModifierTipBody(for trigger: ModifierTrigger) -> String {
+        "Hold \(trigger.displayName) briefly until the recording indicator appears, or double-tap for hands-free. Chords like \(trigger.displayName)+C stay normal shortcuts. Some third-party keyboards merge \(trigger.displayName) with the left key or map AltGr to Control+Option, so \(trigger.displayName) may not work on them."
+    }
+
     static func tryItPrefix(for mode: HotkeyMode) -> String {
         switch mode {
         case .hold:
@@ -77,7 +88,7 @@ struct DictationSettingsPane: View {
         }
         .formStyle(.grouped)
         .onAppear { microphones.refresh() }
-        .onChange(of: settings.dictateWithFnKey) { shortcutChangeHandler() }
+        .onChange(of: settings.modifierTrigger) { shortcutChangeHandler() }
     }
 
     // MARK: - Shortcuts
@@ -117,17 +128,23 @@ struct DictationSettingsPane: View {
             }
 
             LabeledContent {
-                Toggle("Also use the Fn key", isOn: $settings.dictateWithFnKey)
-                    .labelsHidden()
+                Picker("Also use a modifier key", selection: $settings.modifierTrigger) {
+                    ForEach(ModifierTrigger.allCases) { trigger in
+                        Text(trigger.displayName).tag(trigger)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
             } label: {
-                Text("Also use the Fn key")
-                Text(HotkeySettingsCopy.modifierCaption(trigger: .fn, mode: settings.hotkeyMode))
+                Text("Also use a modifier key")
+                Text(HotkeySettingsCopy.modifierCaption(trigger: settings.modifierTrigger, mode: settings.hotkeyMode))
             }
 
-            if settings.dictateWithFnKey {
-                DisclosureGroup("Fn does something else too?") {
+            if settings.modifierTrigger == .fn {
+                DisclosureGroup(HotkeySettingsCopy.fnTipTitle) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("In Keyboard Settings, set “Press globe key to” to Do Nothing and turn off Press Fn Twice for Dictation, or macOS reacts too. Some third-party keyboards never send Fn to macOS, so Fn can't work on them.")
+                        Text(HotkeySettingsCopy.fnTipBody)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -138,6 +155,15 @@ struct DictationSettingsPane: View {
                         }
                     }
                     .padding(.top, 4)
+                }
+                .font(.callout)
+            } else if settings.modifierTrigger == .rightCommand || settings.modifierTrigger == .rightOption {
+                DisclosureGroup(HotkeySettingsCopy.rightModifierTipTitle(for: settings.modifierTrigger)) {
+                    Text(HotkeySettingsCopy.rightModifierTipBody(for: settings.modifierTrigger))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 4)
                 }
                 .font(.callout)
             }

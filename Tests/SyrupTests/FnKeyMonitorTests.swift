@@ -841,6 +841,507 @@ struct FnKeyHotkeyTests {
 }
 
 @MainActor
+struct ModifierTriggerControllerTests {
+    private final class SampleBox {
+        var current = FnKeySample(isFnDown: false, hasOtherModifiers: false, secondsSinceKeyDown: 100, time: 0)
+        var lastRequestedTrigger: ModifierTrigger?
+
+        func set(_ time: TimeInterval, down: Bool, others: Bool = false, lastKeyAgo: TimeInterval = 100) {
+            current = FnKeySample(isFnDown: down, hasOtherModifiers: others, secondsSinceKeyDown: lastKeyAgo, time: time)
+        }
+    }
+
+    @MainActor
+    private struct Harness {
+        let suite = testDomainName("SyrupModifierTriggerTests")
+        let samples = SampleBox()
+        let settings: AppSettings
+        let recorder = LevelRecorder()
+        let history = HistoryStore()
+        let pasteboard = SpyPasteboard()
+        let feedback = SpyFeedback()
+        let autoPaster = SpyAutoPaster(isTrusted: true)
+        let registration = RegistrationSpy()
+        let clock: ManualRecordingClock
+        let state: AppState
+        let monitor: FnKeyMonitor
+        let controller: HotkeyController
+
+        init(
+            trigger: ModifierTrigger,
+            mode: HotkeyMode = .hold,
+            typing: Bool = false,
+            selectionReader: any SelectionReading = FakeSelectionReader(.text("selected text")),
+            frontmostBundleID: String? = nil,
+            transcriber: any Transcriber = FakeTranscriber(.success("fixture")),
+            transformer: any TextTransformer = FakeTextTransformer(.success("Delivered")),
+            clock: ManualRecordingClock = ManualRecordingClock(),
+            configureSettings: ((AppSettings) -> Void)? = nil
+        ) {
+            let defaults = TestDefaults(suiteName: suite)!
+            let settings = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+            settings.hotkeyMode = mode
+            settings.modifierTrigger = trigger
+            configureSettings?(settings)
+            self.settings = settings
+            self.clock = clock
+            self.state = AppState.fixture(
+                settings: settings,
+                transcriberAssetManager: TranscriberAssetManager(prepare: { .installed($0) }),
+                history: history,
+                audioRecorder: recorder,
+                transcriber: transcriber,
+                transformer: transformer,
+                pasteboard: pasteboard,
+                feedback: feedback,
+                autoPaster: autoPaster,
+                errorResetDelayNanoseconds: 0,
+                feedbackFlashDurationNanoseconds: 0,
+                maximumRecordingDurationNanoseconds: 0,
+                autoPasteDelayNanoseconds: 0,
+                recordingClock: clock,
+                selectionReader: selectionReader,
+                frontmostApplication: { _ in (frontmostBundleID, 1) },
+                captureDeliveryTarget: { _ in DeliveryTarget(checkCurrent: { true }) }
+            )
+            let samples = self.samples
+            let monitor = FnKeyMonitor(trigger: trigger, sample: { requested in
+                samples.lastRequestedTrigger = requested
+                return samples.current
+            })
+            self.monitor = monitor
+            self.controller = HotkeyController(
+                appState: state,
+                registration: registration,
+                fnKeyMonitor: monitor,
+                isTypingInSyrup: { typing }
+            )
+            state.install(controller)
+        }
+
+        func poll(_ time: TimeInterval, down: Bool, others: Bool = false, lastKeyAgo: TimeInterval = 100) {
+            samples.set(time, down: down, others: others, lastKeyAgo: lastKeyAgo)
+            monitor.poll()
+        }
+
+        func tap(at time: TimeInterval) {
+            poll(time, down: true)
+            poll(time + 0.1, down: false)
+        }
+
+        func waitForIdleDelivery(expectedCount: Int = 1) async {
+            for _ in 0..<400 where pasteboard.writes.count < expectedCount || state.pipelineState != .idle {
+                clock.advance(by: .milliseconds(50))
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+        }
+
+        func tearDown() async {
+            controller.setModifierTrigger(.off)
+            state.cancelRequested()
+            await state.waitForPendingWork()
+            UserDefaults().removePersistentDomain(forName: suite)
+        }
+    }
+
+    @Test func fnInHybridModeFreezesHoldSemanticsSoSingleTapNeverLatches() async {
+        let h = Harness(trigger: .fn, mode: .hybrid)
+        defer { Task { await h.tearDown() } }
+
+        // Single tap of bare Fn is silently discarded (never single-tap-latches!).
+        h.tap(at: 1.0)
+        #expect(h.state.pipelineState == .idle)
+        #expect(h.state.isHybridRecordingLatched == false)
+        #expect(h.state.activeModifierLatchTrigger == nil)
+
+        // Hold >= 300 ms delivers cleanly.
+        h.poll(2.0, down: true)
+        await eventually { h.recorder.startCount == 1 }
+        #expect(h.state.activeRun?.hotkeyMode == .hold)
+        h.recorder.yield(dBFS: -60)
+        await eventually { h.state.activeRun?.lastBufferWasQuiet == true }
+        h.clock.advance(by: .milliseconds(350))
+        h.poll(2.35, down: false)
+        await h.waitForIdleDelivery(expectedCount: 1)
+        #expect(h.pasteboard.writes == ["Delivered"])
+
+        // Double-tap Fn latches hands-free and second double-tap finishes.
+        h.tap(at: 4.0)
+        #expect(h.state.pipelineState == .idle)
+        h.tap(at: 4.2)
+        #expect(h.state.pipelineState == .recording)
+        #expect(h.state.activeModifierLatchTrigger == .fn)
+        #expect(h.state.isHybridRecordingLatched == false)
+        await eventually { h.recorder.startCount == 2 }
+        h.recorder.yield(dBFS: -60)
+        await eventually { h.state.activeRun?.lastBufferWasQuiet == true }
+        h.clock.advance(by: .seconds(2))
+        h.tap(at: 6.0)
+        #expect(h.state.pipelineState == .recording)
+        h.tap(at: 6.2)
+        await h.waitForIdleDelivery(expectedCount: 2)
+        #expect(h.pasteboard.writes == ["Delivered", "Delivered"])
+        await h.tearDown()
+    }
+
+    @Test(arguments: [ModifierTrigger.rightCommand, .rightOption], [HotkeyMode.hold, .hybrid])
+    func rightModifiersWaitForHoldQualificationAndSkipSecondMinimumHoldDiscard(trigger: ModifierTrigger, mode: HotkeyMode) async {
+        let h = Harness(trigger: trigger, mode: mode)
+        h.settings.playStartSound = true
+
+        // 1. Pressing and quickly combining (e.g. Right ⌘ + C) NEVER opens the mic or starts a run.
+        h.poll(1.0, down: true)
+        #expect(h.state.pipelineState == .idle)
+        #expect(h.recorder.startCount == 0)
+        h.poll(1.05, down: true, lastKeyAgo: 0.01)
+        h.poll(1.1, down: false, lastKeyAgo: 0.06)
+        #expect(h.state.pipelineState == .idle)
+        #expect(h.recorder.startCount == 0)
+        #expect(h.feedback.sounds.isEmpty)
+
+        // 2. Clean 300 ms hold triggers .holdQualified -> starts recording with preQualifiedModifierHold,
+        // plays start sound immediately, and releasing just 10 ms later still delivers!
+        h.poll(2.0, down: true)
+        #expect(h.state.pipelineState == .idle)
+        h.poll(2.29, down: true)
+        #expect(h.state.pipelineState == .idle)
+        h.poll(2.31, down: true)
+        #expect(h.state.pipelineState == .recording)
+        await eventually { h.recorder.startCount == 1 }
+        #expect(h.feedback.sounds.map(\.sound) == [.recordingStarted])
+        h.recorder.yield(dBFS: -60)
+        await eventually { h.state.activeRun?.lastBufferWasQuiet == true }
+
+        // Release only 10 ms after capture began — must NOT be discarded!
+        h.clock.advance(by: .milliseconds(10))
+        h.poll(2.32, down: false)
+        await h.waitForIdleDelivery(expectedCount: 1)
+        #expect(h.pasteboard.writes == ["Delivered"])
+
+        // 3. Combining AFTER .holdQualified cancels cleanly.
+        h.poll(4.0, down: true)
+        h.poll(4.35, down: true)
+        #expect(h.state.pipelineState == .recording)
+        h.poll(4.4, down: true, lastKeyAgo: 0.01)
+        #expect(h.state.pipelineState == .idle)
+        h.poll(4.5, down: false, lastKeyAgo: 0.11)
+
+        await h.tearDown()
+    }
+
+    @Test(arguments: [ModifierTrigger.rightCommand, .rightOption], [HotkeyMode.hold, .hybrid])
+    func rightModifiersDoubleTapToLatchAndRespectExactTapBoundary(trigger: ModifierTrigger, mode: HotkeyMode) async {
+        let h = Harness(trigger: trigger, mode: mode)
+
+        // Single tap only arms, never opens mic.
+        h.tap(at: 1.0)
+        #expect(h.state.pipelineState == .idle)
+        #expect(h.recorder.startCount == 0)
+
+        // Second tap completes double-tap -> latches immediately with activeModifierLatchTrigger == trigger.
+        h.tap(at: 1.2)
+        #expect(h.state.pipelineState == .recording)
+        #expect(h.state.activeModifierLatchTrigger == trigger)
+        await eventually { h.recorder.startCount == 1 }
+
+        // Hold past 300 ms while latched does NOT start another run or stop.
+        h.poll(3.0, down: true)
+        h.poll(3.4, down: true)
+        h.poll(3.5, down: false)
+        #expect(h.state.pipelineState == .recording)
+        #expect(h.state.activeModifierLatchTrigger == trigger)
+
+        // Second double-tap stops and delivers even within 10 ms (pre-qualified).
+        h.recorder.yield(dBFS: -60)
+        await eventually { h.state.activeRun?.lastBufferWasQuiet == true }
+        h.tap(at: 5.0)
+        #expect(h.state.pipelineState == .recording)
+        h.tap(at: 5.2)
+        await h.waitForIdleDelivery()
+        #expect(h.pasteboard.writes == ["Delivered"])
+        #expect(h.state.activeModifierLatchTrigger == nil)
+
+        // Exact maximumTap release (0.3 s) does NOT arm a double-tap.
+        h.monitor.onEvent?(.released(heldFor: FnKeyGesture.maximumTap, completesDoubleTap: false))
+        h.monitor.onEvent?(.released(heldFor: 0.1, completesDoubleTap: true))
+        #expect(h.state.pipelineState == .idle)
+
+        await h.tearDown()
+    }
+
+    @Test(arguments: [ModifierTrigger.rightCommand, .rightOption])
+    func rightModifierHoldSkipsSelectionWorkflowsWhileDoubleTapRunsSelectionWithoutLatching(trigger: ModifierTrigger) async {
+        let countingReader = CountingSelectionReader(.text("Sensitive selection"))
+        // 1. Active workflow is .selection: 300+ ms hold does NOT start and NEVER reads selection.
+        do {
+            let h = Harness(trigger: trigger, mode: .hold, selectionReader: countingReader) { settings in
+                settings.updateWorkflow(id: settings.activeWorkflow.id) { $0.input = .selection }
+            }
+            h.poll(1.0, down: true)
+            h.poll(1.4, down: true)
+            #expect(h.state.pipelineState == .idle)
+            #expect(countingReader.captureCount == 0)
+            h.poll(1.5, down: false)
+            #expect(h.state.pipelineState == .idle)
+
+            // Deliberate double-tap runs selection once without latching.
+            h.tap(at: 3.0)
+            #expect(h.state.pipelineState == .idle)
+            h.tap(at: 3.2)
+            await h.waitForIdleDelivery()
+            #expect(countingReader.captureCount == 1)
+            #expect(h.pasteboard.writes == ["Delivered"])
+            #expect(h.state.activeModifierLatchTrigger == nil)
+            await h.tearDown()
+        }
+
+        // 2. Active workflow is .voice, but app routing resolves frontmost app to a .selection workflow:
+        // hold MUST still skip!
+        do {
+            let routedReader = CountingSelectionReader(.text("Routed sensitive selection"))
+            let selectionWorkflow = Workflow(
+                id: UUID(),
+                name: "Selection Route",
+                kind: .custom(instruction: "Summarize", enforceOutputContract: true),
+                dictationLocaleID: "en-US",
+                translationProvider: nil,
+                input: .selection
+            )
+            let h = Harness(
+                trigger: trigger,
+                mode: .hybrid,
+                selectionReader: routedReader,
+                frontmostBundleID: "com.apple.Safari"
+            ) { settings in
+                let voice = settings.activeWorkflow
+                settings.workflowList = WorkflowList(
+                    workflows: [voice, selectionWorkflow],
+                    activeWorkflowID: voice.id,
+                    appRouting: ["com.apple.Safari": selectionWorkflow.id]
+                )
+            }
+            h.poll(1.0, down: true)
+            h.poll(1.4, down: true)
+            #expect(h.state.pipelineState == .idle)
+            #expect(routedReader.captureCount == 0)
+            await h.tearDown()
+        }
+    }
+
+    @Test(arguments: [ModifierTrigger.rightCommand, .rightOption])
+    func rightModifiersInToggleModeOnlyStopRunsTheyStarted(trigger: ModifierTrigger) async {
+        let h = Harness(trigger: trigger, mode: .toggle)
+
+        // Carbon-started toggle recording is NOT stopped by a stray tap of Right ⌘ / Right ⌥.
+        h.registration.fireKeyDown(.dictate)
+        await eventually { h.recorder.startCount == 1 }
+        #expect(h.state.pipelineState == .recording)
+
+        h.tap(at: 1.0)
+        #expect(h.state.pipelineState == .recording)
+        #expect(h.pasteboard.writes.isEmpty)
+
+        // Carbon stops its own run cleanly.
+        h.recorder.yield(dBFS: -60)
+        await eventually { h.state.activeRun?.lastBufferWasQuiet == true }
+        h.registration.fireKeyDown(.dictate)
+        await h.waitForIdleDelivery()
+        #expect(h.pasteboard.writes == ["Delivered"])
+
+        // Double-tap of Right ⌘ / Right ⌥ starts its own toggle run, and single tap stops it.
+        h.tap(at: 3.0)
+        #expect(h.state.pipelineState == .idle)
+        h.tap(at: 3.2)
+        await eventually { h.recorder.startCount == 2 }
+        #expect(h.state.pipelineState == .recording)
+
+        h.recorder.yield(dBFS: -60)
+        await eventually { h.state.activeRun?.lastBufferWasQuiet == true }
+        h.tap(at: 5.0)
+        await h.waitForIdleDelivery(expectedCount: 2)
+        #expect(h.pasteboard.writes == ["Delivered", "Delivered"])
+
+        await h.tearDown()
+    }
+
+    @Test(arguments: [HotkeyMode.hold, .toggle, .hybrid])
+    func carbonShortcutsTakePriorityOverRightOptionInBothCallbackOrderings(mode: HotkeyMode) async {
+        // Ordering A: poll down -> Carbon .dictate onKeyDown -> release both.
+        do {
+            let h = Harness(trigger: .rightOption, mode: mode)
+            h.poll(1.0, down: true)
+            h.registration.fireKeyDown(.dictate)
+            await eventually { h.recorder.startCount == 1 }
+            #expect(h.state.pipelineState == .recording)
+            h.poll(1.05, down: false)
+            #expect(h.state.pipelineState == .recording)
+            await h.tearDown()
+        }
+
+        // Ordering B: Carbon .dictate onKeyDown BEFORE poll -> poll down (350 ms) must stay suppressed!
+        do {
+            let h = Harness(trigger: .rightOption, mode: mode)
+            h.samples.set(1.0, down: true)
+            h.registration.fireKeyDown(.dictate)
+            await eventually { h.recorder.startCount == 1 }
+            h.state.cancelRequested()
+            await h.state.waitForPendingWork()
+            #expect(h.state.pipelineState == .idle)
+
+            // Right ⌥ is STILL held from the Carbon chord: polling past 300 ms must stay ignored!
+            h.poll(1.02, down: true)
+            h.poll(1.4, down: true)
+            #expect(h.state.pipelineState == .idle)
+            h.poll(1.45, down: false)
+            await h.tearDown()
+        }
+    }
+
+    @Test func carbonReviseWorkflowAndPasteLastCancelCapturingModifierHoldButSpareReleaseTailAndSelection() async {
+        // 1. Right ⌥ held past 300 ms (.holdQualified capturing), then Carbon .revise fires:
+        // cancels capturing Right ⌥ run and immediately starts revision!
+        do {
+            let h = Harness(trigger: .rightOption, mode: .hold)
+            h.history.append(successfulRecord(output: "Previous output"))
+            h.poll(1.0, down: true)
+            h.poll(1.35, down: true)
+            await eventually { h.recorder.startCount == 1 }
+            #expect(h.state.activeRun?.configuration.purpose.isRevision == false)
+
+            h.registration.fireKeyDown(.revise)
+            await eventually { h.state.activeRun?.configuration.purpose.isRevision == true }
+            #expect(h.state.pipelineState == .recording)
+            await h.tearDown()
+        }
+
+        // 2. Workflow shortcut cancels capturing Right ⌥ run and starts that workflow.
+        do {
+            let second = Workflow(
+                id: UUID(),
+                name: "Second",
+                kind: .transcribeOnly(cleanup: true),
+                dictationLocaleID: "en-US",
+                translationProvider: nil
+            )
+            let h = Harness(trigger: .rightOption, mode: .hybrid) { settings in
+                settings.workflowList = WorkflowList(workflows: [settings.activeWorkflow, second], activeWorkflowID: settings.activeWorkflow.id)
+            }
+            h.poll(1.0, down: true)
+            h.poll(1.35, down: true)
+            await eventually { h.recorder.startCount == 1 }
+
+            h.registration.fireKeyDown(.dictateWorkflow(second.id))
+            await eventually { h.state.activeRun?.triggerWorkflowID == second.id }
+            #expect(h.state.pipelineState == .recording)
+            await h.tearDown()
+        }
+
+        // 3. Paste Last cancels capturing Right ⌥ run and pastes last result;
+        //    but does NOT cancel a finishing releaseTail run or a translating Fn selection run!
+        do {
+            let h = Harness(trigger: .rightOption, mode: .hold)
+            h.history.append(successfulRecord(output: "Earlier"))
+            h.poll(1.0, down: true)
+            h.poll(1.35, down: true)
+            await eventually { h.recorder.startCount == 1 }
+
+            h.registration.fireKeyDown(.pasteLast)
+            await eventually { h.pasteboard.writes == ["Earlier"] }
+            #expect(h.state.pipelineState == .idle)
+
+            // Now enter .releaseTail (loud buffer + release), then press Paste Last: must NOT cancel!
+            h.poll(2.0, down: false)
+            h.poll(3.0, down: true)
+            h.poll(3.35, down: true)
+            await eventually { h.recorder.startCount == 2 }
+            h.recorder.yield(dBFS: -10)
+            await eventually { h.state.activeRun?.lastLevelAt != nil }
+            h.poll(3.4, down: false)
+            #expect(h.state.activeRun?.recordingPhase == .releaseTail)
+
+            h.registration.fireKeyDown(.pasteLast)
+            for _ in 0..<5 { await Task.yield() }
+            #expect(h.state.pipelineState == .recording)
+            #expect(h.state.activeRun?.recordingPhase == .releaseTail)
+            await h.tearDown()
+        }
+
+        // 4. Translating Fn .selection run (where recordingPhase is still default .capturing,
+        //    but pipelineState is .translating) must NOT be cancelled by Carbon Paste Last!
+        do {
+            let suspended = FakeTextTransformer(.suspended)
+            let h = Harness(trigger: .fn, mode: .hold, transformer: suspended) { settings in
+                settings.updateWorkflow(id: settings.activeWorkflow.id) { $0.input = .selection }
+            }
+            h.history.append(successfulRecord(output: "Earlier"))
+            h.poll(1.0, down: true)
+            await eventually { h.state.pipelineState == .translating }
+
+            h.registration.fireKeyDown(.pasteLast)
+            for _ in 0..<5 { await Task.yield() }
+            #expect(h.state.pipelineState == .translating)
+            await h.tearDown()
+        }
+    }
+
+    @Test func triggerSwitchingIsIdempotentCancelsOwnedRunAndPrimesNewTrigger() async {
+        let h = Harness(trigger: .rightCommand, mode: .hold)
+
+        // Start a Right ⌘ hold run.
+        h.poll(1.0, down: true)
+        h.poll(1.35, down: true)
+        await eventually { h.recorder.startCount == 1 }
+        let runID = h.state.activeRunID
+
+        // Re-setting the SAME trigger (e.g. via refreshWorkflowHotkeys) is a no-op and preserves the run!
+        h.state.refreshWorkflowHotkeys()
+        #expect(h.state.pipelineState == .recording)
+        #expect(h.state.activeRunID == runID)
+        #expect(h.monitor.isRunning)
+
+        // Switching to .rightOption cancels the Right-⌘-owned capturing run, updates target, and primes!
+        h.samples.set(2.0, down: true) // simulate Right ⌥ already held during switch
+        h.settings.modifierTrigger = .rightOption
+        h.state.refreshWorkflowHotkeys()
+        #expect(h.state.pipelineState == .idle)
+        #expect(h.monitor.isRunning)
+        #expect(h.monitor.targetTrigger == .rightOption)
+        #expect(h.samples.lastRequestedTrigger == .rightOption)
+        // Because monitor primed with isDown == true, holding past 300 ms does NOT misfire!
+        h.poll(2.4, down: true)
+        #expect(h.state.pipelineState == .idle)
+
+        // Switching trigger while a Carbon-owned recording is active preserves the Carbon recording!
+        h.poll(2.5, down: false)
+        h.registration.fireKeyDown(.dictate)
+        await eventually { h.recorder.startCount == 2 }
+        let carbonRunID = h.state.activeRunID
+        h.settings.modifierTrigger = .fn
+        h.state.refreshWorkflowHotkeys()
+        #expect(h.state.pipelineState == .recording)
+        #expect(h.state.activeRunID == carbonRunID)
+        #expect(h.monitor.targetTrigger == .fn)
+
+        await h.tearDown()
+    }
+}
+
+@MainActor
+private final class CountingSelectionReader: SelectionReading {
+    let selection: SelectionCapture
+    private(set) var captureCount = 0
+
+    init(_ selection: SelectionCapture) {
+        self.selection = selection
+    }
+
+    func captureForRun(processID: pid_t?) async -> RunSelectionCapture {
+        captureCount += 1
+        return RunSelectionCapture(selection: selection)
+    }
+}
+
+@MainActor
 private final class FnSilentRegistration: HotkeyRegistering {
     func onKeyDown(for name: KeyboardShortcuts.Name, action: @escaping () -> Void) {}
     func onKeyUp(for name: KeyboardShortcuts.Name, action: @escaping () -> Void) {}

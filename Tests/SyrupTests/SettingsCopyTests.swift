@@ -867,5 +867,12 @@ struct HotkeySettingsCopyTests {
         #expect(HotkeySettingsCopy.pausedDetail(modifierTrigger: .fn) == "Dictate, Revise, and Fn do nothing until you resume.")
         #expect(HotkeySettingsCopy.pausedDetail(modifierTrigger: .rightCommand) == "Dictate, Revise, and Right ⌘ do nothing until you resume.")
         #expect(HotkeySettingsCopy.pausedDetail(modifierTrigger: .rightOption) == "Dictate, Revise, and Right ⌥ do nothing until you resume.")
+
+        #expect(HotkeySettingsCopy.fnTipTitle == "Fn does something else too?")
+        #expect(HotkeySettingsCopy.fnTipBody.contains("Press globe key to"))
+        #expect(HotkeySettingsCopy.rightModifierTipTitle(for: .rightCommand) == "How Right ⌘ avoids normal shortcuts")
+        #expect(HotkeySettingsCopy.rightModifierTipTitle(for: .rightOption) == "How Right ⌥ avoids normal shortcuts")
+        #expect(HotkeySettingsCopy.rightModifierTipBody(for: .rightCommand).contains("Hold Right ⌘ briefly until the recording indicator appears, or double-tap for hands-free."))
+        #expect(HotkeySettingsCopy.rightModifierTipBody(for: .rightOption).contains("AltGr"))
     }
 }

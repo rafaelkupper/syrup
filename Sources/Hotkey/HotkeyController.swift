@@ -62,14 +62,18 @@ final class HotkeyController {
     private weak var appState: AppState?
     private let fnKeyMonitor: FnKeyMonitor
     private let isTypingInSyrup: () -> Bool
-    private var isFnKeyEnabled = false
-    /// Fn's press started the run and Fn is still held: releasing Fn stops it, and Fn with another
-    /// key cancels it. Ends with the run (`pipelineStateChanged`).
+    private var activeModifierTrigger: ModifierTrigger = .off
+    private var isFnKeyEnabled: Bool { activeModifierTrigger != .off }
+    private var isDelayedHoldTrigger: Bool {
+        activeModifierTrigger == .rightCommand || activeModifierTrigger == .rightOption
+    }
+    /// The modifier press started the run and is still held: releasing stops it, and combining with
+    /// another key cancels it. Ends with the run (`pipelineStateChanged`).
     private var fnStartedRun = false
-    /// A double-tap in hold mode keeps recording after Fn is released, until the next double-tap.
+    /// A double-tap in hold or hybrid mode keeps recording after release, until the next double-tap.
     /// Ends with the recording.
     private var isFnLatched = false {
-        didSet { appState?.isFnRecordingLatched = isFnLatched }
+        didSet { appState?.activeModifierLatchTrigger = isFnLatched ? activeModifierTrigger : nil }
     }
     /// A toggle-mode recording that Fn's double-tap started. Ends with the recording.
     private var fnStartedToggleRun = false
@@ -91,9 +95,9 @@ final class HotkeyController {
             self?.handleFnKey(event)
         }
 
-        registration.onKeyDown(for: .dictate) { [weak appState] in
+        registration.onKeyDown(for: .dictate) { [weak self] in
             Task { @MainActor in
-                appState?.triggerPressed()
+                self?.handleDictatePress()
             }
         }
 
@@ -103,9 +107,9 @@ final class HotkeyController {
             }
         }
 
-        registration.onKeyDown(for: .revise) { [weak appState] in
+        registration.onKeyDown(for: .revise) { [weak self] in
             Task { @MainActor in
-                appState?.revisionTriggerPressed()
+                self?.handleRevisePress()
             }
         }
 
@@ -115,8 +119,10 @@ final class HotkeyController {
             }
         }
 
-        registration.onKeyDown(for: .pasteLast) { [weak appState] in
-            Task { @MainActor in await appState?.pasteLastResult() }
+        registration.onKeyDown(for: .pasteLast) { [weak self] in
+            Task { @MainActor in
+                await self?.handlePasteLastPress()
+            }
         }
 
         registration.onKeyDown(for: .cancelDictation) { [weak appState] in
@@ -164,12 +170,40 @@ final class HotkeyController {
         setListening(isListening)
     }
 
+    private func handleDictatePress() {
+        suppressModifierForCarbonShortcut()
+        appState?.triggerPressed()
+    }
+
+    private func handleRevisePress() {
+        suppressModifierForCarbonShortcut()
+        appState?.revisionTriggerPressed()
+    }
+
+    private func handlePasteLastPress() async {
+        suppressModifierForCarbonShortcut()
+        await appState?.pasteLastResult()
+    }
+
     private func handleWorkflowPress(_ id: UUID) {
+        suppressModifierForCarbonShortcut()
         appState?.triggerPressed(workflowID: id)
     }
 
     private func handleWorkflowRelease(_ id: UUID) {
         appState?.triggerReleased(workflowID: id)
+    }
+
+    private func suppressModifierForCarbonShortcut() {
+        fnKeyMonitor.suppressCurrentPress()
+        isFnDoubleTapArmed = false
+        if fnStartedRun,
+           let appState,
+           appState.pipelineState == .recording,
+           appState.activeRun?.recordingPhase == .capturing {
+            fnStartedRun = false
+            appState.cancelRequested()
+        }
     }
 
     func setListening(_ listening: Bool) {
@@ -188,9 +222,19 @@ final class HotkeyController {
         updateFnKeyMonitor()
     }
 
-    func setFnKeyEnabled(_ isEnabled: Bool) {
-        isFnKeyEnabled = isEnabled
+    func setModifierTrigger(_ trigger: ModifierTrigger) {
+        guard trigger != activeModifierTrigger else { return }
+        if activeModifierTrigger != .off {
+            activeModifierTrigger = .off
+            updateFnKeyMonitor()
+        }
+        activeModifierTrigger = trigger
+        fnKeyMonitor.setTargetTrigger(trigger)
         updateFnKeyMonitor()
+    }
+
+    func setFnKeyEnabled(_ isEnabled: Bool) {
+        setModifierTrigger(isEnabled ? .fn : .off)
     }
 
     private func updateFnKeyMonitor() {
@@ -235,13 +279,26 @@ final class HotkeyController {
         }
         switch event {
         case .pressed:
-            // Press to toggle acts on release, because a press could still become Fn+Delete.
-            guard appState.settings.hotkeyMode == .hold, isFnLatched == false, isTypingInSyrup() == false,
-                  appState.pipelineState == .idle || appState.pipelineState.isError else { return }
+            // Delayed triggers wait for .holdQualified; toggle mode acts on release so chords never start a run.
+            guard activeModifierTrigger == .fn,
+                  appState.settings.hotkeyMode != .toggle,
+                  isFnLatched == false,
+                  isTypingInSyrup() == false,
+                  appState.pipelineState.acceptsNewRun
+            else { return }
             fnStartedRun = true
-            appState.triggerPressed()
+            appState.triggerPressed(runMode: .hold)
         case .holdQualified:
-            break
+            guard isDelayedHoldTrigger,
+                  appState.settings.hotkeyMode != .toggle,
+                  isFnLatched == false,
+                  isTypingInSyrup() == false,
+                  appState.pipelineState.acceptsNewRun,
+                  appState.resolvedWorkflow().workflow.input == .voice
+            else { return }
+            isFnDoubleTapArmed = false
+            fnStartedRun = true
+            appState.triggerPressed(runMode: .hold, preQualifiedModifierHold: true)
         case .released(let heldFor, let completesDoubleTap):
             if fnStartedRun {
                 fnStartedRun = false
@@ -258,6 +315,8 @@ final class HotkeyController {
                 }
             } else if appState.settings.hotkeyMode == .toggle {
                 handleFnToggleTap(appState, heldFor: heldFor, completesDoubleTap: completesDoubleTap)
+            } else if isDelayedHoldTrigger {
+                handleDelayedModifierDoubleTap(appState, heldFor: heldFor, completesDoubleTap: completesDoubleTap)
             }
         case .combined:
             if fnStartedRun {
@@ -267,13 +326,34 @@ final class HotkeyController {
         }
     }
 
+    /// Double-tap on Right ⌘ / Right ⌥ in hold or hybrid mode latches hands-free recording (or runs a
+    /// selection workflow once without latching), while a single tap only arms the double-tap.
+    private func handleDelayedModifierDoubleTap(
+        _ appState: AppState,
+        heldFor: TimeInterval,
+        completesDoubleTap: Bool
+    ) {
+        let wasArmed = isFnDoubleTapArmed
+        isFnDoubleTapArmed = false
+        guard appState.pipelineState.acceptsNewRun else { return }
+        if completesDoubleTap {
+            if wasArmed, isTypingInSyrup() == false {
+                appState.triggerPressed(runMode: .hold, preQualifiedModifierHold: true)
+                isFnLatched = appState.pipelineState == .recording
+            }
+        } else {
+            isFnDoubleTapArmed = heldFor < FnKeyGesture.maximumTap
+        }
+    }
+
     /// A double-tap starts and a single tap stops, so a stray tap can never start a recording.
     private func handleFnToggleTap(_ appState: AppState, heldFor: TimeInterval, completesDoubleTap: Bool) {
         let wasArmed = isFnDoubleTapArmed
         isFnDoubleTapArmed = false
         switch appState.pipelineState {
         case .recording:
-            if heldFor < Self.fnToggleMaximumTap {
+            let canStopRecording = activeModifierTrigger == .fn || fnStartedToggleRun
+            if canStopRecording, heldFor < Self.fnToggleMaximumTap {
                 appState.triggerPressed()
             }
         case .idle, .error:

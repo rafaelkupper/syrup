@@ -270,7 +270,7 @@ final class AppState {
     }
 
     func refreshWorkflowHotkeys() {
-        hotkeyController?.setFnKeyEnabled(settings.dictateWithFnKey)
+        hotkeyController?.setModifierTrigger(settings.modifierTrigger)
         hotkeyController?.rebuildWorkflowShortcuts(
             workflowIDs: settings.workflowList.workflows.map(\.id)
         )
@@ -569,16 +569,21 @@ final class AppState {
         pipelineState = state
     }
 
-    func startRun(
-        workflowID: UUID? = nil,
-        runModeOverride: HotkeyMode? = nil,
-        preQualifiedModifierHold: Bool = false
-    ) {
+    func resolvedWorkflow(workflowID: UUID? = nil) -> (workflow: Workflow, foregroundPID: pid_t?) {
         let foreground = frontmostApplication(workflowID == nil && settings.workflowList.appRouting.isEmpty == false)
         let resolvedID = workflowID ?? settings.workflowList.routedWorkflowID(for: foreground.bundleID)
         let workflow = resolvedID.flatMap { id in
             settings.workflowList.workflows.first { $0.id == id }
         } ?? settings.activeWorkflow
+        return (workflow, foreground.processID)
+    }
+
+    func startRun(
+        workflowID: UUID? = nil,
+        runModeOverride: HotkeyMode? = nil,
+        preQualifiedModifierHold: Bool = false
+    ) {
+        let (workflow, foregroundPID) = resolvedWorkflow(workflowID: workflowID)
 
         let inputs = settings.runInputs(for: workflow)
         let initialConfiguration = RunConfigurationBuilder.configuration(for: inputs)
@@ -597,7 +602,7 @@ final class AppState {
         )
         let prepareAfterSelection = workflow.includeSelectionContext && run.configuration.provider == .appleOnDevice
         let context = RunContextRequest(
-            inputs: inputs, foregroundPID: foreground.processID,
+            inputs: inputs, foregroundPID: foregroundPID,
             prepareAfterSelection: prepareAfterSelection
         )
         beginRun(run, state: workflow.input == .voice ? .recording : .translating)
