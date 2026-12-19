@@ -240,6 +240,8 @@ final class HotkeyController {
                   appState.pipelineState == .idle || appState.pipelineState.isError else { return }
             fnStartedRun = true
             appState.triggerPressed()
+        case .holdQualified:
+            break
         case .released(let heldFor, let completesDoubleTap):
             if fnStartedRun {
                 fnStartedRun = false

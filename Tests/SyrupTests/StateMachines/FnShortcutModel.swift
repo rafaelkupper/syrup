@@ -230,10 +230,10 @@ private struct FnTransition {
     private mutating func updateMonitor(wasRunning: Bool) {
         if state.monitorRunning {
             if wasRunning == false {
-                // FnKeyMonitor.start resets the gesture; a key already down is a new press.
-                state.gesture = .up
+                // FnKeyMonitor.start primes the gesture from the current physical key state so an
+                // already-held key never misfires a press.
+                state.gesture = state.fnHeld ? .ignoring : .up
                 state.tapAge = nil
-                poll(keyJustPressed: false)
             }
         } else {
             // Fn could no longer end a recording it started, so it must not keep the microphone open.
@@ -261,6 +261,8 @@ private struct FnTransition {
                   state.app == .idle || state.app == .error else { return }
             state.fnStartedRun = true
             triggerPressed(byFn: true)
+        case .holdQualified:
+            break
         case .released(let heldFor, let completesDoubleTap):
             if state.fnStartedRun {
                 state.fnStartedRun = false
