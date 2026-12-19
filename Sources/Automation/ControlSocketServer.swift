@@ -62,8 +62,19 @@ final class ControlSocketServer: Sendable {
         try prepareSocketPath(socketPath)
 
         let listenFD = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard listenFD >= 0 else {
+        guard listenFD != -1 else {
             throw ControlSocketError.ioError
+        }
+
+        var boundSocket = false
+        var started = false
+        defer {
+            if started == false {
+                Darwin.close(listenFD)
+                if boundSocket {
+                    _ = Darwin.unlink(socketPath)
+                }
+            }
         }
 
         var noSigPipe: Int32 = 1
@@ -75,29 +86,22 @@ final class ControlSocketServer: Sendable {
             }
         }
         guard bindStatus == 0 else {
-            Darwin.close(listenFD)
             throw ControlSocketError.ioError
         }
+        boundSocket = true
 
-        guard Darwin.chmod(socketPath, 0o600) == 0 else {
-            Darwin.close(listenFD)
-            _ = Darwin.unlink(socketPath)
-            throw ControlSocketError.ioError
-        }
-
-        guard Darwin.listen(listenFD, Int32(maximumConcurrentConnections)) == 0 else {
-            Darwin.close(listenFD)
-            _ = Darwin.unlink(socketPath)
+        guard Darwin.chmod(socketPath, 0o600) == 0,
+              Darwin.listen(listenFD, Int32(maximumConcurrentConnections)) == 0
+        else {
             throw ControlSocketError.ioError
         }
 
         var wakePipe: [Int32] = [-1, -1]
         guard Darwin.pipe(&wakePipe) == 0 else {
-            Darwin.close(listenFD)
-            _ = Darwin.unlink(socketPath)
             throw ControlSocketError.ioError
         }
 
+        started = true
         state.withLock { s in
             s.isRunning = true
             s.listenFD = listenFD
@@ -109,7 +113,6 @@ final class ControlSocketServer: Sendable {
         let thread = Thread { [self] in
             self.runAcceptLoop(listenFD: listenFD, wakeReadFD: wakePipe[0])
         }
-        thread.name = "org.syrup.control.accept"
         thread.qualityOfService = .userInteractive
         thread.start()
     }
@@ -127,7 +130,7 @@ final class ControlSocketServer: Sendable {
         for task in snapshot.tasks {
             task.cancel()
         }
-        if snapshot.wakeWriteFD >= 0 {
+        if snapshot.wakeWriteFD != -1 {
             var byte: UInt8 = 1
             _ = Darwin.write(snapshot.wakeWriteFD, &byte, 1)
         }
@@ -145,9 +148,9 @@ final class ControlSocketServer: Sendable {
             s.wakeWriteFD = -1
             return current
         }
-        if fds.0 >= 0 { Darwin.close(fds.0) }
-        if fds.1 >= 0 { Darwin.close(fds.1) }
-        if fds.2 >= 0 { Darwin.close(fds.2) }
+        if fds.0 != -1 { Darwin.close(fds.0) }
+        if fds.1 != -1 { Darwin.close(fds.1) }
+        if fds.2 != -1 { Darwin.close(fds.2) }
         _ = Darwin.unlink(socketPath)
     }
 
@@ -169,22 +172,18 @@ final class ControlSocketServer: Sendable {
 
         var st = stat()
         if Darwin.lstat(directoryPath, &st) != 0 {
-            guard errno == ENOENT else {
-                throw ControlSocketError.unsafeDirectory
-            }
-            guard Darwin.mkdir(directoryPath, 0o700) == 0 else {
-                throw ControlSocketError.unsafeDirectory
-            }
-            guard Darwin.lstat(directoryPath, &st) == 0 else {
+            guard errno == ENOENT,
+                  Darwin.mkdir(directoryPath, 0o700) == 0,
+                  Darwin.lstat(directoryPath, &st) == 0
+            else {
                 throw ControlSocketError.unsafeDirectory
             }
         }
 
-        let fileType = st.st_mode & S_IFMT
-        guard fileType == S_IFDIR, st.st_uid == expectedDirectoryUID else {
-            throw ControlSocketError.unsafeDirectory
-        }
-        guard Darwin.chmod(directoryPath, 0o700) == 0 else {
+        guard (st.st_mode & S_IFMT) == S_IFDIR,
+              st.st_uid == expectedDirectoryUID,
+              Darwin.chmod(directoryPath, 0o700) == 0
+        else {
             throw ControlSocketError.unsafeDirectory
         }
     }
@@ -192,8 +191,8 @@ final class ControlSocketServer: Sendable {
     private func prepareSocketPath(_ path: String) throws {
         var st = stat()
         if Darwin.lstat(path, &st) != 0 {
-            if errno == ENOENT { return }
-            throw ControlSocketError.ioError
+            guard errno == ENOENT else { throw ControlSocketError.ioError }
+            return
         }
         guard (st.st_mode & S_IFMT) == S_IFSOCK else {
             throw ControlSocketError.nonSocketAtPath
@@ -211,7 +210,7 @@ final class ControlSocketServer: Sendable {
             return false
         }
         let probeFD = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard probeFD >= 0 else { return false }
+        guard probeFD != -1 else { return false }
         defer { Darwin.close(probeFD) }
 
         let status = withUnsafePointer(to: &address) { pointer in
@@ -238,7 +237,7 @@ final class ControlSocketServer: Sendable {
                 pollfd(fd: wakeReadFD, events: Int16(POLLIN), revents: 0),
             ]
             let ready = Darwin.poll(&pollFDs, nfds_t(pollFDs.count), -1)
-            if ready < 0 {
+            if ready == -1 {
                 if errno == EINTR { continue }
                 break
             }
@@ -250,7 +249,7 @@ final class ControlSocketServer: Sendable {
             }
 
             let clientFD = Darwin.accept(listenFD, nil, nil)
-            if clientFD < 0 {
+            if clientFD == -1 {
                 continue
             }
 
@@ -262,15 +261,12 @@ final class ControlSocketServer: Sendable {
                 return true
             }
             guard admitted else {
-                let busy = ControlResponse.failure(code: "busy", message: "Too many concurrent CLI connections.")
-                if let data = try? ControlWire.encode(busy) {
-                    try? ControlSocketAddress.configureSocket(
-                        clientFD,
-                        readTimeoutSeconds: readTimeoutSeconds,
-                        writeTimeoutSeconds: writeTimeoutSeconds
-                    )
-                    try? ControlSocketIO.writeFrame(data, to: clientFD)
-                }
+                try? ControlSocketAddress.configureSocket(
+                    clientFD,
+                    readTimeoutSeconds: readTimeoutSeconds,
+                    writeTimeoutSeconds: writeTimeoutSeconds
+                )
+                writeResponse(.failure(code: "busy", message: "Too many concurrent CLI connections."), to: clientFD)
                 Darwin.close(clientFD)
                 continue
             }
@@ -279,7 +275,6 @@ final class ControlSocketServer: Sendable {
             let worker = Thread { [self] in
                 self.handleConnection(clientFD, id: connectionID)
             }
-            worker.name = "org.syrup.control.client"
             worker.start()
         }
     }
@@ -332,7 +327,7 @@ final class ControlSocketServer: Sendable {
                 fd = -1
                 return previous
             }
-            if fdToClose >= 0 {
+            if fdToClose != -1 {
                 Darwin.close(fdToClose)
             }
         }
@@ -343,7 +338,7 @@ final class ControlSocketServer: Sendable {
             let response = await handlerClosure(request)
             responseBox.withLock { $0 = response }
             doneWriteBox.withLock { fd in
-                guard fd >= 0 else { return }
+                guard fd != -1 else { return }
                 var signalByte: UInt8 = 1
                 _ = Darwin.write(fd, &signalByte, 1)
             }
@@ -366,7 +361,7 @@ final class ControlSocketServer: Sendable {
                 pollfd(fd: clientFD, events: Int16(POLLIN | POLLHUP), revents: 0),
             ]
             let ready = Darwin.poll(&pollFDs, nfds_t(pollFDs.count), -1)
-            if ready < 0 {
+            if ready == -1 {
                 if errno == EINTR { continue }
                 task.cancel()
                 return
@@ -376,9 +371,7 @@ final class ControlSocketServer: Sendable {
             }
             if pollFDs[1].revents != 0 {
                 var peekByte: UInt8 = 0
-                let peeked = Darwin.recv(clientFD, &peekByte, 1, MSG_PEEK | MSG_DONTWAIT)
-                let disconnected = (pollFDs[1].revents & Int16(POLLHUP | POLLERR)) != 0 || peeked == 0
-                if disconnected {
+                if Darwin.recv(clientFD, &peekByte, 1, MSG_PEEK | MSG_DONTWAIT) <= 0 {
                     task.cancel()
                     return
                 }

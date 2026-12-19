@@ -409,9 +409,11 @@ struct ControlSocketAndBundleTests {
 
         await state.prepareForTermination()
 
-        // 3. After termination, real binary reports unreachable (exit 3).
+        // 3. After termination, real binary reports unreachable (exit 3) on stderr.
         let unreachableRun = try runBinary(cliHelper, arguments: ["--socket", socketPath, "status"])
         #expect(unreachableRun.status == ControlExitCode.unreachable.rawValue)
+        #expect(unreachableRun.stderr.contains("error:"))
+        #expect(unreachableRun.stdout.isEmpty)
     }
 
     private nonisolated func runBinary(

@@ -66,7 +66,7 @@ struct ControlWireAndCLITests {
 
     @Test func socketAddressValidatesSunPathByteLimitAndDefaultPath() throws {
         let defaultPath = ControlSocketAddress.defaultSocketPath()
-        #expect(defaultPath.hasSuffix("/Syrup/Control/control.sock"))
+        #expect(defaultPath.contains("/Library/Application Support/Syrup/Control/control.sock"))
 
         let exact103 = "/" + String(repeating: "a", count: ControlSocketAddress.maximumSunPathUTF8Bytes - 1)
         let over104 = "/" + String(repeating: "a", count: ControlSocketAddress.maximumSunPathUTF8Bytes)
@@ -74,6 +74,7 @@ struct ControlWireAndCLITests {
         #expect(over104.utf8.count == 104)
 
         let addr = try ControlSocketAddress.makeSockAddr(path: exact103)
+        #expect(addr.sun_len == UInt8(MemoryLayout<sockaddr_un>.size))
         #expect(addr.sun_family == sa_family_t(AF_UNIX))
         #expect(throws: ControlSocketError.pathTooLong) {
             _ = try ControlSocketAddress.makeSockAddr(path: "")
@@ -83,7 +84,7 @@ struct ControlWireAndCLITests {
         }
     }
 
-    @Test func socketIORoundTripsFramesAndRejectsEmptyOversizedAndTruncatedFrames() throws {
+    @Test func socketIORoundTripsFramesConfiguresSocketOptionsAndHandlesPartialEINTRAndEOF() throws {
         var pair: [Int32] = [-1, -1]
         try #require(Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
         defer {
@@ -91,8 +92,24 @@ struct ControlWireAndCLITests {
             Darwin.close(pair[1])
         }
 
-        try ControlSocketAddress.configureSocket(pair[0], readTimeoutSeconds: 2, writeTimeoutSeconds: 2)
-        try ControlSocketAddress.configureSocket(pair[1], readTimeoutSeconds: 2, writeTimeoutSeconds: 2)
+        try ControlSocketAddress.configureSocket(pair[0], readTimeoutSeconds: 3, writeTimeoutSeconds: 7)
+        try ControlSocketAddress.configureSocket(pair[1], readTimeoutSeconds: 3, writeTimeoutSeconds: 7)
+
+        var noSigPipe: Int32 = 0
+        var noSigPipeLen = socklen_t(MemoryLayout<Int32>.size)
+        try #require(getsockopt(pair[0], SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, &noSigPipeLen) == 0)
+        #expect(noSigPipe != 0)
+
+        var rcvTimeout = timeval()
+        var rcvLen = socklen_t(MemoryLayout<timeval>.size)
+        try #require(getsockopt(pair[0], SOL_SOCKET, SO_RCVTIMEO, &rcvTimeout, &rcvLen) == 0)
+        #expect(rcvTimeout.tv_sec == 3)
+
+        var sndTimeout = timeval()
+        var sndLen = socklen_t(MemoryLayout<timeval>.size)
+        try #require(getsockopt(pair[0], SOL_SOCKET, SO_SNDTIMEO, &sndTimeout, &sndLen) == 0)
+        #expect(sndTimeout.tv_sec == 7)
+
         try ControlSocketAddress.verifyPeerUID(pair[0], expectedUID: geteuid())
         #expect(throws: ControlSocketError.peerRejected) {
             try ControlSocketAddress.verifyPeerUID(pair[0], expectedUID: geteuid() &+ 1)
@@ -125,15 +142,70 @@ struct ControlWireAndCLITests {
             _ = try ControlSocketIO.readFrame(from: pair[1], maximumBytes: 16)
         }
 
-        // Truncated EOF throws .invalidFrame.
-        var eofPair: [Int32] = [-1, -1]
-        try #require(Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &eofPair) == 0)
-        defer { Darwin.close(eofPair[1]) }
-        var partialLen = UInt32(10).bigEndian
-        _ = withUnsafeBytes(of: &partialLen) { Darwin.write(eofPair[0], $0.baseAddress, 4) }
-        Darwin.close(eofPair[0])
+        // Partial write + EINTR retry + write error.
+        var writtenBytes: [UInt8] = []
+        var writeStep = 0
+        try ControlSocketIO.writeAll(Data([1, 2, 3]), to: 0) { _, ptr, count in
+            writeStep += 1
+            if writeStep == 1 { errno = EINTR; return -1 }
+            let take = min(count, 2)
+            let bytes = UnsafeRawBufferPointer(start: ptr, count: take)
+            writtenBytes.append(contentsOf: bytes)
+            return take
+        }
+        #expect(writtenBytes == [1, 2, 3])
+        #expect(throws: ControlSocketError.ioError) {
+            try ControlSocketIO.writeAll(Data([1]), to: 0) { _, _, _ in errno = EPIPE; return -1 }
+        }
+        #expect(throws: ControlSocketError.ioError) {
+            try ControlSocketIO.writeAll(Data([1]), to: 0) { _, _, _ in 0 }
+        }
+
+        // Partial read + EINTR retry + EOF + read error.
+        let sourceBytes: [UInt8] = [10, 20, 30]
+        var readIndex = 0
+        var readStep = 0
+        let readResult = try ControlSocketIO.readExact(3, from: 0) { _, ptr, count in
+            readStep += 1
+            if readStep == 1 { errno = EINTR; return -1 }
+            let take = min(count, 2)
+            for i in 0..<take {
+                ptr?.storeBytes(of: sourceBytes[readIndex + i], toByteOffset: i, as: UInt8.self)
+            }
+            readIndex += take
+            return take
+        }
+        #expect(readResult == Data(sourceBytes))
         #expect(throws: ControlSocketError.invalidFrame) {
-            _ = try ControlSocketIO.readFrame(from: eofPair[1])
+            _ = try ControlSocketIO.readExact(4, from: 0) { _, _, _ in 0 }
+        }
+        #expect(throws: ControlSocketError.ioError) {
+            _ = try ControlSocketIO.readExact(4, from: 0) { _, _, _ in errno = EIO; return -1 }
+        }
+
+        // SyrupTool.readFileDescriptor: partial chunks, EINTR, exact limit, > limit, and IO error.
+        var fdStep = 0
+        let fdData = try SyrupTool.readFileDescriptor(0, limit: 4) { _, ptr, _ in
+            fdStep += 1
+            if fdStep == 1 { errno = EINTR; return -1 }
+            if fdStep == 2 {
+                ptr?.storeBytes(of: UInt8(ascii: "a"), as: UInt8.self)
+                ptr?.storeBytes(of: UInt8(ascii: "b"), toByteOffset: 1, as: UInt8.self)
+                return 2
+            }
+            if fdStep == 3 {
+                ptr?.storeBytes(of: UInt8(ascii: "c"), as: UInt8.self)
+                ptr?.storeBytes(of: UInt8(ascii: "d"), toByteOffset: 1, as: UInt8.self)
+                return 2
+            }
+            return 0
+        }
+        #expect(fdData == Data("abcd".utf8))
+        #expect(throws: ControlSocketError.frameTooLarge) {
+            _ = try SyrupTool.readFileDescriptor(0, limit: 3) { _, _, _ in 4 }
+        }
+        #expect(throws: ControlSocketError.ioError) {
+            _ = try SyrupTool.readFileDescriptor(0, limit: 3) { _, _, _ in errno = EIO; return -1 }
         }
     }
 
@@ -149,7 +221,7 @@ struct ControlWireAndCLITests {
 
         // --socket accepted only when allowSocketOverride == true.
         #expect(SyrupToolArguments.parse(["--socket", "/tmp/a.sock", "status"], allowSocketOverride: true)
-            == .run(SyrupToolInvocation(json: false, socketPath: "/tmp/a.sock", noNewline: false, command: .status)))
+            == .run(SyrupToolInvocation(json: false, socketPath: "/tmp/a.sock", command: .status)))
         if case .usageError = SyrupToolArguments.parse(["--socket", "/tmp/a.sock", "status"], allowSocketOverride: false) {
         } else {
             Issue.record("Expected --socket to be rejected when override is disabled")
@@ -161,56 +233,52 @@ struct ControlWireAndCLITests {
 
         // Every command.
         #expect(SyrupToolArguments.parse(["--json", "workflows"])
-            == .run(SyrupToolInvocation(json: true, socketPath: nil, noNewline: false, command: .workflows)))
+            == .run(SyrupToolInvocation(json: true, socketPath: nil, command: .workflows)))
         #expect(SyrupToolArguments.parse(["switch", "Polish"])
-            == .run(SyrupToolInvocation(json: false, socketPath: nil, noNewline: false, command: .switch(workflow: "Polish"))))
+            == .run(SyrupToolInvocation(json: false, socketPath: nil, command: .switch(workflow: "Polish"))))
         #expect(SyrupToolArguments.parse(["start"])
-            == .run(SyrupToolInvocation(json: false, socketPath: nil, noNewline: false, command: .start(workflow: nil))))
+            == .run(SyrupToolInvocation(json: false, socketPath: nil, command: .start(workflow: nil))))
         #expect(SyrupToolArguments.parse(["start", "--workflow", "Mail"])
-            == .run(SyrupToolInvocation(json: false, socketPath: nil, noNewline: false, command: .start(workflow: "Mail"))))
+            == .run(SyrupToolInvocation(json: false, socketPath: nil, command: .start(workflow: "Mail"))))
         #expect(SyrupToolArguments.parse(["toggle"])
-            == .run(SyrupToolInvocation(json: false, socketPath: nil, noNewline: false, command: .toggle(workflow: nil))))
+            == .run(SyrupToolInvocation(json: false, socketPath: nil, command: .toggle(workflow: nil))))
         #expect(SyrupToolArguments.parse(["toggle", "--workflow", "Note"])
-            == .run(SyrupToolInvocation(json: false, socketPath: nil, noNewline: false, command: .toggle(workflow: "Note"))))
+            == .run(SyrupToolInvocation(json: false, socketPath: nil, command: .toggle(workflow: "Note"))))
         #expect(SyrupToolArguments.parse(["stop"])
-            == .run(SyrupToolInvocation(json: false, socketPath: nil, noNewline: false, command: .stop)))
+            == .run(SyrupToolInvocation(json: false, socketPath: nil, command: .stop)))
         #expect(SyrupToolArguments.parse(["cancel"])
-            == .run(SyrupToolInvocation(json: false, socketPath: nil, noNewline: false, command: .cancel)))
+            == .run(SyrupToolInvocation(json: false, socketPath: nil, command: .cancel)))
         #expect(SyrupToolArguments.parse(["pause"])
-            == .run(SyrupToolInvocation(json: false, socketPath: nil, noNewline: false, command: .pause)))
+            == .run(SyrupToolInvocation(json: false, socketPath: nil, command: .pause)))
         #expect(SyrupToolArguments.parse(["resume"])
-            == .run(SyrupToolInvocation(json: false, socketPath: nil, noNewline: false, command: .resume)))
+            == .run(SyrupToolInvocation(json: false, socketPath: nil, command: .resume)))
         #expect(SyrupToolArguments.parse(["settings"])
-            == .run(SyrupToolInvocation(json: false, socketPath: nil, noNewline: false, command: .settings)))
+            == .run(SyrupToolInvocation(json: false, socketPath: nil, command: .settings)))
 
         // Transform variations.
         #expect(SyrupToolArguments.parse(["transform", "--workflow", "Mail", "-n", "hello", "world"])
             == .run(SyrupToolInvocation(
                 json: false,
                 socketPath: nil,
-                noNewline: true,
-                command: .transform(workflow: "Mail", textArguments: ["hello", "world"], readsStandardInput: false)
+                command: .transform(workflow: "Mail", input: .arguments(["hello", "world"]), noNewline: true)
             )))
         #expect(SyrupToolArguments.parse(["transform", "--no-newline", "-"])
             == .run(SyrupToolInvocation(
                 json: false,
                 socketPath: nil,
-                noNewline: true,
-                command: .transform(workflow: nil, textArguments: nil, readsStandardInput: true)
+                command: .transform(workflow: nil, input: .standardInput, noNewline: true)
             )))
         #expect(SyrupToolArguments.parse(["transform"])
             == .run(SyrupToolInvocation(
                 json: false,
                 socketPath: nil,
-                noNewline: false,
-                command: .transform(workflow: nil, textArguments: nil, readsStandardInput: false)
+                command: .transform(workflow: nil, input: .implicitStandardInput, noNewline: false)
             )))
         #expect(SyrupToolArguments.parse(["transform", "--", "-dash"])
             == .run(SyrupToolInvocation(
                 json: false,
                 socketPath: nil,
-                noNewline: false,
-                command: .transform(workflow: nil, textArguments: ["-dash"], readsStandardInput: false)
+                command: .transform(workflow: nil, input: .arguments(["-dash"]), noNewline: false)
             )))
 
         // Invalid invocations.
@@ -398,16 +466,27 @@ struct ControlWireAndCLITests {
             makeTransport: { _ in FakeControlTransport(.success) }
         ).exitCode == .protocolError)
 
-        // Simple commands exit 0 silently; JSON outputs {"ok":true}.
-        for args in [["start"], ["stop"], ["toggle"], ["cancel"], ["pause"], ["resume"], ["settings"]] {
+        // Simple commands exit 0 silently; verify exact action sent.
+        let simplePairs: [([String], ControlAction)] = [
+            (["start"], .start),
+            (["stop"], .stop),
+            (["toggle"], .toggle),
+            (["cancel"], .cancel),
+            (["pause"], .pause),
+            (["resume"], .resume),
+            (["settings"], .settings),
+        ]
+        for (args, expectedAction) in simplePairs {
+            let recorder = RecordingControlTransport(.success)
             let plain = SyrupTool.run(
                 arguments: args,
                 executablePath: execPath,
                 standardInputIsTTY: true,
                 readStandardInput: { _ in Data() },
-                makeTransport: { _ in FakeControlTransport(.success) }
+                makeTransport: { _ in recorder }
             )
             #expect(plain == SyrupToolOutput(exitCode: .ok, stdout: "", stderr: ""))
+            #expect(recorder.lastRequest?.action == expectedAction)
         }
         let jsonOK = SyrupTool.run(
             arguments: ["--json", "pause"],
@@ -418,7 +497,7 @@ struct ControlWireAndCLITests {
         )
         #expect(jsonOK == SyrupToolOutput(exitCode: .ok, stdout: "{\"ok\":true}\n", stderr: ""))
 
-        // Missing payloads on plain mode return protocolError.
+        // Missing payloads on plain mode return plain stderr protocolError.
         for args in [["status"], ["workflows"], ["switch", "A"], ["transform", "hi"]] {
             let missing = SyrupTool.run(
                 arguments: args,
@@ -428,6 +507,8 @@ struct ControlWireAndCLITests {
                 makeTransport: { _ in FakeControlTransport(.success) }
             )
             #expect(missing.exitCode == .protocolError)
+            #expect(missing.stdout.isEmpty)
+            #expect(missing.stderr.hasPrefix("error:"))
         }
 
         // Socket errors & server failures.
@@ -481,6 +562,16 @@ private struct FakeControlTransport: ControlTransport {
     let response: ControlResponse
     init(_ response: ControlResponse) { self.response = response }
     func send(_ request: ControlRequest) throws -> ControlResponse { response }
+}
+
+private final class RecordingControlTransport: ControlTransport, @unchecked Sendable {
+    let response: ControlResponse
+    private(set) var lastRequest: ControlRequest?
+    init(_ response: ControlResponse) { self.response = response }
+    func send(_ request: ControlRequest) throws -> ControlResponse {
+        lastRequest = request
+        return response
+    }
 }
 
 private struct FailingControlTransport: ControlTransport {

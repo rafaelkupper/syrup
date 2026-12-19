@@ -10,8 +10,13 @@ enum SyrupToolParseResult: Equatable, Sendable {
 struct SyrupToolInvocation: Equatable, Sendable {
     let json: Bool
     let socketPath: String?
-    let noNewline: Bool
     let command: SyrupToolCommand
+}
+
+enum SyrupToolTransformInput: Equatable, Sendable {
+    case arguments([String])
+    case standardInput
+    case implicitStandardInput
 }
 
 enum SyrupToolCommand: Equatable, Sendable {
@@ -24,7 +29,7 @@ enum SyrupToolCommand: Equatable, Sendable {
     case cancel
     case pause
     case resume
-    case transform(workflow: String?, textArguments: [String]?, readsStandardInput: Bool)
+    case transform(workflow: String?, input: SyrupToolTransformInput, noNewline: Bool)
     case settings
 }
 
@@ -77,14 +82,10 @@ enum SyrupToolArguments {
                 guard allowSocketOverride else {
                     return .usageError(message: "Unknown option: --socket", json: json)
                 }
-                guard index + 1 < arguments.count else {
+                guard index + 1 < arguments.count, arguments[index + 1].isEmpty == false else {
                     return .usageError(message: "Missing value for --socket.", json: json)
                 }
-                let value = arguments[index + 1]
-                guard value.isEmpty == false else {
-                    return .usageError(message: "Missing value for --socket.", json: json)
-                }
-                socketPath = value
+                socketPath = arguments[index + 1]
                 index += 2
             case "--help", "-h", "help":
                 return .help
@@ -114,27 +115,25 @@ enum SyrupToolArguments {
     ) -> SyrupToolParseResult {
         switch name {
         case "status":
-            guard remaining.isEmpty else {
-                return .usageError(message: "`status` does not accept arguments.", json: json)
-            }
-            return .run(SyrupToolInvocation(json: json, socketPath: socketPath, noNewline: false, command: .status))
-
+            return noArgumentCommand(.status, name: name, remaining: remaining, json: json, socketPath: socketPath)
         case "workflows":
-            guard remaining.isEmpty else {
-                return .usageError(message: "`workflows` does not accept arguments.", json: json)
-            }
-            return .run(SyrupToolInvocation(json: json, socketPath: socketPath, noNewline: false, command: .workflows))
+            return noArgumentCommand(.workflows, name: name, remaining: remaining, json: json, socketPath: socketPath)
+        case "stop":
+            return noArgumentCommand(.stop, name: name, remaining: remaining, json: json, socketPath: socketPath)
+        case "cancel":
+            return noArgumentCommand(.cancel, name: name, remaining: remaining, json: json, socketPath: socketPath)
+        case "pause":
+            return noArgumentCommand(.pause, name: name, remaining: remaining, json: json, socketPath: socketPath)
+        case "resume":
+            return noArgumentCommand(.resume, name: name, remaining: remaining, json: json, socketPath: socketPath)
+        case "settings":
+            return noArgumentCommand(.settings, name: name, remaining: remaining, json: json, socketPath: socketPath)
 
         case "switch":
             guard remaining.count == 1, remaining[0].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
                 return .usageError(message: "Usage: syrup switch <name-or-uuid>", json: json)
             }
-            return .run(SyrupToolInvocation(
-                json: json,
-                socketPath: socketPath,
-                noNewline: false,
-                command: .switch(workflow: remaining[0])
-            ))
+            return .run(SyrupToolInvocation(json: json, socketPath: socketPath, command: .switch(workflow: remaining[0])))
 
         case "start":
             return parseOptionalWorkflowCommand(remaining, json: json, socketPath: socketPath, isToggle: false)
@@ -142,42 +141,25 @@ enum SyrupToolArguments {
         case "toggle":
             return parseOptionalWorkflowCommand(remaining, json: json, socketPath: socketPath, isToggle: true)
 
-        case "stop":
-            guard remaining.isEmpty else {
-                return .usageError(message: "`stop` does not accept arguments.", json: json)
-            }
-            return .run(SyrupToolInvocation(json: json, socketPath: socketPath, noNewline: false, command: .stop))
-
-        case "cancel":
-            guard remaining.isEmpty else {
-                return .usageError(message: "`cancel` does not accept arguments.", json: json)
-            }
-            return .run(SyrupToolInvocation(json: json, socketPath: socketPath, noNewline: false, command: .cancel))
-
-        case "pause":
-            guard remaining.isEmpty else {
-                return .usageError(message: "`pause` does not accept arguments.", json: json)
-            }
-            return .run(SyrupToolInvocation(json: json, socketPath: socketPath, noNewline: false, command: .pause))
-
-        case "resume":
-            guard remaining.isEmpty else {
-                return .usageError(message: "`resume` does not accept arguments.", json: json)
-            }
-            return .run(SyrupToolInvocation(json: json, socketPath: socketPath, noNewline: false, command: .resume))
-
-        case "settings":
-            guard remaining.isEmpty else {
-                return .usageError(message: "`settings` does not accept arguments.", json: json)
-            }
-            return .run(SyrupToolInvocation(json: json, socketPath: socketPath, noNewline: false, command: .settings))
-
         case "transform":
             return parseTransform(remaining, json: json, socketPath: socketPath)
 
         default:
             return .usageError(message: "Unknown command: \(name)", json: json)
         }
+    }
+
+    private static func noArgumentCommand(
+        _ command: SyrupToolCommand,
+        name: String,
+        remaining: [String],
+        json: Bool,
+        socketPath: String?
+    ) -> SyrupToolParseResult {
+        guard remaining.isEmpty else {
+            return .usageError(message: "`\(name)` does not accept arguments.", json: json)
+        }
+        return .run(SyrupToolInvocation(json: json, socketPath: socketPath, command: command))
     }
 
     private static func parseOptionalWorkflowCommand(
@@ -190,7 +172,6 @@ enum SyrupToolArguments {
             return .run(SyrupToolInvocation(
                 json: json,
                 socketPath: socketPath,
-                noNewline: false,
                 command: isToggle ? .toggle(workflow: nil) : .start(workflow: nil)
             ))
         }
@@ -204,7 +185,6 @@ enum SyrupToolArguments {
         return .run(SyrupToolInvocation(
             json: json,
             socketPath: socketPath,
-            noNewline: false,
             command: isToggle ? .toggle(workflow: remaining[1]) : .start(workflow: remaining[1])
         ))
     }
@@ -233,14 +213,13 @@ enum SyrupToolArguments {
                     index += 1
                     continue
                 case "--workflow":
-                    guard workflow == nil, index + 1 < remaining.count else {
+                    guard workflow == nil,
+                          index + 1 < remaining.count,
+                          remaining[index + 1].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                    else {
                         return .usageError(message: "Missing value for --workflow.", json: json)
                     }
-                    let value = remaining[index + 1]
-                    guard value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
-                        return .usageError(message: "Missing value for --workflow.", json: json)
-                    }
-                    workflow = value
+                    workflow = remaining[index + 1]
                     index += 2
                     continue
                 case "-":
@@ -257,27 +236,18 @@ enum SyrupToolArguments {
             index += 1
         }
 
+        let input: SyrupToolTransformInput
         if positional == ["-"] {
-            return .run(SyrupToolInvocation(
-                json: json,
-                socketPath: socketPath,
-                noNewline: noNewline,
-                command: .transform(workflow: workflow, textArguments: nil, readsStandardInput: true)
-            ))
-        }
-        if positional.isEmpty {
-            return .run(SyrupToolInvocation(
-                json: json,
-                socketPath: socketPath,
-                noNewline: noNewline,
-                command: .transform(workflow: workflow, textArguments: nil, readsStandardInput: false)
-            ))
+            input = .standardInput
+        } else if positional.isEmpty {
+            input = .implicitStandardInput
+        } else {
+            input = .arguments(positional)
         }
         return .run(SyrupToolInvocation(
             json: json,
             socketPath: socketPath,
-            noNewline: noNewline,
-            command: .transform(workflow: workflow, textArguments: positional, readsStandardInput: false)
+            command: .transform(workflow: workflow, input: input, noNewline: noNewline)
         ))
     }
 }

@@ -30,12 +30,8 @@ enum SyrupTool {
                 ControlSocketClient(socketPath: path ?? ControlSocketAddress.defaultSocketPath())
             }
         )
-        if output.stdout.isEmpty == false {
-            FileHandle.standardOutput.write(Data(output.stdout.utf8))
-        }
-        if output.stderr.isEmpty == false {
-            FileHandle.standardError.write(Data(output.stderr.utf8))
-        }
+        FileHandle.standardOutput.write(Data(output.stdout.utf8))
+        FileHandle.standardError.write(Data(output.stderr.utf8))
         return output.exitCode.rawValue
     }
 
@@ -89,6 +85,33 @@ enum SyrupTool {
         return SyrupToolVersionInfo(ok: true, version: version, build: build)
     }
 
+    static func readFileDescriptor(
+        _ fd: Int32,
+        limit: Int,
+        readCall: ControlSocketIO.ReadFn = Darwin.read
+    ) throws -> Data {
+        var data = Data()
+        var chunk = [UInt8](repeating: 0, count: 8192)
+        while true {
+            let count = chunk.withUnsafeMutableBytes { raw in
+                readCall(fd, raw.baseAddress, raw.count)
+            }
+            switch count {
+            case 1...:
+                guard data.count + count <= limit else {
+                    throw ControlSocketError.frameTooLarge
+                }
+                data.append(contentsOf: chunk[0..<count])
+            case 0:
+                return data
+            case -1 where errno == EINTR:
+                continue
+            default:
+                throw ControlSocketError.ioError
+            }
+        }
+    }
+
     private static func execute(
         _ invocation: SyrupToolInvocation,
         standardInputIsTTY: Bool,
@@ -117,11 +140,19 @@ enum SyrupTool {
             request = ControlRequest(action: .resume)
         case .settings:
             request = ControlRequest(action: .settings)
-        case .transform(let workflow, let textArguments, let readsStandardInput):
+        case .transform(let workflow, let input, _):
             let inputText: String
-            if let textArguments {
-                inputText = textArguments.joined(separator: " ")
-            } else if readsStandardInput || standardInputIsTTY == false {
+            switch input {
+            case .arguments(let words):
+                inputText = words.joined(separator: " ")
+            case .implicitStandardInput where standardInputIsTTY:
+                return formatFailure(
+                    code: "usage",
+                    message: "Provide text as arguments or pipe it on standard input.",
+                    exitCode: .usage,
+                    json: invocation.json
+                )
+            case .standardInput, .implicitStandardInput:
                 do {
                     let data = try readStandardInput(maximumStandardInputBytes)
                     guard let decoded = String(data: data, encoding: .utf8) else {
@@ -148,13 +179,6 @@ enum SyrupTool {
                         json: invocation.json
                     )
                 }
-            } else {
-                return formatFailure(
-                    code: "usage",
-                    message: "Provide text as arguments or pipe it on standard input.",
-                    exitCode: .usage,
-                    json: invocation.json
-                )
             }
             request = ControlRequest(action: .transform, workflow: workflow, text: inputText)
         }
@@ -190,13 +214,12 @@ enum SyrupTool {
             return SyrupToolOutput(exitCode: .ok, stdout: encoded + "\n", stderr: "")
         }
 
-        return formatPlainSuccess(response, command: invocation.command, noNewline: invocation.noNewline)
+        return formatPlainSuccess(response, command: invocation.command)
     }
 
     private static func formatPlainSuccess(
         _ response: ControlResponse,
-        command: SyrupToolCommand,
-        noNewline: Bool
+        command: SyrupToolCommand
     ) -> SyrupToolOutput {
         switch command {
         case .status:
@@ -227,7 +250,7 @@ enum SyrupTool {
             }
             return SyrupToolOutput(exitCode: .ok, stdout: workflow.name + "\n", stderr: "")
 
-        case .transform:
+        case .transform(_, _, let noNewline):
             guard let text = response.text else {
                 return formatFailure(code: "protocol_error", message: "Missing transformed text.", exitCode: .protocolError, json: false)
             }
@@ -292,24 +315,5 @@ enum SyrupTool {
             return SyrupToolOutput(exitCode: exitCode, stdout: encoded + "\n", stderr: "")
         }
         return SyrupToolOutput(exitCode: exitCode, stdout: "", stderr: "error: \(message)\n")
-    }
-
-    private static func readFileDescriptor(_ fd: Int32, limit: Int) throws -> Data {
-        var data = Data()
-        var chunk = [UInt8](repeating: 0, count: 8192)
-        while true {
-            let count = Darwin.read(fd, &chunk, chunk.count)
-            if count < 0 {
-                if errno == EINTR { continue }
-                throw ControlSocketError.ioError
-            }
-            if count == 0 {
-                return data
-            }
-            if data.count + count > limit {
-                throw ControlSocketError.frameTooLarge
-            }
-            data.append(contentsOf: chunk[0..<count])
-        }
     }
 }

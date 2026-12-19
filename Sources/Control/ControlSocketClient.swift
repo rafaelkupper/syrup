@@ -27,7 +27,7 @@ struct ControlSocketClient: ControlTransport, Sendable {
     func send(_ request: ControlRequest) throws -> ControlResponse {
         var address = try ControlSocketAddress.makeSockAddr(path: socketPath)
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else {
+        guard fd != -1 else {
             throw ControlSocketError.ioError
         }
         defer { Darwin.close(fd) }
@@ -55,7 +55,17 @@ struct ControlSocketClient: ControlTransport, Sendable {
         try ControlSocketAddress.verifyPeerUID(fd, expectedUID: expectedPeerUID)
 
         let encoded = try ControlWire.encode(request)
-        try ControlSocketIO.writeFrame(encoded, to: fd)
+        do {
+            try ControlSocketIO.writeFrame(encoded, to: fd)
+        } catch ControlSocketError.ioError {
+            // If the server sent an early structured response (such as `busy`) and closed before
+            // the client finished writing, surface that response instead of a generic I/O error.
+            if let earlyBytes = try? ControlSocketIO.readFrame(from: fd),
+               let earlyResponse = try? ControlWire.decode(ControlResponse.self, from: earlyBytes) {
+                return earlyResponse
+            }
+            throw ControlSocketError.ioError
+        }
         let responseBytes = try ControlSocketIO.readFrame(from: fd)
         do {
             return try ControlWire.decode(ControlResponse.self, from: responseBytes)

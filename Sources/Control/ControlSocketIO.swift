@@ -3,6 +3,9 @@ import Foundation
 
 /// Length-prefixed (`UInt32` big-endian) binary frame reader/writer over POSIX descriptors.
 enum ControlSocketIO {
+    typealias ReadFn = (Int32, UnsafeMutableRawPointer?, Int) -> Int
+    typealias WriteFn = (Int32, UnsafeRawPointer?, Int) -> Int
+
     static func writeFrame(
         _ payload: Data,
         to fd: Int32,
@@ -34,39 +37,49 @@ enum ControlSocketIO {
         return try readExact(Int(length), from: fd)
     }
 
-    private static func writeAll(_ data: Data, to fd: Int32) throws {
+    static func writeAll(
+        _ data: Data,
+        to fd: Int32,
+        writeCall: WriteFn = Darwin.write
+    ) throws {
         try data.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return }
             var offset = 0
             while offset < data.count {
-                let written = Darwin.write(fd, base.advanced(by: offset), data.count - offset)
-                if written < 0 {
-                    if errno == EINTR { continue }
+                let written = writeCall(fd, base.advanced(by: offset), data.count - offset)
+                switch written {
+                case 1...:
+                    offset += written
+                case -1 where errno == EINTR:
+                    continue
+                default:
                     throw ControlSocketError.ioError
                 }
-                if written == 0 {
-                    throw ControlSocketError.ioError
-                }
-                offset += written
             }
         }
     }
 
-    private static func readExact(_ count: Int, from fd: Int32) throws -> Data {
+    static func readExact(
+        _ count: Int,
+        from fd: Int32,
+        readCall: ReadFn = Darwin.read
+    ) throws -> Data {
         var buffer = Data(count: count)
         try buffer.withUnsafeMutableBytes { raw in
             guard let base = raw.baseAddress else { return }
             var offset = 0
             while offset < count {
-                let received = Darwin.read(fd, base.advanced(by: offset), count - offset)
-                if received < 0 {
-                    if errno == EINTR { continue }
+                let received = readCall(fd, base.advanced(by: offset), count - offset)
+                switch received {
+                case 1...:
+                    offset += received
+                case 0:
+                    throw ControlSocketError.invalidFrame
+                case -1 where errno == EINTR:
+                    continue
+                default:
                     throw ControlSocketError.ioError
                 }
-                if received == 0 {
-                    throw ControlSocketError.invalidFrame
-                }
-                offset += received
             }
         }
         return buffer
