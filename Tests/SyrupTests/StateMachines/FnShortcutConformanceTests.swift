@@ -259,6 +259,8 @@ final class FnShortcutHarness {
         settings.streamingDeliveryEnabled = false
         settings.transformsOnPause = false
         settings.lowerOtherAudioWhileRecording = false
+        settings.showRecordingCue = true
+        settings.interactiveRecordingCue = true
         self.settings = settings
         state = AppState.fixture(
             settings: settings,
@@ -322,6 +324,10 @@ final class FnShortcutHarness {
             registration.fireKeyUp(.dictate)
             for _ in 0..<3 { await Task.yield() }
         case .escape: state.cancelRequested()
+        case .cueFinish:
+            if let runID = state.activeRunID { state.performCueAction(.finish, runID: runID) }
+        case .cueCancel:
+            if let runID = state.activeRunID { state.performCueAction(.cancel, runID: runID) }
         case .fnOptionOn, .fnOptionOff:
             settings.modifierTrigger = action == .fnOptionOn ? model.trigger : .off
             state.refreshWorkflowHotkeys()

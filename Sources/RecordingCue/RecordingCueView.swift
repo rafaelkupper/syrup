@@ -26,6 +26,24 @@ final class RecordingCueModel {
     var isOutputPreview = false
     var recordingStartedAt: Date?
     var confirmsCancel = false
+    var interaction: RecordingCueInteraction?
+    @ObservationIgnored var onControlSlotRectChanged: (@MainActor (CGRect) -> Void)?
+
+    var controls: RecordingCueControls {
+        interaction?.controls ?? .none
+    }
+
+    func triggerAccessibilityAction(_ action: RecordingCueAction) {
+        guard let interaction else { return }
+        switch action {
+        case .finish:
+            guard interaction.controls.allowsFinish else { return }
+            interaction.onAction(.finish)
+        case .cancel:
+            guard interaction.controls.allowsCancel else { return }
+            interaction.onAction(.cancel)
+        }
+    }
 }
 
 /// The floating cue at the bottom of the screen: a dark capsule that shows a
@@ -88,8 +106,8 @@ struct RecordingCueView: View {
             .animation(.easeInOut(duration: 0.22), value: captionText(at: timeline.date))
             .animation(.easeInOut(duration: 0.18), value: model.transcript.isEmpty)
         }
-        .padding(.bottom, 2)
-        .accessibilityLabel(accessibilityDescription)
+        .padding(.bottom, RecordingCueLayout.pillBottomPadding)
+        .accessibilityElement(children: model.controls != .none ? .contain : .combine)
     }
 
     // MARK: - Caption
@@ -132,36 +150,85 @@ struct RecordingCueView: View {
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(.white)
                     .transition(.scale(scale: 0.5).combined(with: .opacity))
+                    .accessibilityLabel(accessibilityDescription)
             case .error(let message):
                 errorRow(message: message)
                     .transition(.opacity)
+                    .accessibilityLabel(accessibilityDescription)
             case .hidden:
                 Color.clear.frame(width: 56, height: 20)
             }
         }
-        .frame(minWidth: 56, minHeight: 20)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
+        .frame(minWidth: RecordingCueLayout.waveWidth, minHeight: RecordingCueLayout.pillMinContentHeight)
+        .padding(.horizontal, RecordingCueLayout.pillHorizontalPadding)
+        .padding(.vertical, RecordingCueLayout.pillVerticalPadding)
         .background(Capsule().fill(Color.black.opacity(0.68)))
         .overlay(Capsule().strokeBorder(Color.white.opacity(0.15), lineWidth: 1))
     }
 
     private func waveRow(time: TimeInterval) -> some View {
-        HStack(spacing: 10) {
-            Canvas { context, size in
-                drawWave(in: context, size: size, time: time)
-            }
-            .frame(width: 56, height: 20)
+        HStack(spacing: RecordingCueLayout.rowSpacing) {
+            HStack(spacing: RecordingCueLayout.rowSpacing) {
+                Canvas { context, size in
+                    drawWave(in: context, size: size, time: time)
+                }
+                .frame(width: RecordingCueLayout.waveWidth, height: 20)
 
-            if model.transcript.isEmpty == false {
-                Text(model.transcript)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .lineLimit(1)
-                    .truncationMode(.head)
-                    .frame(maxWidth: 210, alignment: .trailing)
-                    .transition(.opacity)
+                if model.transcript.isEmpty == false {
+                    Text(model.transcript)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                        .frame(maxWidth: 210, alignment: .trailing)
+                        .transition(.opacity)
+                }
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(accessibilityDescription)
+
+            if model.controls != .none {
+                trailingControlSlot
+            }
+        }
+    }
+
+    private var trailingControlSlot: some View {
+        HStack(spacing: RecordingCueLayout.buttonSpacing) {
+            if model.controls.allowsFinish {
+                Button {
+                    model.triggerAccessibilityAction(.finish)
+                } label: {
+                    Color.clear
+                        .frame(width: RecordingCueLayout.buttonSize, height: RecordingCueLayout.buttonSize)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Finish recording and deliver")
+            } else {
+                // Reserve exact Finish width so Cancel stays anchored in the rightmost pixel.
+                Color.clear
+                    .frame(width: RecordingCueLayout.buttonSize, height: RecordingCueLayout.buttonSize)
+                    .accessibilityHidden(true)
+            }
+
+            if model.controls.allowsCancel {
+                Button {
+                    model.triggerAccessibilityAction(.cancel)
+                } label: {
+                    Color.clear
+                        .frame(width: RecordingCueLayout.buttonSize, height: RecordingCueLayout.buttonSize)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(
+                    model.phase == .processing ? "Cancel processing" : "Cancel and discard recording"
+                )
+            }
+        }
+        .frame(width: RecordingCueLayout.controlSlotWidth, height: RecordingCueLayout.buttonSize, alignment: .trailing)
+        .onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .named("recordingCuePanel"))
+        } action: { rect in
+            model.onControlSlotRectChanged?(rect)
         }
     }
 

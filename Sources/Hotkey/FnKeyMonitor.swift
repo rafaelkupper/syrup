@@ -46,7 +46,8 @@ enum ModifierTriggerHardware {
         flags: () -> CGEventFlags,
         isButtonDown: (CGMouseButton) -> Bool,
         secondsSince: (CGEventType) -> TimeInterval,
-        uptime: () -> TimeInterval
+        uptime: () -> TimeInterval,
+        ignoreLeftMouse: Bool = false
     ) -> FnKeySample {
         let time = uptime()
         guard let descriptor = descriptor(for: trigger) else {
@@ -57,7 +58,9 @@ enum ModifierTriggerHardware {
         let currentFlags = flags()
         let oppositeDown = descriptor.oppositeKeyCode.map(isKeyDown) ?? false
         let mouseDown = descriptor.checksMouse && (
-            isButtonDown(.left) || isButtonDown(.right) || isButtonDown(.center)
+            (ignoreLeftMouse == false && isButtonDown(.left))
+                || isButtonDown(.right)
+                || isButtonDown(.center)
         )
         let hasOtherModifiers = currentFlags.isDisjoint(with: descriptor.otherFlags) == false
             || oppositeDown
@@ -66,9 +69,11 @@ enum ModifierTriggerHardware {
         var secondsSinceInterference = secondsSince(.keyDown)
         if descriptor.checksMouse {
             // Deliberately excludes .scrollWheel so trackpad momentum coasting never cancels dictation.
+            if ignoreLeftMouse == false {
+                secondsSinceInterference = min(secondsSinceInterference, secondsSince(.leftMouseDown))
+            }
             secondsSinceInterference = min(
                 secondsSinceInterference,
-                secondsSince(.leftMouseDown),
                 secondsSince(.rightMouseDown),
                 secondsSince(.otherMouseDown)
             )
@@ -82,15 +87,77 @@ enum ModifierTriggerHardware {
         )
     }
 
-    nonisolated static func systemSample(for trigger: ModifierTrigger) -> FnKeySample {
+    nonisolated static func systemSample(
+        for trigger: ModifierTrigger,
+        ignoreLeftMouse: Bool = false
+    ) -> FnKeySample {
         sample(
             for: trigger,
             isKeyDown: { CGEventSource.keyState(.hidSystemState, key: $0) },
             flags: { CGEventSource.flagsState(.hidSystemState) },
             isButtonDown: { CGEventSource.buttonState(.hidSystemState, button: $0) },
             secondsSince: { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) },
-            uptime: { ProcessInfo.processInfo.systemUptime }
+            uptime: { ProcessInfo.processInfo.systemUptime },
+            ignoreLeftMouse: ignoreLeftMouse
         )
+    }
+
+    nonisolated static func systemLeftMouseDownCount() -> UInt32 {
+        CGEventSource.counterForEventType(.hidSystemState, eventType: .leftMouseDown)
+    }
+}
+
+/// Pure two-ordering left-click arbitrator for Right ⌘ / Right ⌥ holds over the interactive cue.
+/// Excludes only left mouse button / left-down recency for a claimed or one-poll-deferred cue click,
+/// while leaving keyboard chords, opposite modifiers, and right/center clicks untouched.
+struct CueLeftClickArbitrator: Equatable {
+    private var seededLeftDownCount: UInt32?
+    private var claimedLeftDownCount: UInt32?
+    private var deferredLeftDownCount: UInt32?
+
+    mutating func seed(leftDownCount: UInt32) {
+        seededLeftDownCount = leftDownCount
+        claimedLeftDownCount = nil
+        deferredLeftDownCount = nil
+    }
+
+    mutating func claimClick(leftDownCount: UInt32) {
+        claimedLeftDownCount = leftDownCount
+        deferredLeftDownCount = nil
+        seededLeftDownCount = leftDownCount
+    }
+
+    mutating func shouldIgnoreLeftMouse(
+        ownsCapturingRun: Bool,
+        leftDownCount: UInt32,
+        isPointerOverControl: () -> Bool
+    ) -> Bool {
+        guard ownsCapturingRun else {
+            seededLeftDownCount = nil
+            claimedLeftDownCount = nil
+            deferredLeftDownCount = nil
+            return false
+        }
+
+        if claimedLeftDownCount == leftDownCount {
+            return true
+        }
+        claimedLeftDownCount = nil
+
+        if deferredLeftDownCount == leftDownCount {
+            deferredLeftDownCount = nil
+            seededLeftDownCount = leftDownCount
+            return false
+        }
+        deferredLeftDownCount = nil
+
+        if seededLeftDownCount != leftDownCount, isPointerOverControl() {
+            deferredLeftDownCount = leftDownCount
+            return true
+        }
+
+        seededLeftDownCount = leftDownCount
+        return false
     }
 }
 
@@ -208,33 +275,48 @@ final class FnKeyMonitor {
     private static let pollInterval: TimeInterval = 0.03
 
     var onEvent: ((FnKeyEvent) -> Void)?
+    var shouldIgnoreLeftMouseForPoll: ((UInt32) -> Bool)?
     private(set) var targetTrigger: ModifierTrigger
-    private let sampleProvider: (ModifierTrigger) -> FnKeySample
+    private let sampleProvider: (ModifierTrigger, Bool) -> FnKeySample
+    private let leftMouseDownCountProvider: () -> UInt32
     private var gesture = FnKeyGesture()
     private var timer: Timer?
 
     var isRunning: Bool { timer != nil }
 
     convenience init(sample: @escaping () -> FnKeySample) {
-        self.init(trigger: .fn, sample: { _ in sample() })
+        self.init(trigger: .fn, sample: { _, _ in sample() })
+    }
+
+    convenience init(
+        trigger: ModifierTrigger = .fn,
+        sample: @escaping (ModifierTrigger) -> FnKeySample
+    ) {
+        self.init(trigger: trigger, sample: { trigger, _ in sample(trigger) })
     }
 
     init(
         trigger: ModifierTrigger = .fn,
-        sample: @escaping (ModifierTrigger) -> FnKeySample = ModifierTriggerHardware.systemSample(for:)
+        sample: @escaping (ModifierTrigger, Bool) -> FnKeySample = ModifierTriggerHardware.systemSample(for:ignoreLeftMouse:),
+        leftMouseDownCount: @escaping () -> UInt32 = ModifierTriggerHardware.systemLeftMouseDownCount
     ) {
         self.targetTrigger = trigger
         self.sampleProvider = sample
+        self.leftMouseDownCountProvider = leftMouseDownCount
     }
 
     func setTargetTrigger(_ trigger: ModifierTrigger) {
         targetTrigger = trigger
     }
 
+    func currentLeftMouseDownCount() -> UInt32 {
+        leftMouseDownCountProvider()
+    }
+
     func start() {
         guard timer == nil else { return }
         gesture = FnKeyGesture()
-        gesture.prime(isDown: sampleProvider(targetTrigger).isFnDown)
+        gesture.prime(isDown: sampleProvider(targetTrigger, false).isFnDown)
         let timer = Timer(timeInterval: Self.pollInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.poll() }
         }
@@ -249,11 +331,12 @@ final class FnKeyMonitor {
     }
 
     func suppressCurrentPress() {
-        gesture.suppressCurrentPress(isKeyDown: sampleProvider(targetTrigger).isFnDown)
+        gesture.suppressCurrentPress(isKeyDown: sampleProvider(targetTrigger, false).isFnDown)
     }
 
     func poll() {
-        if let event = gesture.advance(sampleProvider(targetTrigger)) {
+        let ignoreLeftMouse = shouldIgnoreLeftMouseForPoll?(leftMouseDownCountProvider()) ?? false
+        if let event = gesture.advance(sampleProvider(targetTrigger, ignoreLeftMouse)) {
             onEvent?(event)
         }
     }

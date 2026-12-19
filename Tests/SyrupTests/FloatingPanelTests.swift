@@ -280,6 +280,361 @@ struct FloatingPanelTests {
         #expect(results.isEmpty)
         #expect(spyWindow.orderOutCount == orderOutBeforeScreenLoss + 1)
     }
+
+    @Test func recordingCueChildHitWindowLifecyclePositioningAndPointerHitTestingOffscreen() throws {
+        let model = RecordingCueModel()
+        var pointer = NSPoint.zero
+        let screen = NSRect(x: 100, y: 50, width: 1440, height: 900)
+        var parentCreated = 0
+        var childCreated = 0
+        var parentRef: OffscreenRecordingCuePanel?
+        var childRef: OffscreenRecordingCuePanel?
+
+        let controller = RecordingCueController(
+            model: model,
+            typewriterIntervalNanoseconds: 1_000_000,
+            mouseLocation: { pointer },
+            visibleScreenFrame: { screen },
+            makeParentPanel: { model in
+                parentCreated += 1
+                let panel = OffscreenRecordingCuePanel(
+                    contentRect: NSRect(origin: .zero, size: RecordingCueLayout.parentPanelSize),
+                    ignoresMouseEvents: true
+                )
+                parentRef = panel
+                let host = NSHostingView(rootView: RecordingCueView(model: model))
+                host.autoresizingMask = [.width, .height]
+                panel.contentView = host
+                return panel
+            },
+            makeControlPanel: { model, frame in
+                childCreated += 1
+                let panel = OffscreenRecordingCuePanel(contentRect: frame, ignoresMouseEvents: false)
+                childRef = panel
+                let host = FirstMouseHostingView(rootView: RecordingCueControlsOverlayView(model: model))
+                host.autoresizingMask = [.width, .height]
+                panel.contentView = host
+                return panel
+            }
+        )
+
+        // 1. Default click-through path NEVER creates a child window, and parent always ignores mouse events.
+        controller.apply(.recording(caption: nil))
+        #expect(parentCreated == 1)
+        #expect(childCreated == 0)
+        let parent = try #require(parentRef)
+        #expect(parent.canBecomeKey == false)
+        #expect(parent.canBecomeMain == false)
+        #expect(parent.isMovable == false)
+        #expect(parent.ignoresMouseEvents == true)
+        #expect(parent.becomesKeyOnlyIfNeeded == false)
+        #expect(parent.level == .statusBar)
+        #expect(parent.hidesOnDeactivate == false)
+        #expect(parent.isReleasedWhenClosed == false)
+        #expect(parent.animationBehavior == .none)
+        #expect(parent.collectionBehavior == [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle])
+        #expect(controller.isPointerOverInteractiveControl() == false)
+
+        // 2. Enabling .finishAndCancel lazily creates tightly sized non-activating child panel attached above parent.
+        let runID = UUID()
+        let finishAndCancel = RecordingCueInteraction(
+            runID: runID,
+            controls: .finishAndCancel,
+            onPressBegan: {},
+            onAction: { _ in }
+        )
+        controller.setInteraction(finishAndCancel)
+        #expect(childCreated == 1)
+        let child = try #require(childRef)
+        #expect(child.canBecomeKey == false)
+        #expect(child.canBecomeMain == false)
+        #expect(child.isMovable == false)
+        #expect(child.becomesKeyOnlyIfNeeded == true)
+        #expect(child.ignoresMouseEvents == false)
+        #expect(parent.attachedChildren.contains(where: { $0 === child }))
+        #expect(parent.ignoresMouseEvents == true)
+
+        let expectedFullFrame = try #require(RecordingCueLayout.controlWindowFrame(
+            parentFrame: parent.frame,
+            controls: .finishAndCancel,
+            slotRectInParent: nil
+        ))
+        #expect(child.frame == expectedFullFrame)
+        #expect(child.frame.size == NSSize(width: RecordingCueLayout.controlSlotWidth, height: RecordingCueLayout.buttonSize))
+
+        // Pointer hit-test checks visibility, ignoresMouseEvents, and exact frame containment.
+        pointer = NSPoint(x: child.frame.midX, y: child.frame.midY)
+        #expect(controller.isPointerOverInteractiveControl() == true)
+        pointer = NSPoint(x: child.frame.minX - 5, y: child.frame.midY)
+        #expect(controller.isPointerOverInteractiveControl() == false)
+
+        // 3. Measured SwiftUI control slot rect updates child window position accurately.
+        let swiftUISlot = CGRect(x: 280, y: 60, width: 52, height: 22)
+        controller.updateControlSlotRect(swiftUISlot)
+        let expectedMeasuredAppKit = RecordingCueLayout.appKitRect(
+            fromSwiftUIRect: swiftUISlot,
+            parentHeight: RecordingCueLayout.parentPanelSize.height
+        )
+        #expect(child.frame == NSRect(
+            x: parent.frame.minX + expectedMeasuredAppKit.minX,
+            y: parent.frame.minY + expectedMeasuredAppKit.minY,
+            width: RecordingCueLayout.controlSlotWidth,
+            height: RecordingCueLayout.buttonSize
+        ))
+
+        // 4. Transition .finishAndCancel -> .cancelOnly shrinks child window to rightmost Cancel button ONLY
+        // so Finish region becomes click-through immediately and Cancel stays at exact same maxX!
+        let cancelMaxXBefore = child.frame.maxX
+        let cancelOnly = RecordingCueInteraction(
+            runID: runID,
+            controls: .cancelOnly,
+            onPressBegan: {},
+            onAction: { _ in }
+        )
+        controller.setInteraction(cancelOnly)
+        #expect(childCreated == 1)
+        #expect(child.frame.width == RecordingCueLayout.buttonSize)
+        #expect(child.frame.maxX == cancelMaxXBefore)
+        // Pointer over former Finish spot is now outside child window -> false!
+        pointer = NSPoint(x: expectedFullFrame.minX + 4, y: child.frame.midY)
+        #expect(controller.isPointerOverInteractiveControl() == false)
+        // Pointer over Cancel spot is inside -> true!
+        pointer = NSPoint(x: child.frame.midX, y: child.frame.midY)
+        #expect(controller.isPointerOverInteractiveControl() == true)
+
+        // 5. Synchronous revocation on .success / .error / .hidden / setInteraction(nil) detaches & disables immediately!
+        controller.apply(.success)
+        #expect(child.ignoresMouseEvents == true)
+        #expect(child.isVisible == false)
+        #expect(parent.attachedChildren.isEmpty)
+        #expect(model.interaction == nil)
+        #expect(controller.isPointerOverInteractiveControl() == false)
+
+        // Setting interaction during .success / .error / .hidden is ignored cleanly.
+        controller.setInteraction(finishAndCancel)
+        #expect(child.isVisible == false)
+        #expect(model.interaction == nil)
+
+        controller.apply(.error("Failed"))
+        controller.setInteraction(cancelOnly)
+        #expect(child.isVisible == false)
+
+        controller.apply(.processing)
+        controller.setInteraction(cancelOnly)
+        #expect(child.isVisible == true)
+        #expect(child.ignoresMouseEvents == false)
+
+        // Applying .hidden revokes child synchronously (never waiting for 250 ms fade-out task!).
+        controller.apply(.hidden)
+        #expect(child.ignoresMouseEvents == true)
+        #expect(child.isVisible == false)
+        #expect(parent.attachedChildren.isEmpty)
+
+        // Default panel factories produce properly configured non-activating panels offscreen.
+        let defaultParent = RecordingCueController.defaultParentPanel(model: model)
+        #expect(defaultParent.ignoresMouseEvents == true)
+        #expect(defaultParent.canBecomeKey == false)
+        #expect(defaultParent.contentView is NSHostingView<AnyView> || defaultParent.contentView != nil)
+
+        let defaultChild = RecordingCueController.defaultControlPanel(model: model, frame: expectedFullFrame)
+        #expect(defaultChild.ignoresMouseEvents == false)
+        #expect(defaultChild.becomesKeyOnlyIfNeeded == true)
+        #expect(defaultChild.canBecomeKey == false)
+        #expect(defaultChild.contentView is FirstMouseHostingView<RecordingCueControlsOverlayView>)
+    }
+
+    @Test func firstMouseButtonAndHostingViewHandlePressDragCancelAndInvalidationOffscreen() throws {
+        let model = RecordingCueModel()
+        let runID = UUID()
+        var pressBeganCount = 0
+        var triggeredActions: [RecordingCueAction] = []
+        model.phase = .recording(caption: nil)
+        model.interaction = RecordingCueInteraction(
+            runID: runID,
+            controls: .finishAndCancel,
+            onPressBegan: { pressBeganCount += 1 },
+            onAction: { triggeredActions.append($0) }
+        )
+
+        // Host overlay view in FirstMouseHostingView and lay out offscreen to exercise NSViewRepresentable.
+        let hostingView = FirstMouseHostingView(rootView: RecordingCueControlsOverlayView(model: model))
+        #expect(hostingView.acceptsFirstMouse(for: nil) == true)
+        #expect(hostingView.mouseDownCanMoveWindow == false)
+        hostingView.frame = NSRect(x: 0, y: 0, width: RecordingCueLayout.controlSlotWidth, height: RecordingCueLayout.buttonSize)
+        hostingView.layoutSubtreeIfNeeded()
+
+        func findButtons(in view: NSView) -> [FirstMouseButton] {
+            var found: [FirstMouseButton] = []
+            if let button = view as? FirstMouseButton { found.append(button) }
+            for subview in view.subviews { found.append(contentsOf: findButtons(in: subview)) }
+            return found
+        }
+
+        let hostedButtons = findButtons(in: hostingView)
+        #expect(hostedButtons.count == 2)
+        #expect(Set(hostedButtons.compactMap { $0.accessibilityLabel() }) == [
+            "Finish recording and deliver",
+            "Cancel and discard recording",
+        ])
+
+        // Update model to .processing + .cancelOnly and re-layout to exercise updateNSView.
+        model.phase = .processing
+        model.interaction = RecordingCueInteraction(
+            runID: runID,
+            controls: .cancelOnly,
+            onPressBegan: { pressBeganCount += 1 },
+            onAction: { triggeredActions.append($0) }
+        )
+        hostingView.rootView = RecordingCueControlsOverlayView(model: model)
+        hostingView.layoutSubtreeIfNeeded()
+        let updatedButtons = findButtons(in: hostingView)
+        #expect(updatedButtons.count == 1)
+        #expect(updatedButtons[0].accessibilityLabel() == "Cancel processing")
+
+        // Direct FirstMouseButton state machine testing inside an offscreen window.
+        let button = FirstMouseButton(frame: NSRect(x: 0, y: 0, width: 22, height: 22))
+        #expect(button.acceptsFirstMouse(for: nil) == true)
+        #expect(button.acceptsFirstResponder == false)
+        #expect(button.needsPanelToBecomeKey == false)
+        #expect(button.mouseDownCanMoveWindow == false)
+        #expect(button.isBordered == false)
+        #expect(button.bezelStyle == .regularSquare)
+        #expect(button.imagePosition == .imageOnly)
+        #expect(button.wantsLayer == true)
+        #expect(button.layer?.cornerRadius == 11)
+        #expect(button.layer?.masksToBounds == true)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 60, height: 60),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView?.addSubview(button)
+
+        func mouseEvent(_ type: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(
+                with: type,
+                location: point,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: 1
+            ))
+        }
+
+        // Nil binding ignores mouse events.
+        button.mouseDown(with: try mouseEvent(.leftMouseDown, at: NSPoint(x: 11, y: 11)))
+        button.mouseUp(with: try mouseEvent(.leftMouseUp, at: NSPoint(x: 11, y: 11)))
+        #expect(pressBeganCount == 0)
+        #expect(triggeredActions.isEmpty)
+
+        // Configure Finish binding: press + inside release fires once.
+        let finishBinding = FirstMouseButton.Binding(
+            runID: runID,
+            action: .finish,
+            onPressBegan: { pressBeganCount += 1 },
+            onAction: { triggeredActions.append($0) }
+        )
+        button.configure(binding: finishBinding, symbolName: "checkmark", accessibilityLabel: "Finish", toolTip: "Finish")
+        #expect(button.image != nil)
+        #expect(button.contentTintColor == .white)
+        #expect(button.toolTip == "Finish")
+        #expect(button.accessibilityLabel() == "Finish")
+
+        button.mouseDown(with: try mouseEvent(.leftMouseDown, at: NSPoint(x: 11, y: 11)))
+        #expect(pressBeganCount == 1)
+        #expect(button.isHighlighted == true)
+        button.mouseUp(with: try mouseEvent(.leftMouseUp, at: NSPoint(x: 11, y: 11)))
+        #expect(button.isHighlighted == false)
+        #expect(triggeredActions == [.finish])
+
+        // Drag outside + release outside cancels without firing action.
+        button.mouseDown(with: try mouseEvent(.leftMouseDown, at: NSPoint(x: 11, y: 11)))
+        #expect(pressBeganCount == 2)
+        button.mouseDragged(with: try mouseEvent(.leftMouseDragged, at: NSPoint(x: 50, y: 50)))
+        #expect(button.isHighlighted == false)
+        button.mouseUp(with: try mouseEvent(.leftMouseUp, at: NSPoint(x: 50, y: 50)))
+        #expect(triggeredActions == [.finish])
+
+        // Drag outside then back inside + release fires action.
+        button.mouseDown(with: try mouseEvent(.leftMouseDown, at: NSPoint(x: 11, y: 11)))
+        button.mouseDragged(with: try mouseEvent(.leftMouseDragged, at: NSPoint(x: 50, y: 50)))
+        #expect(button.isHighlighted == false)
+        button.mouseDragged(with: try mouseEvent(.leftMouseDragged, at: NSPoint(x: 11, y: 11)))
+        #expect(button.isHighlighted == true)
+        button.mouseUp(with: try mouseEvent(.leftMouseUp, at: NSPoint(x: 11, y: 11)))
+        #expect(triggeredActions == [.finish, .finish])
+
+        // Mid-press invalidation (new runID or nil binding) clears pending press so mouseUp is inert.
+        button.mouseDown(with: try mouseEvent(.leftMouseDown, at: NSPoint(x: 11, y: 11)))
+        #expect(button.isHighlighted == true)
+        button.configure(binding: nil, symbolName: "checkmark", accessibilityLabel: "Finish", toolTip: "Finish")
+        #expect(button.isHighlighted == false)
+        button.mouseUp(with: try mouseEvent(.leftMouseUp, at: NSPoint(x: 11, y: 11)))
+        #expect(triggeredActions == [.finish, .finish])
+
+        // RecordingCueModel.triggerAccessibilityAction respects controls policy.
+        model.interaction = RecordingCueInteraction(
+            runID: runID,
+            controls: .cancelOnly,
+            onPressBegan: {},
+            onAction: { triggeredActions.append($0) }
+        )
+        model.triggerAccessibilityAction(.finish)
+        #expect(triggeredActions == [.finish, .finish])
+        model.triggerAccessibilityAction(.cancel)
+        #expect(triggeredActions == [.finish, .finish, .cancel])
+        model.interaction = RecordingCueInteraction(
+            runID: runID,
+            controls: .finishAndCancel,
+            onPressBegan: {},
+            onAction: { triggeredActions.append($0) }
+        )
+        model.triggerAccessibilityAction(.finish)
+        #expect(triggeredActions == [.finish, .finish, .cancel, .finish])
+    }
+}
+
+@MainActor
+private final class OffscreenRecordingCuePanel: RecordingCuePanel {
+    private(set) var attachedChildren: [NSWindow] = []
+    private weak var fakeParent: NSWindow?
+    private var orderedVisible = false
+
+    override var isVisible: Bool { orderedVisible }
+    override var parent: NSWindow? {
+        get { fakeParent }
+        set { fakeParent = newValue }
+    }
+
+    override func orderFrontRegardless() {
+        orderedVisible = true
+    }
+
+    override func orderOut(_ sender: Any?) {
+        orderedVisible = false
+    }
+
+    override func addChildWindow(_ childWin: NSWindow, ordered place: NSWindow.OrderingMode) {
+        if let child = childWin as? OffscreenRecordingCuePanel {
+            child.fakeParent = self
+            child.orderedVisible = true
+        }
+        if attachedChildren.contains(where: { $0 === childWin }) == false {
+            attachedChildren.append(childWin)
+        }
+    }
+
+    override func removeChildWindow(_ childWin: NSWindow) {
+        if let child = childWin as? OffscreenRecordingCuePanel {
+            child.fakeParent = nil
+        }
+        attachedChildren.removeAll { $0 === childWin }
+    }
 }
 
 @MainActor

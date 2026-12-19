@@ -259,6 +259,16 @@ struct DictationSettingsPane: View {
             }
             .padding(.leading, 20)
             .disabled(settings.showRecordingCue == false)
+
+            LabeledContent {
+                Toggle("Show Finish and Cancel on the recording wave", isOn: $settings.interactiveRecordingCue)
+                    .labelsHidden()
+            } label: {
+                Text("Show Finish and Cancel on the recording wave")
+                Text("On this Mac. Cancel discards immediately, even on long recordings.")
+            }
+            .padding(.leading, 20)
+            .disabled(settings.showRecordingCue == false)
         }
     }
 

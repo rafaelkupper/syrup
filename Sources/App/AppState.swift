@@ -495,11 +495,22 @@ final class AppState {
         recordingCue.setInteraction(RecordingCueInteraction(
             runID: runID,
             controls: controls,
-            onPressBegan: {},
+            onPressBegan: { [weak self] in
+                self?.handleRecordingCuePressBegan(runID: runID)
+            },
             onAction: { [weak self] action in
                 self?.performCueAction(action, runID: runID)
             }
         ))
+    }
+
+    func handleRecordingCuePressBegan(runID: UUID) {
+        guard activeRun?.id == runID else { return }
+        hotkeyController?.notifyCueControlPressBegan()
+    }
+
+    func isPointerOverInteractiveRecordingCueControl() -> Bool {
+        recordingCue?.isPointerOverInteractiveControl() ?? false
     }
 
     func performCueAction(_ action: RecordingCueAction, runID: UUID) {
@@ -508,9 +519,11 @@ final class AppState {
         switch action {
         case .finish:
             guard controls.allowsFinish else { return }
+            hotkeyController?.retireModifierGestureForCueAction()
             perform(command(for: .finishRecording), stopReason: .cue)
         case .cancel:
             guard controls.allowsCancel else { return }
+            hotkeyController?.retireModifierGestureForCueAction()
             cancelRequested()
         }
     }

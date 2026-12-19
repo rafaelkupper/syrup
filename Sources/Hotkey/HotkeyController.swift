@@ -81,6 +81,8 @@ final class HotkeyController {
     private var fnStartedToggleRun = false
     /// The first tap of a possible double-tap landed while nothing was running.
     private var isFnDoubleTapArmed = false
+    /// Arbitrates left-clicks on interactive recording cue buttons while Right ⌘ / Right ⌥ is held.
+    private var cueClickArbitrator = CueLeftClickArbitrator()
 
     init(
         appState: AppState,
@@ -95,6 +97,9 @@ final class HotkeyController {
 
         fnKeyMonitor.onEvent = { [weak self] event in
             self?.handleFnKey(event)
+        }
+        fnKeyMonitor.shouldIgnoreLeftMouseForPoll = { [weak self] leftDownCount in
+            self?.shouldIgnoreLeftMouse(leftDownCount: leftDownCount) ?? false
         }
 
         registration.onKeyDown(for: .dictate) { [weak self] in
@@ -210,6 +215,43 @@ final class HotkeyController {
         appState?.triggerReleased(workflowID: id)
     }
 
+    private var delayedModifierOwnsCapturingRun: Bool {
+        guard isDelayedHoldTrigger,
+              fnStartedRun,
+              let appState,
+              appState.pipelineState == .recording,
+              appState.activeRun?.recordingPhase == .capturing
+        else { return false }
+        return true
+    }
+
+    private func shouldIgnoreLeftMouse(leftDownCount: UInt32) -> Bool {
+        cueClickArbitrator.shouldIgnoreLeftMouse(
+            ownsCapturingRun: delayedModifierOwnsCapturingRun,
+            leftDownCount: leftDownCount,
+            isPointerOverControl: { [weak appState] in
+                appState?.isPointerOverInteractiveRecordingCueControl() ?? false
+            }
+        )
+    }
+
+    /// Claims the current HID left-mouse-down count when AppKit `mouseDown` lands on an
+    /// interactive recording cue control during a Right ⌘ / Right ⌥ hold.
+    func notifyCueControlPressBegan() {
+        guard delayedModifierOwnsCapturingRun else { return }
+        cueClickArbitrator.claimClick(leftDownCount: fnKeyMonitor.currentLeftMouseDownCount())
+    }
+
+    /// Retires modifier ownership when Finish or Cancel is triggered from the interactive cue,
+    /// suppressing any still-held physical modifier until physical up without cancelling the run.
+    func retireModifierGestureForCueAction() {
+        fnKeyMonitor.suppressCurrentPress()
+        fnStartedRun = false
+        isFnLatched = false
+        fnStartedToggleRun = false
+        isFnDoubleTapArmed = false
+    }
+
     private func suppressModifierForCarbonShortcut() {
         fnKeyMonitor.suppressCurrentPress()
         isFnDoubleTapArmed = false
@@ -314,6 +356,7 @@ final class HotkeyController {
             guard appState.resolvedWorkflow().workflow.input == .voice else { return }
             isFnDoubleTapArmed = false
             fnStartedRun = true
+            cueClickArbitrator.seed(leftDownCount: fnKeyMonitor.currentLeftMouseDownCount())
             appState.triggerPressed(runMode: .hold, preQualifiedModifierHold: true)
         case .released(let heldFor, let completesDoubleTap):
             if fnStartedRun {

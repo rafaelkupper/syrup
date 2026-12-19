@@ -98,7 +98,7 @@ struct FnShortcutModel: StateMachineModel {
 
     enum Action: String, Hashable, CaseIterable, CustomStringConvertible {
         case fnDown, fnDownWithModifier, fnUp, keyWhileFnDown, tick
-        case dictatePress, dictateRelease, escape
+        case dictatePress, dictateRelease, escape, cueFinish, cueCancel
         case fnOptionOn, fnOptionOff, pause, resume, focusSyrupField, leaveSyrupField
         case runFinishes, runFails, errorClears, durationLimit
 
@@ -154,6 +154,14 @@ private struct FnTransition {
         case .escape:
             guard state.escapeAvailable else { return false }
             cancelRequested()
+        case .cueFinish:
+            guard state.app.isRecording else { return false }
+            retireModifierGestureForCueAction()
+            setApp(.busy)
+        case .cueCancel:
+            guard state.app.isRecording || state.app == .busy else { return false }
+            retireModifierGestureForCueAction()
+            setApp(.idle)
         case .fnOptionOn, .fnOptionOff:
             guard state.fnEnabled != (action == .fnOptionOn) else { return false }
             let wasRunning = state.monitorRunning
@@ -253,6 +261,22 @@ private struct FnTransition {
     }
 
     // MARK: - HotkeyController
+
+    private mutating func retireModifierGestureForCueAction() {
+        state.tapAge = nil
+        switch state.gesture {
+        case .active:
+            state.gesture = .ignoring
+        case .up:
+            if state.fnHeld { state.gesture = .ignoring }
+        case .ignoring:
+            break
+        }
+        state.fnStartedRun = false
+        setLatched(false)
+        state.fnStartedToggleRun = false
+        state.armed = false
+    }
 
     private mutating func suppressModifierForCarbonShortcut() {
         state.tapAge = nil

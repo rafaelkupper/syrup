@@ -1339,6 +1339,264 @@ struct ModifierTriggerControllerTests {
 
         await h.tearDown()
     }
+
+    @Test func modifierTriggerHardwareIgnoreLeftMouseFiltersOnlyLeftClicks() {
+        let sample = ModifierTriggerHardware.sample(
+            for: .rightCommand,
+            isKeyDown: { $0 == CGKeyCode(kVK_RightCommand) },
+            flags: { .maskCommand },
+            isButtonDown: { $0 == .left },
+            secondsSince: { $0 == .leftMouseDown ? 0.01 : 100 },
+            uptime: { 5.0 },
+            ignoreLeftMouse: true
+        )
+        #expect(sample.isFnDown == true)
+        #expect(sample.hasOtherModifiers == false)
+        #expect(sample.secondsSinceKeyDown == 100)
+
+        // Keyboard chord, opposite Command, and right/center mouse still trigger interference even when ignoreLeftMouse == true!
+        let withKeyDown = ModifierTriggerHardware.sample(
+            for: .rightCommand,
+            isKeyDown: { $0 == CGKeyCode(kVK_RightCommand) },
+            flags: { .maskCommand },
+            isButtonDown: { $0 == .left },
+            secondsSince: { $0 == .keyDown ? 0.02 : 100 },
+            uptime: { 5.0 },
+            ignoreLeftMouse: true
+        )
+        #expect(withKeyDown.secondsSinceKeyDown == 0.02)
+
+        let withRightButton = ModifierTriggerHardware.sample(
+            for: .rightCommand,
+            isKeyDown: { $0 == CGKeyCode(kVK_RightCommand) },
+            flags: { .maskCommand },
+            isButtonDown: { $0 == .right },
+            secondsSince: { $0 == .rightMouseDown ? 0.03 : 100 },
+            uptime: { 5.0 },
+            ignoreLeftMouse: true
+        )
+        #expect(withRightButton.hasOtherModifiers == true)
+        #expect(withRightButton.secondsSinceKeyDown == 0.03)
+
+        let withCenterButton = ModifierTriggerHardware.sample(
+            for: .rightOption,
+            isKeyDown: { $0 == CGKeyCode(kVK_RightOption) },
+            flags: { .maskAlternate },
+            isButtonDown: { $0 == .center },
+            secondsSince: { $0 == .otherMouseDown ? 0.04 : 100 },
+            uptime: { 5.0 },
+            ignoreLeftMouse: true
+        )
+        #expect(withCenterButton.hasOtherModifiers == true)
+        #expect(withCenterButton.secondsSinceKeyDown == 0.04)
+
+        let withOpposite = ModifierTriggerHardware.sample(
+            for: .rightCommand,
+            isKeyDown: { $0 == CGKeyCode(kVK_RightCommand) || $0 == CGKeyCode(kVK_Command) },
+            flags: { .maskCommand },
+            isButtonDown: { $0 == .left },
+            secondsSince: { _ in 100 },
+            uptime: { 5.0 },
+            ignoreLeftMouse: true
+        )
+        #expect(withOpposite.hasOtherModifiers == true)
+    }
+
+    @Test func rightModifierCueClickArbitrationHandlesBothOrderingsDragOffUnclaimedAndRetirement() async throws {
+        // Test Ordering A (mouseDown claims before poll), Ordering B (poll defers 1 tick, then mouseDown claims),
+        // Ordering B unclaimed (poll defers 1 tick, next poll cancels), drag-off + release without cancel,
+        // outside click still cancels, and Finish retires still-held Right ⌘ cleanly!
+        let settings = makeTestSettings()
+        settings.modifierTrigger = .rightCommand
+        settings.hotkeyMode = .hold
+        settings.showRecordingCue = true
+        settings.interactiveRecordingCue = true
+        let cue = PointerSpyRecordingCue()
+        let recorder = LevelRecorder()
+        let pasteboard = SpyPasteboard()
+
+        var time: TimeInterval = 0
+        var rightCmdDown = false
+        var leftButtonDown = false
+        var leftDownCount: UInt32 = 10
+        var lastLeftDownAt: TimeInterval = -100
+        var lastKeyDownAt: TimeInterval = -100
+
+        let monitor = FnKeyMonitor(
+            trigger: .rightCommand,
+            sample: { trigger, ignoreLeftMouse in
+                ModifierTriggerHardware.sample(
+                    for: trigger,
+                    isKeyDown: { $0 == CGKeyCode(kVK_RightCommand) && rightCmdDown },
+                    flags: { rightCmdDown ? .maskCommand : [] },
+                    isButtonDown: { $0 == .left && leftButtonDown },
+                    secondsSince: { eventType in
+                        switch eventType {
+                        case .leftMouseDown: time - lastLeftDownAt
+                        case .keyDown: time - lastKeyDownAt
+                        default: 100
+                        }
+                    },
+                    uptime: { time },
+                    ignoreLeftMouse: ignoreLeftMouse
+                )
+            },
+            leftMouseDownCount: { leftDownCount }
+        )
+        defer { monitor.stop() }
+
+        let state = AppState.fixture(
+            settings: settings,
+            audioRecorder: recorder,
+            transcriber: FakeTranscriber(.success("spoken words")),
+            transformer: FakeTextTransformer(.success("Spoken words.")),
+            pasteboard: pasteboard,
+            maximumRecordingDurationNanoseconds: 0,
+            recordingClock: FastForwardClock(),
+            recordingCue: cue
+        )
+        let registration = RegistrationSpy()
+        let controller = HotkeyController(
+            appState: state,
+            registration: registration,
+            fnKeyMonitor: monitor,
+            isTypingInSyrup: { false }
+        )
+        state.install(controller)
+
+        var expectedStarts = 0
+        func startRightCommandHold(at startTime: TimeInterval) async {
+            expectedStarts += 1
+            rightCmdDown = true
+            leftButtonDown = false
+            time = startTime
+            monitor.poll()
+            time = startTime + 0.35
+            monitor.poll()
+            await eventually { state.pipelineState == .recording && recorder.startCount == expectedStarts }
+        }
+
+        // 1. Ordering A: AppKit mouseDown claims click BEFORE poll; Finish delivers and retires still-held Right ⌘!
+        await startRightCommandHold(at: 1.0)
+        leftDownCount += 1
+        leftButtonDown = true
+        lastLeftDownAt = 1.45
+        try #require(cue.latestInteraction).onPressBegan() // AppKit mouseDown first
+        time = 1.48
+        monitor.poll() // Must NOT emit .combined!
+        #expect(state.pipelineState == .recording)
+
+        // Release inside Finish while Right ⌘ is STILL physically held down.
+        leftButtonDown = false
+        try #require(cue.latestInteraction).onAction(.finish)
+        await eventually { state.pipelineState == .idle && pasteboard.writes == ["Spoken words."] }
+
+        // Polling while Right ⌘ is still held (and releasing it) must not misfire or cancel anything.
+        time = 1.60
+        monitor.poll()
+        rightCmdDown = false
+        time = 1.70
+        monitor.poll()
+        #expect(state.pipelineState == .idle)
+
+        // 2. Ordering B (claimed): poll sees new click while pointer is over cue, defers 1 poll,
+        //    then AppKit mouseDown claims it, then user DRAGS OFF and releases -> recording survives and finishes on Right ⌘ up!
+        await startRightCommandHold(at: 3.0)
+        cue.pointerOverControl = true
+        leftDownCount += 1
+        leftButtonDown = true
+        lastLeftDownAt = 3.45
+        time = 3.46
+        monitor.poll() // Poll arrives BEFORE AppKit mouseDown -> deferred 1 poll!
+        #expect(state.pipelineState == .recording)
+
+        try #require(cue.latestInteraction).onPressBegan() // AppKit mouseDown arrives and claims!
+        time = 3.49
+        monitor.poll()
+        #expect(state.pipelineState == .recording)
+
+        // User drags off and releases mouse without firing action -> keeps recording cleanly!
+        cue.pointerOverControl = false
+        leftButtonDown = false
+        time = 3.55
+        monitor.poll()
+        #expect(state.pipelineState == .recording)
+
+        // Normal Right ⌘ release finishes dictation cleanly!
+        recorder.yield(dBFS: -60)
+        await eventually { state.activeRun?.lastBufferWasQuiet == true }
+        rightCmdDown = false
+        time = 3.60
+        monitor.poll()
+        await eventually { state.pipelineState == .idle && pasteboard.writes.count == 2 }
+
+        // 3. Ordering B (UNCLAIMED): poll defers 1 poll while pointer is over cue, AppKit NEVER claims -> next poll cancels via .combined!
+        await startRightCommandHold(at: 5.0)
+        cue.pointerOverControl = true
+        leftDownCount += 1
+        leftButtonDown = true
+        lastLeftDownAt = 5.45
+        time = 5.46
+        monitor.poll() // Grace poll 1
+        #expect(state.pipelineState == .recording)
+        time = 5.49
+        monitor.poll() // Unclaimed on poll 2 -> normal .combined cancels recording!
+        #expect(state.pipelineState == .idle)
+        leftButtonDown = false
+        rightCmdDown = false
+        time = 5.55
+        monitor.poll()
+        await state.waitForPendingWork()
+
+        // 4. Outside click (pointerOverControl == false) cancels immediately on first poll!
+        await startRightCommandHold(at: 7.0)
+        cue.pointerOverControl = false
+        leftDownCount += 1
+        leftButtonDown = true
+        lastLeftDownAt = 7.45
+        time = 7.46
+        monitor.poll()
+        #expect(state.pipelineState == .idle)
+        leftButtonDown = false
+        rightCmdDown = false
+        time = 7.55
+        monitor.poll()
+        await state.waitForPendingWork()
+
+        // 5. Even during a claimed cue click, a keyboard chord (Right ⌘ + C) STILL cancels!
+        await startRightCommandHold(at: 9.0)
+        leftDownCount += 1
+        leftButtonDown = true
+        lastLeftDownAt = 9.45
+        try #require(cue.latestInteraction).onPressBegan()
+        lastKeyDownAt = 9.47
+        time = 9.48
+        monitor.poll()
+        #expect(state.pipelineState == .idle)
+        leftButtonDown = false
+        rightCmdDown = false
+        time = 9.55
+        monitor.poll()
+        await state.waitForPendingWork()
+    }
+}
+
+@MainActor
+private final class PointerSpyRecordingCue: RecordingCuePresenting {
+    var pointerOverControl = false
+    private(set) var latestInteraction: RecordingCueInteraction?
+
+    func apply(_ state: RecordingCueState) {}
+    func updateLevel(_ level: Double) {}
+    func updateTranscript(_ text: String) {}
+
+    func setInteraction(_ interaction: RecordingCueInteraction?) {
+        latestInteraction = interaction
+    }
+
+    func isPointerOverInteractiveControl() -> Bool {
+        pointerOverControl
+    }
 }
 
 @MainActor

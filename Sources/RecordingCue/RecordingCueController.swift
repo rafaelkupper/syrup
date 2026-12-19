@@ -28,19 +28,60 @@ extension RecordingCuePresenting {
     func isPointerOverInteractiveControl() -> Bool { false }
 }
 
+/// Non-activating borderless floating panel used for both the click-through recording cue
+/// and its tightly sized interactive control child window. Never takes key or main focus.
+@MainActor
+class RecordingCuePanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    init(contentRect: NSRect, ignoresMouseEvents: Bool) {
+        super.init(
+            contentRect: contentRect,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        level = .statusBar
+        self.ignoresMouseEvents = ignoresMouseEvents
+        hidesOnDeactivate = false
+        isReleasedWhenClosed = false
+        isMovable = false
+        becomesKeyOnlyIfNeeded = ignoresMouseEvents == false
+        animationBehavior = .none
+        collectionBehavior = [
+            .canJoinAllSpaces,
+            .fullScreenAuxiliary,
+            .stationary,
+            .ignoresCycle,
+        ]
+    }
+}
+
 /// Owns the floating bottom-center cue: a borderless, click-through panel that
 /// joins every Space and mirrors the pipeline — live wave while recording, a
-/// breathing line while processing, then a success or error flash.
+/// breathing line while processing, then a success or error flash. When optional
+/// interactive controls are enabled, attaches a tightly sized non-activating child
+/// hit window solely over the trailing Finish/Cancel strip.
 @MainActor
 final class RecordingCueController: RecordingCuePresenting {
-    private static let panelSize = NSSize(width: 460, height: 92)
-    private static let bottomMargin: CGFloat = 24
     private static let fadeDuration: TimeInterval = 0.18
 
     let model: RecordingCueModel
     private let typewriterIntervalNanoseconds: UInt64
-    private var panel: NSPanel?
+    private let mouseLocation: @MainActor () -> NSPoint
+    private let visibleScreenFrame: @MainActor () -> NSRect?
+    private let makeParentPanelFactory: @MainActor (RecordingCueModel) -> RecordingCuePanel
+    private let makeControlPanelFactory: @MainActor (RecordingCueModel, NSRect) -> RecordingCuePanel
+
+    private(set) var panel: RecordingCuePanel?
+    private(set) var controlPanel: RecordingCuePanel?
     private var currentState: RecordingCueState = .hidden
+    private var activeInteraction: RecordingCueInteraction?
+    private var measuredControlSlotRect: NSRect?
     private var hideTask: Task<Void, Never>?
     private var typewriter = TranscriptTypewriter()
     private var typewriterGeneration = 0
@@ -48,10 +89,24 @@ final class RecordingCueController: RecordingCuePresenting {
 
     init(
         model: RecordingCueModel = RecordingCueModel(),
-        typewriterIntervalNanoseconds: UInt64 = 28_000_000
+        typewriterIntervalNanoseconds: UInt64 = 28_000_000,
+        mouseLocation: @escaping @MainActor () -> NSPoint = { NSEvent.mouseLocation },
+        visibleScreenFrame: @escaping @MainActor () -> NSRect? = {
+            (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+        },
+        makeParentPanel: @escaping @MainActor (RecordingCueModel) -> RecordingCuePanel = RecordingCueController.defaultParentPanel,
+        makeControlPanel: @escaping @MainActor (RecordingCueModel, NSRect) -> RecordingCuePanel = RecordingCueController.defaultControlPanel
     ) {
         self.model = model
         self.typewriterIntervalNanoseconds = typewriterIntervalNanoseconds
+        self.mouseLocation = mouseLocation
+        self.visibleScreenFrame = visibleScreenFrame
+        self.makeParentPanelFactory = makeParentPanel
+        self.makeControlPanelFactory = makeControlPanel
+
+        model.onControlSlotRectChanged = { [weak self] rect in
+            self?.updateControlSlotRect(rect)
+        }
     }
 
     func apply(_ state: RecordingCueState) {
@@ -61,6 +116,9 @@ final class RecordingCueController: RecordingCuePresenting {
 
         switch state {
         case .hidden:
+            activeInteraction = nil
+            measuredControlSlotRect = nil
+            detachControlPanel()
             typewriterGeneration += 1
             typewriterTask?.cancel()
             typewriterTask = nil
@@ -73,6 +131,7 @@ final class RecordingCueController: RecordingCuePresenting {
                 model.phase = .recording(caption: caption)
                 return
             }
+            measuredControlSlotRect = nil
             model.isOutputPreview = false
             model.level = 0
             model.transcript = ""
@@ -83,6 +142,9 @@ final class RecordingCueController: RecordingCuePresenting {
             model.recordingStartedAt = Date()
             model.phase = .recording(caption: caption)
             fadeIn(repositioning: previousState == .hidden)
+            if activeInteraction != nil {
+                syncControlPanel()
+            }
         case .processing:
             typewriterGeneration += 1
             typewriterTask?.cancel()
@@ -92,10 +154,19 @@ final class RecordingCueController: RecordingCuePresenting {
             model.isOutputPreview = false
             model.phase = .processing
             fadeIn(repositioning: previousState == .hidden)
+            if activeInteraction != nil {
+                syncControlPanel()
+            }
         case .success:
+            activeInteraction = nil
+            measuredControlSlotRect = nil
+            detachControlPanel()
             model.phase = .success
             fadeIn(repositioning: previousState == .hidden)
         case .error(let message):
+            activeInteraction = nil
+            measuredControlSlotRect = nil
+            detachControlPanel()
             model.phase = .error(message)
             fadeIn(repositioning: previousState == .hidden)
         }
@@ -124,6 +195,84 @@ final class RecordingCueController: RecordingCuePresenting {
         model.confirmsCancel = isPending
     }
 
+    func setInteraction(_ interaction: RecordingCueInteraction?) {
+        guard let interaction,
+              interaction.controls != .none,
+              Self.isInteractiveState(currentState)
+        else {
+            activeInteraction = nil
+            detachControlPanel()
+            return
+        }
+        activeInteraction = interaction
+        model.interaction = interaction
+        syncControlPanel()
+    }
+
+    func isPointerOverInteractiveControl() -> Bool {
+        guard let controlPanel,
+              controlPanel.isVisible,
+              controlPanel.ignoresMouseEvents == false
+        else {
+            return false
+        }
+        return controlPanel.frame.contains(mouseLocation())
+    }
+
+    func updateControlSlotRect(_ swiftUIRect: CGRect) {
+        guard swiftUIRect.width > 0, swiftUIRect.height > 0 else { return }
+        let converted = RecordingCueLayout.appKitRect(
+            fromSwiftUIRect: swiftUIRect,
+            parentHeight: RecordingCueLayout.parentPanelSize.height
+        )
+        guard converted != measuredControlSlotRect else { return }
+        measuredControlSlotRect = converted
+        if activeInteraction != nil {
+            syncControlPanel()
+        }
+    }
+
+    private static func isInteractiveState(_ state: RecordingCueState) -> Bool {
+        switch state {
+        case .recording, .processing:
+            true
+        case .hidden, .success, .error:
+            false
+        }
+    }
+
+    private func syncControlPanel() {
+        guard let interaction = activeInteraction,
+              let panel,
+              let controlFrame = RecordingCueLayout.controlWindowFrame(
+                  parentFrame: panel.frame,
+                  controls: interaction.controls,
+                  slotRectInParent: measuredControlSlotRect
+              )
+        else {
+            detachControlPanel()
+            return
+        }
+
+        let child = controlPanel ?? makeControlPanelFactory(model, controlFrame)
+        controlPanel = child
+        child.setFrame(controlFrame, display: true)
+        child.ignoresMouseEvents = false
+        if child.parent !== panel {
+            panel.addChildWindow(child, ordered: .above)
+        }
+    }
+
+    private func detachControlPanel() {
+        model.interaction = nil
+        guard let controlPanel else { return }
+        controlPanel.ignoresMouseEvents = true
+        if let panel, controlPanel.parent === panel {
+            panel.removeChildWindow(controlPanel)
+        }
+        controlPanel.orderOut(nil)
+    }
+
     private func startTypewriterIfNeeded() {
         guard typewriterTask == nil else { return }
 
@@ -144,7 +293,7 @@ final class RecordingCueController: RecordingCuePresenting {
         hideTask?.cancel()
         hideTask = nil
 
-        let panel = panel ?? makePanel()
+        let panel = panel ?? makeParentPanelFactory(model)
         self.panel = panel
         if repositioning {
             position(panel)
@@ -172,46 +321,37 @@ final class RecordingCueController: RecordingCuePresenting {
         }
     }
 
-    private func makePanel() -> NSPanel {
-        let panel = NSPanel(
-            contentRect: NSRect(origin: .zero, size: Self.panelSize),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
+    static func defaultParentPanel(model: RecordingCueModel) -> RecordingCuePanel {
+        let panel = RecordingCuePanel(
+            contentRect: NSRect(origin: .zero, size: RecordingCueLayout.parentPanelSize),
+            ignoresMouseEvents: true
         )
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = false
-        panel.level = .statusBar
-        panel.ignoresMouseEvents = true
-        panel.hidesOnDeactivate = false
-        panel.isReleasedWhenClosed = false
-        panel.animationBehavior = .none
-        panel.collectionBehavior = [
-            .canJoinAllSpaces,
-            .fullScreenAuxiliary,
-            .stationary,
-            .ignoresCycle,
-        ]
-
         let hostingView = NSHostingView(
             rootView: RecordingCueView(model: model)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .coordinateSpace(name: "recordingCuePanel")
         )
-        hostingView.frame = NSRect(origin: .zero, size: Self.panelSize)
         hostingView.autoresizingMask = [.width, .height]
         panel.contentView = hostingView
         return panel
     }
 
-    private func position(_ panel: NSPanel) {
-        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+    static func defaultControlPanel(model: RecordingCueModel, frame: NSRect) -> RecordingCuePanel {
+        let panel = RecordingCuePanel(contentRect: frame, ignoresMouseEvents: false)
+        let hostingView = FirstMouseHostingView(rootView: RecordingCueControlsOverlayView(model: model))
+        hostingView.autoresizingMask = [.width, .height]
+        panel.contentView = hostingView
+        return panel
+    }
 
-        let visibleFrame = screen.visibleFrame
+    private func position(_ panel: RecordingCuePanel) {
+        guard let visibleFrame = visibleScreenFrame() else { return }
+
+        let size = RecordingCueLayout.parentPanelSize
         let origin = NSPoint(
-            x: visibleFrame.midX - Self.panelSize.width / 2,
-            y: visibleFrame.minY + Self.bottomMargin
+            x: visibleFrame.midX - size.width / 2,
+            y: visibleFrame.minY + RecordingCueLayout.bottomMargin
         )
-        panel.setFrame(NSRect(origin: origin, size: Self.panelSize), display: true)
+        panel.setFrame(NSRect(origin: origin, size: size), display: true)
     }
 }

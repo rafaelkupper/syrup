@@ -95,6 +95,15 @@ struct FnShortcutModelTests {
                 return action == .fnUp && from.armed
             })
         }
+        checker.expect("cue Finish and cue Cancel retire modifier ownership without leaking flags", holdsOnEveryStep: { _, action, to in
+            guard action == .cueFinish || action == .cueCancel else { return true }
+            return to.fnStartedRun == false
+                && to.latched == false
+                && to.latchedMirror == false
+                && to.fnStartedToggleRun == false
+                && to.armed == false
+                && (to.fnHeld == false || to.gesture == .ignoring)
+        })
         if model.hotkeyMode != .toggle || model.isDelayedTrigger {
             // Finding F3 (2026-11-14, fixed 2026-11-15) + Right-⌘ toggle ownership:
             // never stop or cancel a recording the Carbon shortcut started.
