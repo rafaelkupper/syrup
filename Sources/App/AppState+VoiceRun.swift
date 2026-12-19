@@ -348,6 +348,7 @@ extension AppState {
     func recordingFailed(_ error: any Error, runID: UUID) {
         guard let run = activeRun, run.id == runID, run.deliveryCommitted == false else { return }
         if run.failure == nil { run.failure = error }
+        syncRecordingCueInteraction()
         run.cancelPauseTransformation()
         if pipelineState == .recording {
             audioRecorder.stop()
@@ -402,7 +403,7 @@ extension AppState {
             } else {
                 stopRecording(run)
             }
-        case (.releaseTail, .failure):
+        case (.releaseTail, .failure), (.releaseTail, .cue):
             stopRecording(run)
         case (.releaseTail, _), (.stopping, _):
             break
@@ -524,6 +525,7 @@ extension AppState {
 
     func stopRecording(_ run: PipelineRun) {
         run.recordingPhase = .stopping
+        syncRecordingCueInteraction()
         run.releaseTailDeadline?.cancel()
         run.resumeStopWaiter()
     }

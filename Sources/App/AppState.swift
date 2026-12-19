@@ -43,6 +43,7 @@ final class AppState {
         didSet {
             hotkeyController?.pipelineStateChanged()
             status.syncRecordingCue()
+            syncRecordingCueInteraction()
         }
     }
     enum ProcessingPhase { case transcribing, translating }
@@ -248,6 +249,13 @@ final class AppState {
         settings.onWorkflowListChanged = { [weak self] in
             self?.dismissWorkflowSwitcher()
         }
+        settings.onShowRecordingCueChanged = { [weak self] in
+            self?.status.syncRecordingCue()
+            self?.syncRecordingCueInteraction()
+        }
+        settings.onInteractiveRecordingCueChanged = { [weak self] in
+            self?.syncRecordingCueInteraction()
+        }
         history.onRecordsRemoved = { [weak results] removedIDs in
             results?.handleRecordsRemoved(removedIDs)
         }
@@ -450,6 +458,61 @@ final class AppState {
 
     func cancelRequested() {
         perform(command(for: .cancel))
+    }
+
+    var recordingCueControls: RecordingCueControls {
+        guard let run = activeRun else { return .none }
+        let phase: RecordingCuePhase = switch pipelineState {
+        case .recording:
+            .recording(caption: nil)
+        case .transcribing, .translating:
+            .processing
+        case .error(let message):
+            .error(message)
+        case .idle:
+            .hidden
+        }
+        let isCapturingOrTail = run.recordingPhase == .capturing || run.recordingPhase == .releaseTail
+        let isStoppingOrProcessing = run.recordingPhase == .stopping || phase == .processing
+        return RecordingCueControls.resolve(
+            showRecordingCue: settings.showRecordingCue,
+            interactiveRecordingCue: settings.interactiveRecordingCue,
+            phase: phase,
+            isCapturingOrTail: isCapturingOrTail,
+            isStoppingOrProcessing: isStoppingOrProcessing,
+            hasFailure: run.failure != nil,
+            deliveryCommitted: run.deliveryCommitted
+        )
+    }
+
+    func syncRecordingCueInteraction() {
+        guard let recordingCue else { return }
+        let controls = recordingCueControls
+        guard controls != .none, let runID = activeRun?.id else {
+            recordingCue.setInteraction(nil)
+            return
+        }
+        recordingCue.setInteraction(RecordingCueInteraction(
+            runID: runID,
+            controls: controls,
+            onPressBegan: {},
+            onAction: { [weak self] action in
+                self?.performCueAction(action, runID: runID)
+            }
+        ))
+    }
+
+    func performCueAction(_ action: RecordingCueAction, runID: UUID) {
+        guard activeRun?.id == runID else { return }
+        let controls = recordingCueControls
+        switch action {
+        case .finish:
+            guard controls.allowsFinish else { return }
+            perform(command(for: .finishRecording), stopReason: .cue)
+        case .cancel:
+            guard controls.allowsCancel else { return }
+            cancelRequested()
+        }
     }
 
     func escapePressed() {

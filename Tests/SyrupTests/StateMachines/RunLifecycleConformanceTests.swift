@@ -90,6 +90,7 @@ struct RunObservation: Equatable, CustomStringConvertible {
     var paused: Bool
     var flash: Bool
     var escapeEnabled: Bool
+    var cueControls: RecordingCueControls
     var transcriptionsInFlight: Int
     var transformsInFlight: Int
     var flashTimers: Int
@@ -139,6 +140,7 @@ final class RunLifecycleHarness {
     let metrics = SpyPipelineMetrics()
     let autoPaster = SpyAutoPaster(isTrusted: true)
     let registration = RegistrationSpy()
+    let cue = ConformanceRecordingCue()
     let history = HistoryStore(capacity: 1_000_000, storageDirectory: FileManager.default.temporaryDirectory
         .appending(path: testDomainName("RunLifecycleHistory")))
     var expectedEffects = RunLifecycleModel.Effects()
@@ -158,6 +160,8 @@ final class RunLifecycleHarness {
         settings.transformsOnPause = false
         settings.lowerOtherAudioWhileRecording = false
         settings.playSounds = true
+        settings.showRecordingCue = true
+        settings.interactiveRecordingCue = true
         let kind = WorkflowKind.translation(targetLanguage: "English", tonePreset: .neutral, customToneText: "")
         settings.workflowList = WorkflowList(workflows: [
             Workflow(id: UUID(), name: "Dictate", kind: kind, dictationLocaleID: "pt-BR", translationProvider: nil),
@@ -185,7 +189,8 @@ final class RunLifecycleHarness {
             recordingDurationSleeper: timers.sleeper(.duration),
             autoPasteDelayNanoseconds: 0,
             autoPasteSleeper: timers.sleeper(.pasteDelay),
-            recordingClock: clock
+            recordingClock: clock,
+            recordingCue: cue
         )
         state.installHotkeys(registration: registration)
     }
@@ -198,6 +203,10 @@ final class RunLifecycleHarness {
         case .revisionPress: state.revisionTriggerPressed()
         case .revisionRelease: state.revisionTriggerReleased()
         case .revisionMenu: state.performRevisionMenuAction()
+        case .cueFinish:
+            if let runID = state.activeRunID { state.performCueAction(.finish, runID: runID) }
+        case .cueCancel:
+            if let runID = state.activeRunID { state.performCueAction(.cancel, runID: runID) }
         case .escape: state.cancelRequested()
         case .pause: state.isHotkeyPaused = true
         case .resume: state.isHotkeyPaused = false
@@ -261,6 +270,7 @@ final class RunLifecycleHarness {
             paused: model.paused,
             flash: model.flash,
             escapeEnabled: model.escapeAvailable,
+            cueControls: model.cueControls,
             transcriptionsInFlight: (model.run?.transcriptPending == true ? 1 : 0) + model.staleTranscripts,
             transformsInFlight: (model.run?.transformPending == true ? 1 : 0) + model.staleTransforms,
             flashTimers: model.flash ? 1 : 0,
@@ -296,6 +306,7 @@ final class RunLifecycleHarness {
             paused: state.isHotkeyPaused,
             flash: state.status.isShowingSuccess,
             escapeEnabled: registration.enabled.contains(.cancelDictation),
+            cueControls: cue.latestInteraction?.controls ?? .none,
             transcriptionsInFlight: transcriber.inFlight,
             transformsInFlight: transformer.inFlight,
             flashTimers: timers.pending(.flash),
@@ -590,5 +601,18 @@ final class RegistrationSpy: HotkeyRegistering {
     func fireKeyUp(_ name: KeyboardShortcuts.Name) {
         guard enabled.contains(name) else { return }
         keyUpActions[name]?()
+    }
+}
+
+@MainActor
+final class ConformanceRecordingCue: RecordingCuePresenting {
+    private(set) var latestInteraction: RecordingCueInteraction?
+
+    func apply(_ state: RecordingCueState) {}
+    func updateLevel(_ level: Double) {}
+    func updateTranscript(_ text: String) {}
+
+    func setInteraction(_ interaction: RecordingCueInteraction?) {
+        latestInteraction = interaction
     }
 }

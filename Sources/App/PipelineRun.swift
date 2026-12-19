@@ -3,6 +3,7 @@ import Foundation
 enum RunStopReason: Equatable, Sendable {
     case hotkey
     case menu
+    case cue
     case durationLimit
     case failure
 }

@@ -84,6 +84,18 @@ struct RunLifecycleModel: StateMachineModel {
 
         var escapeAvailable: Bool { paused == false && pipeline.allowsCancelShortcut }
 
+        var cueControls: RecordingCueControls {
+            guard let run, run.failed == false, run.committed == false else { return .none }
+            switch pipeline {
+            case .recording:
+                return (run.phase == .capturing || run.phase == .releaseTail) ? .finishAndCancel : .cancelOnly
+            case .transcribing, .translating:
+                return .cancelOnly
+            case .idle, .error:
+                return .none
+            }
+        }
+
         var description: String {
             var parts = ["\(pipeline)"]
             if let run {
@@ -111,6 +123,8 @@ struct RunLifecycleModel: StateMachineModel {
         case revisionPress
         case revisionRelease
         case revisionMenu
+        case cueFinish
+        case cueCancel
         case escape
         case pause
         case resume
@@ -135,8 +149,8 @@ struct RunLifecycleModel: StateMachineModel {
         /// Something the person does, as opposed to time passing or work finishing.
         var isUserInput: Bool {
             switch self {
-            case .press, .release, .revisionPress, .revisionRelease, .revisionMenu, .escape, .pause, .resume,
-                 .copyLast, .copyResultAgain, .racedTranscript, .racedTransform:
+            case .press, .release, .revisionPress, .revisionRelease, .revisionMenu, .cueFinish, .cueCancel,
+                 .escape, .pause, .resume, .copyLast, .copyResultAgain, .racedTranscript, .racedTransform:
                 true
             default:
                 false
@@ -150,6 +164,8 @@ struct RunLifecycleModel: StateMachineModel {
             case .revisionPress: "press revise"
             case .revisionRelease: "release revise"
             case .revisionMenu: "menu revise"
+            case .cueFinish: "cue Finish"
+            case .cueCancel: "cue Cancel"
             case .escape: "Esc"
             case .pause: "pause shortcuts"
             case .resume: "resume shortcuts"
@@ -186,7 +202,7 @@ struct RunLifecycleModel: StateMachineModel {
     }
 
     static let allActions: [Action] = {
-        var actions: [Action] = [.revisionPress, .revisionRelease, .revisionMenu, .escape, .pause, .resume,
+        var actions: [Action] = [.revisionPress, .revisionRelease, .revisionMenu, .cueFinish, .cueCancel, .escape, .pause, .resume,
             .holdPasses, .tailDeadline, .durationLimit, .microphoneFails, .pasteDelayEnds, .flashEnds,
             .errorResetFires, .staleTranscript, .staleTransform,
             .transform(.failure), .transform(.output(clipboardWorks: true)), .transform(.output(clipboardWorks: false))]
@@ -237,6 +253,17 @@ private struct Transition {
         case .revisionMenu:
             // The menu is not a shortcut, so pausing shortcuts leaves it working.
             perform(command(for: .revisionMenu), reason: .menu)
+        case .cueFinish:
+            guard let run = state.run, state.pipeline == .recording,
+                  run.phase == .capturing || run.phase == .releaseTail,
+                  run.failed == false, run.committed == false
+            else { return false }
+            perform(command(for: .finishRecording), reason: .cue)
+        case .cueCancel:
+            guard let run = state.run, run.failed == false else { return false }
+            if run.committed == false {
+                cancelRequested()
+            }
         case .escape:
             guard state.escapeAvailable else { return false }
             cancelRequested()
@@ -471,7 +498,7 @@ private struct Transition {
             } else {
                 stopRecording()
             }
-        case (.releaseTail, .failure):
+        case (.releaseTail, .failure), (.releaseTail, .cue):
             stopRecording()
         case (.releaseTail, _), (.stopping, _):
             break

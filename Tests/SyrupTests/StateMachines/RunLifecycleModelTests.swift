@@ -70,6 +70,21 @@ struct RunLifecycleModelTests {
         checker.expect("Esc ends any run that has not committed", holdsOnEveryStep: { from, action, to in
             action != .escape || from.run?.committed == true || (to.run == nil && to.pipeline == .idle)
         })
+        checker.expect("cue Finish immediately stops capturing or release-tail recordings without short-hold discard", holdsOnEveryStep: { from, action, to in
+            guard action == .cueFinish else { return true }
+            return to.pipeline == .transcribing && to.run?.phase == .stopping && to.cueControls == .cancelOnly
+        })
+        checker.expect("cue Cancel never writes the clipboard or history", holdsOnEveryStep: { from, action, _ in
+            guard action == .cueCancel, let effects = model.step(from, action)?.effects else { return true }
+            return effects == Model.Effects()
+        })
+        checker.expect("cue Cancel ends any uncommitted run and is inert after commit", holdsOnEveryStep: { from, action, to in
+            guard action == .cueCancel else { return true }
+            if from.run?.committed == true {
+                return to == from
+            }
+            return to.run == nil && to.pipeline == .idle
+        })
         checker.expect("only the shortcut that started a recording stops it", holdsOnEveryStep: { from, action, to in
             guard from.pipeline == .recording, let run = from.run else { return true }
             let belongs: Bool? = switch action {

@@ -35,6 +35,7 @@ enum PipelineEvent: Equatable {
     case revisionPressed
     case revisionReleased
     case revisionMenu
+    case finishRecording
     case cancel
 }
 
@@ -114,6 +115,11 @@ enum PipelineTransitions {
                 return .ignore
             }
         case (.revisionPressed, _), (.revisionReleased, _), (.revisionMenu, _):
+            return .ignore
+
+        case (.finishRecording, .recording):
+            return run != nil ? .stopRecording : .ignore
+        case (.finishRecording, _):
             return .ignore
 
         case (.cancel, .idle):

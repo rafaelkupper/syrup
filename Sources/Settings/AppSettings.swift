@@ -29,6 +29,8 @@ final class AppSettings {
     @ObservationIgnored private let everydayWordChecker: @MainActor (String, String) -> Bool
     @ObservationIgnored private var isApplyingConfiguration = false
     @ObservationIgnored var onWorkflowListChanged: (() -> Void)?
+    @ObservationIgnored var onShowRecordingCueChanged: (() -> Void)?
+    @ObservationIgnored var onInteractiveRecordingCueChanged: (() -> Void)?
     /// The only way to change `persistHistory`.
     @ObservationIgnored private(set) lazy var privacyOptIns = PrivacyOptIns(settings: self)
 
@@ -240,6 +242,17 @@ final class AppSettings {
     var showRecordingCue: Bool {
         didSet {
             userDefaults.set(showRecordingCue, forKey: Self.showRecordingCueKey)
+            if showRecordingCue != oldValue {
+                onShowRecordingCueChanged?()
+            }
+        }
+    }
+    var interactiveRecordingCue: Bool {
+        didSet {
+            userDefaults.set(interactiveRecordingCue, forKey: Self.interactiveRecordingCueKey)
+            if interactiveRecordingCue != oldValue {
+                onInteractiveRecordingCueChanged?()
+            }
         }
     }
     var includeCommonTechTerms: Bool {
@@ -364,6 +377,10 @@ final class AppSettings {
             Self.storedInteger(forKey: Self.historyRetentionDaysKey, in: userDefaults) ?? 0
         )
         self.showRecordingCue = userDefaults.object(forKey: Self.showRecordingCueKey) as? Bool ?? true
+        self.interactiveRecordingCue = Self.storedStrictBool(
+            forKey: Self.interactiveRecordingCueKey,
+            in: userDefaults
+        ) ?? false
         self.includeCommonTechTerms = userDefaults.object(forKey: Self.includeCommonTechTermsKey) as? Bool ?? true
         self.showLiveTranscript = userDefaults.object(forKey: Self.showLiveTranscriptKey) as? Bool ?? true
         self.workflowList = Self.resolvedWorkflowList(in: userDefaults)
@@ -439,6 +456,7 @@ final class AppSettings {
     private static let historyCapacityKey = "historyCapacity"
     private static let historyRetentionDaysKey = "historyRetentionDays"
     private static let showRecordingCueKey = "showRecordingCue"
+    private static let interactiveRecordingCueKey = "interactiveRecordingCue"
     private static let includeCommonTechTermsKey = "includeCommonTechTerms"
     private static let showLiveTranscriptKey = "showLiveTranscript"
     private static let avoidBluetoothMicrophoneKey = "avoidBluetoothMicrophone"

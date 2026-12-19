@@ -118,6 +118,7 @@ struct ConfigurationTransferTests {
         source.keepsUsageStats = false
         source.speechModelIdleTimeout = .fifteenMinutes
         source.enhanceBatchAudio = true
+        source.interactiveRecordingCue = true
 
         let exportedData = try source.exportConfigurationData()
         let document = ConfigurationExportDocument(data: exportedData)
@@ -131,6 +132,7 @@ struct ConfigurationTransferTests {
         #expect(exportHasProfileCanary == false)
         #expect(exportedText.contains("speechModelIdleMinutes") == false)
         #expect(exportedText.contains("enhanceBatchAudio") == false)
+        #expect(exportedText.contains("interactiveRecordingCue") == false)
 
         let sourceDump = String(describing: sourceDefaults.dictionaryRepresentation())
         let defaultsHaveDefaultCanary = sourceDump.contains(defaultCanary)
@@ -156,6 +158,7 @@ struct ConfigurationTransferTests {
         target.keepsUsageStats = true
         target.speechModelIdleTimeout = .thirtyMinutes
         target.enhanceBatchAudio = false
+        target.interactiveRecordingCue = false
         let proposal = GlossaryProposal(id: UUID(), term: "KeepProposal", mishearings: ["kp"], confidence: 0.9, createdAt: .now)
         target.addGlossaryProposal(proposal)
         targetDefaults.set("done", forKey: "onboardingState")
@@ -227,6 +230,7 @@ struct ConfigurationTransferTests {
             #expect(instance.keepsUsageStats)
             #expect(instance.speechModelIdleTimeout == .thirtyMinutes)
             #expect(instance.enhanceBatchAudio == false)
+            #expect(instance.interactiveRecordingCue == false)
             #expect(instance.glossaryProposals.proposals == [proposal])
         }
         #expect(targetDefaults.string(forKey: "onboardingState") == "done")

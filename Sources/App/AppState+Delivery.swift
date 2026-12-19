@@ -142,6 +142,7 @@ extension AppState {
             outcome: .success
         )
         activeRun?.deliveryCommitted = true
+        syncRecordingCueInteraction()
     }
 
     /// Records a failed transformation once, in history and on the run, and returns the error to show.

@@ -17,11 +17,15 @@ protocol RecordingCuePresenting: AnyObject, Sendable {
     func updateTranscript(_ text: String)
     func updateOutput(_ text: String) -> Bool
     func setCancelConfirmation(_ isPending: Bool)
+    func setInteraction(_ interaction: RecordingCueInteraction?)
+    func isPointerOverInteractiveControl() -> Bool
 }
 
 extension RecordingCuePresenting {
     func updateOutput(_ text: String) -> Bool { false }
     func setCancelConfirmation(_ isPending: Bool) {}
+    func setInteraction(_ interaction: RecordingCueInteraction?) {}
+    func isPointerOverInteractiveControl() -> Bool { false }
 }
 
 /// Owns the floating bottom-center cue: a borderless, click-through panel that
