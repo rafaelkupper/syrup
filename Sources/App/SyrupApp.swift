@@ -226,6 +226,7 @@ extension AppState {
             selectionReader: SelectionReader(),
             processActivity: ProcessInfo.processInfo,
             recordingCue: RecordingCueController(),
+            workflowSwitcher: WorkflowSwitcherController(),
             outputDucker: OutputDucker(),
             frontmostApplication: { includeBundleID in
                 let app = NSWorkspace.shared.frontmostApplication

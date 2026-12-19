@@ -28,6 +28,7 @@ final class AppSettings {
     @ObservationIgnored private let userDefaults: UserDefaults
     @ObservationIgnored private let everydayWordChecker: @MainActor (String, String) -> Bool
     @ObservationIgnored private var isApplyingConfiguration = false
+    @ObservationIgnored var onWorkflowListChanged: (() -> Void)?
     /// The only way to change `persistHistory`.
     @ObservationIgnored private(set) lazy var privacyOptIns = PrivacyOptIns(settings: self)
 
@@ -254,6 +255,7 @@ final class AppSettings {
     var workflowList: WorkflowList {
         didSet {
             persistWorkflowList()
+            onWorkflowListChanged?()
         }
     }
     var glossaryList: GlossaryList {

@@ -14,6 +14,12 @@ struct MenuBarView: View {
 
         Picker("Workflow", selection: controls.workflow) { controls.workflowOptions }
 
+        Button("Switch workflow…") {
+            Task { @MainActor in state.toggleWorkflowSwitcher() }
+        }
+        .globalKeyboardShortcut(.switchWorkflow)
+        .disabled(state.canToggleWorkflowSwitcher == false)
+
         Picker("Microphone", selection: controls.microphone) {
             ForEach(
                 MicrophoneChoices.choices(devices: microphones.devices, selectedID: state.settings.selectedMicrophoneID),

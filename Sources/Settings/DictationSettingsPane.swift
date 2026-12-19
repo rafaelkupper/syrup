@@ -114,6 +114,13 @@ struct DictationSettingsPane: View {
             }
 
             LabeledContent {
+                KeyboardShortcuts.Recorder(for: .switchWorkflow) { _ in shortcutChangeHandler() }
+            } label: {
+                Text("Switch default workflow")
+                Text("Choose without starting dictation")
+            }
+
+            LabeledContent {
                 Picker("Shortcuts work by", selection: $settings.hotkeyMode) {
                     Text("Holding").tag(HotkeyMode.hold)
                     Text("Pressing twice").tag(HotkeyMode.toggle)

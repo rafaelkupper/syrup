@@ -44,6 +44,7 @@ final class ResultActions {
     var pendingClipboardResult: PendingClipboardResult?
     /// The newest Paste Last request. A newer request or a new run replaces it, and the older one stops.
     private var pendingPasteID: UUID?
+    var isPastingLast: Bool { pendingPasteID != nil }
 
     @ObservationIgnored weak var host: (any ResultActionsHost)?
     @ObservationIgnored private let history: HistoryStore

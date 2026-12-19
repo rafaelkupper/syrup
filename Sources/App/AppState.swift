@@ -79,6 +79,7 @@ final class AppState {
     var isHotkeyPaused = false {
         didSet {
             if isHotkeyPaused {
+                dismissWorkflowSwitcher()
                 cancelRequested()
             }
             hotkeyController?.setListening(isHotkeyPaused == false)
@@ -117,6 +118,7 @@ final class AppState {
     @ObservationIgnored let processActivity: any ProcessActivityControlling
     @ObservationIgnored let streamingTypistFactory: () -> any StreamingTyping
     @ObservationIgnored let recordingCue: (any RecordingCuePresenting)?
+    @ObservationIgnored let workflowSwitcher: (any WorkflowSwitcherPresenting)?
 
     // MARK: - Run tracking
 
@@ -128,6 +130,7 @@ final class AppState {
     private var cancelConfirmationWindow: CancelConfirmationWindow?
     var isConfirmingCancel: Bool { cancelConfirmationWindow != nil }
     @ObservationIgnored private var cancelConfirmationTask: Task<Void, Never>?
+    var workflowSwitcherSession: WorkflowSwitcherSession?
 
     @ObservationIgnored var activeRun: PipelineRun?
     var activeRunID: UUID? { activeRun?.id }
@@ -160,6 +163,7 @@ final class AppState {
         selectionReader: any SelectionReading,
         processActivity: any ProcessActivityControlling,
         recordingCue: (any RecordingCuePresenting)?,
+        workflowSwitcher: (any WorkflowSwitcherPresenting)? = nil,
         outputDucker: OutputDucker?,
         frontmostApplication: @escaping @MainActor (Bool) -> (bundleID: String?, processID: pid_t?),
         captureDeliveryTarget: @escaping @MainActor (pid_t?) async -> DeliveryTarget?,
@@ -235,11 +239,15 @@ final class AppState {
         self.recordingClock = recordingClock
         self.processActivity = processActivity
         self.recordingCue = recordingCue
+        self.workflowSwitcher = workflowSwitcher
         settings.privacyOptIns.attach(history: history)
         self.outputVolume = OutputVolumeChain(ducker: outputDucker)
 
         status.source = self
         results.host = self
+        settings.onWorkflowListChanged = { [weak self] in
+            self?.dismissWorkflowSwitcher()
+        }
         history.onRecordsRemoved = { [weak results] removedIDs in
             results?.handleRecordsRemoved(removedIDs)
         }
@@ -503,6 +511,7 @@ final class AppState {
     /// Revises the newest successful result, like Copy Last: a failed retry of an older revision keeps
     /// that older base in history, and it must not become what the next revision works on.
     func startRevision(startedFromMenu: Bool = false) {
+        dismissWorkflowSwitcher()
         guard pipelineState.acceptsNewRun, let baseOutput = results.lastSuccessfulResult else { return }
         startRevisionRun(
             configuration: RunConfigurationBuilder.revision(
@@ -525,6 +534,7 @@ final class AppState {
     /// Called before the app quits, including Command-Q, logout, and an update relaunch. Ends any
     /// run, puts the output volume back, and writes pending history.
     func prepareForTermination() async {
+        dismissWorkflowSwitcher()
         if activeRun != nil || pipelineState != .idle {
             cancelActiveRun()
         }
@@ -556,7 +566,10 @@ final class AppState {
     func copyHistoryOutput(recordID: UUID) { results.copyHistoryOutput(recordID: recordID) }
     func copyHistoryTranscript(recordID: UUID) { results.copyHistoryTranscript(recordID: recordID) }
     func copyLastResult() { results.copyLastResult() }
-    func pasteLastResult() async { await results.pasteLastResult() }
+    func pasteLastResult() async {
+        dismissWorkflowSwitcher()
+        await results.pasteLastResult()
+    }
 
     func removeHistoryRecord(id: UUID) {
         guard pipelineState.acceptsNewRun else { return }
@@ -602,6 +615,7 @@ final class AppState {
         runModeOverride: HotkeyMode?,
         preQualifiedModifierHold: Bool
     ) {
+        dismissWorkflowSwitcher()
         let (workflow, foregroundPID) = resolvedWorkflow(workflowID: workflowID)
 
         let inputs = settings.runInputs(for: workflow)
@@ -858,6 +872,7 @@ final class AppState {
         openAIProfileID: UUID?,
         holdsPaste: Bool
     ) {
+        dismissWorkflowSwitcher()
         guard pipelineState.acceptsNewRun,
               let record = history.records.first(where: { $0.id == recordID }),
               record.canRetry,
@@ -908,6 +923,7 @@ final class AppState {
     }
 
     func runAgain(recordID: UUID, workflowID: UUID) {
+        dismissWorkflowSwitcher()
         guard pipelineState.acceptsNewRun,
               history.isChangingPersistence == false,
               let record = history.records.first(where: { $0.id == recordID }),

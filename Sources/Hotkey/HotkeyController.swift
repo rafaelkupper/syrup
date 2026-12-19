@@ -14,6 +14,8 @@ extension KeyboardShortcuts.Name {
 
     static let pasteLast = Self("pasteLast")
 
+    static let switchWorkflow = Self("switchWorkflow")
+
     static let cancelDictation = Self(
         "cancelDictation",
         default: .init(.escape)
@@ -125,6 +127,12 @@ final class HotkeyController {
             }
         }
 
+        registration.onKeyDown(for: .switchWorkflow) { [weak self] in
+            Task { @MainActor in
+                self?.handleSwitchWorkflowPress()
+            }
+        }
+
         registration.onKeyDown(for: .cancelDictation) { [weak appState] in
             Task { @MainActor in
                 appState?.escapePressed()
@@ -185,6 +193,14 @@ final class HotkeyController {
         await appState?.pasteLastResult()
     }
 
+    private func handleSwitchWorkflowPress() {
+        // Gate eligibility BEFORE suppressing the modifier so pressing the switcher shortcut
+        // while a Right-⌘ / Right-⌥ dictation is active never cancels the active recording.
+        guard let appState, appState.canToggleWorkflowSwitcher else { return }
+        suppressModifierForCarbonShortcut()
+        appState.toggleWorkflowSwitcher()
+    }
+
     private func handleWorkflowPress(_ id: UUID) {
         suppressModifierForCarbonShortcut()
         appState?.triggerPressed(workflowID: id)
@@ -208,7 +224,7 @@ final class HotkeyController {
     func setListening(_ listening: Bool) {
         if listening, isListening { return }
         isListening = listening
-        let names: [KeyboardShortcuts.Name] = [.dictate, .revise, .pasteLast]
+        let names: [KeyboardShortcuts.Name] = [.dictate, .revise, .pasteLast, .switchWorkflow]
             + registeredWorkflowIDs.map { .dictateWorkflow($0) }
         for name in names {
             if listening { registration.enable(name) } else { registration.disable(name) }
@@ -292,9 +308,10 @@ final class HotkeyController {
                   appState.settings.hotkeyMode != .toggle,
                   isFnLatched == false,
                   isTypingInSyrup() == false,
-                  appState.pipelineState.acceptsNewRun,
-                  appState.resolvedWorkflow().workflow.input == .voice
+                  appState.pipelineState.acceptsNewRun
             else { return }
+            appState.dismissWorkflowSwitcher()
+            guard appState.resolvedWorkflow().workflow.input == .voice else { return }
             isFnDoubleTapArmed = false
             fnStartedRun = true
             appState.triggerPressed(runMode: .hold, preQualifiedModifierHold: true)

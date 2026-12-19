@@ -246,3 +246,385 @@ struct WorkflowSwitcherStateTests {
         #expect(prepared.withLock { $0.contains("de-DE") })
     }
 }
+
+@MainActor
+struct WorkflowSwitcherIntegrationTests {
+    private func makeSettingsWithWorkflows() -> (AppSettings, Workflow, Workflow) {
+        let settings = makeTestSettings()
+        let first = Workflow(
+            id: UUID(),
+            name: "Translate",
+            kind: .translation(targetLanguage: "English", tonePreset: .neutral, customToneText: ""),
+            dictationLocaleID: "pt-BR",
+            translationProvider: nil
+        )
+        let second = Workflow(
+            id: UUID(),
+            name: "Polish",
+            kind: .polish(intensity: .standard, tonePreset: .neutral, customToneText: ""),
+            dictationLocaleID: "en-US",
+            translationProvider: nil
+        )
+        settings.workflowList = WorkflowList(workflows: [first, second], activeWorkflowID: first.id)
+        return (settings, first, second)
+    }
+
+    @Test func toggleOpensChoosesDefaultWithoutStartingRunAndClosesOnSecondToggle() async {
+        let (settings, first, second) = makeSettingsWithWorkflows()
+        let switcher = SpyWorkflowSwitcher()
+        let recorder = FakeRecorder()
+        var frontmostBundleIDRequests: [Bool] = []
+        let state = AppState.fixture(
+            settings: settings,
+            audioRecorder: recorder,
+            workflowSwitcher: switcher,
+            frontmostApplication: { includeBundleID in
+                frontmostBundleIDRequests.append(includeBundleID)
+                return (includeBundleID ? "com.example.App" : nil, 42)
+            }
+        )
+
+        #expect(state.canToggleWorkflowSwitcher == true)
+        #expect(state.isWorkflowSwitcherVisible == false)
+
+        // Without appRouting, bundleID is not requested.
+        state.toggleWorkflowSwitcher()
+        #expect(state.isWorkflowSwitcherVisible == true)
+        #expect(switcher.presentations.count == 1)
+        #expect(frontmostBundleIDRequests == [false])
+        #expect(switcher.presentations[0].routeNote == nil)
+
+        // Second toggle while open dismisses HUD.
+        state.toggleWorkflowSwitcher()
+        #expect(state.isWorkflowSwitcherVisible == false)
+        #expect(switcher.dismissCount == 1)
+        // Redundant dismiss is a no-op.
+        state.dismissWorkflowSwitcher()
+        #expect(switcher.dismissCount == 1)
+
+        // With appRouting, bundleID is read and route note is shown.
+        settings.workflowList.routeApplication("com.example.App", to: first.id)
+        state.toggleWorkflowSwitcher()
+        #expect(frontmostBundleIDRequests == [false, true])
+        #expect(switcher.presentations.last?.routeNote == "Dictate in this app stays on Translate. This changes the default.")
+
+        // Choosing a workflow updates default without starting dictation.
+        switcher.completeLast(with: .chosen(second.id))
+        #expect(state.isWorkflowSwitcherVisible == false)
+        #expect(settings.activeWorkflow.id == second.id)
+        #expect(state.pipelineState == .idle)
+        #expect(recorder.startCallCount == 0)
+
+        // Dismissing from HUD leaves active workflow unchanged.
+        state.toggleWorkflowSwitcher()
+        switcher.completeLast(with: .dismissed)
+        #expect(state.isWorkflowSwitcherVisible == false)
+        #expect(settings.activeWorkflow.id == second.id)
+
+        // Key refusal clears session immediately.
+        switcher.allowsPresentation = false
+        state.toggleWorkflowSwitcher()
+        #expect(state.isWorkflowSwitcherVisible == false)
+    }
+
+    @Test func sessionValidationBlocksStaleCallbacksAndGenerationMismatch() {
+        let (settings, first, second) = makeSettingsWithWorkflows()
+        let switcher = SpyWorkflowSwitcher()
+        let state = AppState.fixture(settings: settings, workflowSwitcher: switcher)
+
+        state.toggleWorkflowSwitcher()
+        let firstHandler = switcher.handlers[0]
+        state.dismissWorkflowSwitcher()
+
+        // Open a second session; stale callback from first session must neither commit nor close second session.
+        state.toggleWorkflowSwitcher()
+        #expect(state.isWorkflowSwitcherVisible == true)
+        firstHandler(.chosen(second.id))
+        #expect(settings.activeWorkflow.id == first.id)
+        #expect(state.isWorkflowSwitcherVisible == true)
+
+        // Bumping configurationImportGeneration prevents commit even for current session callback.
+        settings.configurationImportGeneration += 1
+        switcher.completeLast(with: .chosen(second.id))
+        #expect(settings.activeWorkflow.id == first.id)
+        #expect(state.isWorkflowSwitcherVisible == false)
+    }
+
+    @Test func eligibilityGateRejectsBusyPausedPastingAndActiveRun() async {
+        let (settings, _, _) = makeSettingsWithWorkflows()
+        settings.autoPasteEnabled = true
+        settings.pinDeliveryTarget = true
+        let history = HistoryStore()
+        history.append(successfulRecord(output: "Last output"))
+        let switcher = SpyWorkflowSwitcher()
+
+        var releasePasteCapture: CheckedContinuation<DeliveryTarget?, Never>?
+        let state = AppState.fixture(
+            settings: settings,
+            history: history,
+            audioRecorder: FakeRecorder(),
+            transcriber: FakeTranscriber(.suspended),
+            autoPaster: SpyAutoPaster(isTrusted: true),
+            workflowSwitcher: switcher,
+            captureDeliveryTarget: { _ in
+                await withCheckedContinuation { continuation in
+                    releasePasteCapture = continuation
+                }
+            }
+        )
+
+        // Paused blocks toggle.
+        state.isHotkeyPaused = true
+        #expect(state.canToggleWorkflowSwitcher == false)
+        state.toggleWorkflowSwitcher()
+        #expect(switcher.presentations.isEmpty)
+        state.isHotkeyPaused = false
+        #expect(state.canToggleWorkflowSwitcher == true)
+
+        // Active Paste Last blocks toggle and dismisses an open HUD synchronously BEFORE captureDeliveryTarget.
+        state.toggleWorkflowSwitcher()
+        #expect(state.isWorkflowSwitcherVisible == true)
+        let pasteTask = Task { await state.pasteLastResult() }
+        await eventually { releasePasteCapture != nil }
+        #expect(state.isWorkflowSwitcherVisible == false)
+        #expect(state.results.isPastingLast == true)
+        #expect(state.canToggleWorkflowSwitcher == false)
+        state.toggleWorkflowSwitcher()
+        #expect(switcher.presentations.count == 1)
+        releasePasteCapture?.resume(returning: DeliveryTarget(checkCurrent: { true }))
+        await pasteTask.value
+        #expect(state.results.isPastingLast == false)
+        #expect(state.canToggleWorkflowSwitcher == true)
+
+        // Active recording blocks toggle.
+        state.triggerPressed()
+        #expect(state.pipelineState == .recording)
+        #expect(state.canToggleWorkflowSwitcher == false)
+        state.cancelRequested()
+        await state.waitForPendingWork()
+        #expect(state.canToggleWorkflowSwitcher == true)
+
+        // Non-nil activeRun blocks toggle even if pipelineState is idle.
+        let dummyRun = PipelineRun(
+            configuration: settings.runConfiguration(workflowID: nil),
+            triggerWorkflowID: nil,
+            triggeredAt: ContinuousClock.now,
+            settings: settings,
+            activities: ProcessInfo.processInfo
+        )
+        state.activeRun = dummyRun
+        #expect(state.pipelineState == .idle)
+        #expect(state.canToggleWorkflowSwitcher == false)
+        dummyRun.endActivity()
+        state.activeRun = nil
+        #expect(state.canToggleWorkflowSwitcher == true)
+    }
+
+    @Test func synchronousDismissalRunsBeforeRunCaptureAndOnPauseWorkflowChangesAndTermination() async throws {
+        let (settings, first, second) = makeSettingsWithWorkflows()
+        let history = HistoryStore()
+        let failedRecord = DictationRecord(
+            id: UUID(),
+            finishedAt: Date.now,
+            transcript: "hello",
+            output: nil,
+            transformation: .translation(targetLanguage: "English", toneInstruction: ""),
+            outcome: .failed(message: "Failed"),
+            provider: .openAICompatible
+        )
+        history.append(successfulRecord(output: "Previous"))
+        history.append(failedRecord)
+
+        let switcher = SpyWorkflowSwitcher()
+        var switcherVisibleDuringFrontmostRead: [Bool] = []
+        let state = AppState.fixture(
+            settings: settings,
+            history: history,
+            audioRecorder: FakeRecorder(),
+            transcriber: FakeTranscriber(.suspended),
+            transformer: FakeTextTransformer(.suspended),
+            workflowSwitcher: switcher,
+            frontmostApplication: { _ in
+                switcherVisibleDuringFrontmostRead.append(switcher.isOpen)
+                return (nil, 100)
+            }
+        )
+
+        // 1. startRun dismisses HUD synchronously BEFORE resolvedWorkflow reads frontmostApplication.
+        state.toggleWorkflowSwitcher()
+        switcherVisibleDuringFrontmostRead.removeAll()
+        state.triggerPressed()
+        #expect(state.isWorkflowSwitcherVisible == false)
+        #expect(switcherVisibleDuringFrontmostRead == [false])
+        state.cancelRequested()
+        await state.waitForPendingWork()
+
+        // 2. startRevision dismisses HUD synchronously.
+        state.toggleWorkflowSwitcher()
+        state.startRevision()
+        #expect(state.isWorkflowSwitcherVisible == false)
+        state.cancelRequested()
+        await state.waitForPendingWork()
+
+        // 3. retryTranslation dismisses HUD synchronously.
+        state.toggleWorkflowSwitcher()
+        state.retryTranslation(recordID: failedRecord.id)
+        #expect(state.isWorkflowSwitcherVisible == false)
+        state.cancelRequested()
+        await state.waitForPendingWork()
+
+        // 4. runAgain dismisses HUD synchronously.
+        state.toggleWorkflowSwitcher()
+        state.runAgain(recordID: failedRecord.id, workflowID: second.id)
+        #expect(state.isWorkflowSwitcherVisible == false)
+        state.cancelRequested()
+        await state.waitForPendingWork()
+
+        // 5. isHotkeyPaused = true dismisses HUD.
+        state.toggleWorkflowSwitcher()
+        state.isHotkeyPaused = true
+        #expect(state.isWorkflowSwitcherVisible == false)
+        state.isHotkeyPaused = false
+
+        // 6. Workflow edit / reorder / import dismisses HUD even when Settings is unmounted.
+        state.toggleWorkflowSwitcher()
+        settings.moveWorkflows(fromOffsets: IndexSet(integer: 1), toOffset: 0)
+        #expect(state.isWorkflowSwitcherVisible == false)
+
+        state.toggleWorkflowSwitcher()
+        let config = try settings.portableConfiguration()
+        let (keychain, secretDir) = temporaryKeychainStore()
+        defer { try? FileManager.default.removeItem(at: secretDir) }
+        _ = try settings.applyConfiguration(config, keychainStore: keychain)
+        #expect(state.isWorkflowSwitcherVisible == false)
+
+        // 7. prepareForTermination dismisses HUD.
+        state.toggleWorkflowSwitcher()
+        await state.prepareForTermination()
+        #expect(state.isWorkflowSwitcherVisible == false)
+
+        // Restore first workflow active just to ensure it's unused-warning free.
+        #expect(settings.workflowList.workflows.contains(where: { $0.id == first.id }))
+    }
+
+    @Test func hotkeyArbitrationChecksEligibilityBeforeSuppressingModifierAndDismissesOnHoldQualified() async {
+        let (settings, first, _) = makeSettingsWithWorkflows()
+        settings.modifierTrigger = .rightCommand
+        settings.hotkeyMode = .hold
+        let switcher = SpyWorkflowSwitcher()
+        let registration = RegistrationSpy()
+        var currentSample = FnKeySample(isFnDown: false, hasOtherModifiers: false, secondsSinceKeyDown: 100, time: 0)
+        let monitor = FnKeyMonitor(trigger: .rightCommand, sample: { _ in currentSample })
+        defer { monitor.stop() }
+
+        var switcherVisibleDuringFrontmostRead: [Bool] = []
+        let state = AppState.fixture(
+            settings: settings,
+            audioRecorder: FakeRecorder(),
+            transcriber: FakeTranscriber(.suspended),
+            workflowSwitcher: switcher,
+            frontmostApplication: { _ in
+                switcherVisibleDuringFrontmostRead.append(switcher.isOpen)
+                return (nil, 55)
+            }
+        )
+        let controller = HotkeyController(
+            appState: state,
+            registration: registration,
+            fnKeyMonitor: monitor,
+            isTypingInSyrup: { false }
+        )
+        state.install(controller)
+
+        // 1. Pressing .switchWorkflow while idle opens HUD and clears armed modifier double-tap.
+        currentSample = FnKeySample(isFnDown: true, hasOtherModifiers: false, secondsSinceKeyDown: 100, time: 1.0)
+        monitor.poll()
+        currentSample = FnKeySample(isFnDown: false, hasOtherModifiers: false, secondsSinceKeyDown: 100, time: 1.1)
+        monitor.poll() // First tap arms double-tap.
+
+        registration.fireKeyDown(.switchWorkflow)
+        await eventually { state.isWorkflowSwitcherVisible }
+
+        // A quick second tap after .switchWorkflow must NOT start a double-tap latched recording because
+        // suppressModifierForCarbonShortcut() cleared double-tap arming!
+        currentSample = FnKeySample(isFnDown: true, hasOtherModifiers: false, secondsSinceKeyDown: 100, time: 1.2)
+        monitor.poll()
+        currentSample = FnKeySample(isFnDown: false, hasOtherModifiers: false, secondsSinceKeyDown: 100, time: 1.25)
+        monitor.poll()
+        #expect(state.pipelineState == .idle)
+
+        // Pressing .switchWorkflow again while HUD is open toggles it closed.
+        registration.fireKeyDown(.switchWorkflow)
+        await eventually { state.isWorkflowSwitcherVisible == false }
+
+        // 2. Right-⌘ .holdQualified dismisses an open HUD synchronously BEFORE resolvedWorkflow captures frontmost app.
+        state.toggleWorkflowSwitcher()
+        #expect(switcher.isOpen == true)
+        switcherVisibleDuringFrontmostRead.removeAll()
+        currentSample = FnKeySample(isFnDown: true, hasOtherModifiers: false, secondsSinceKeyDown: 100, time: 2.0)
+        monitor.poll()
+        currentSample = FnKeySample(isFnDown: true, hasOtherModifiers: false, secondsSinceKeyDown: 100, time: 2.35)
+        monitor.poll()
+        #expect(state.pipelineState == .recording)
+        #expect(state.isWorkflowSwitcherVisible == false)
+        #expect(switcherVisibleDuringFrontmostRead == [false, false])
+
+        // 3. CRITICAL: Pressing .switchWorkflow while Right-⌘ hold is actively recording must NOT cancel the recording!
+        let runID = state.activeRunID
+        registration.fireKeyDown(.switchWorkflow)
+        for _ in 0..<5 { await Task.yield() }
+        #expect(state.pipelineState == .recording)
+        #expect(state.activeRunID == runID)
+        #expect(state.isWorkflowSwitcherVisible == false)
+
+        // End recording cleanly.
+        state.cancelRequested()
+        await state.waitForPendingWork()
+        currentSample = FnKeySample(isFnDown: false, hasOtherModifiers: false, secondsSinceKeyDown: 100, time: 2.5)
+        monitor.poll()
+
+        // 4. Right-⌘ .holdQualified dismisses HUD even when resolved workflow is .selection (which does not start a voice run).
+        settings.updateWorkflow(id: first.id) { $0.input = .selection }
+        state.toggleWorkflowSwitcher()
+        #expect(state.isWorkflowSwitcherVisible == true)
+        currentSample = FnKeySample(isFnDown: true, hasOtherModifiers: false, secondsSinceKeyDown: 100, time: 3.0)
+        monitor.poll()
+        currentSample = FnKeySample(isFnDown: true, hasOtherModifiers: false, secondsSinceKeyDown: 100, time: 3.35)
+        monitor.poll()
+        #expect(state.isWorkflowSwitcherVisible == false)
+        #expect(state.pipelineState == .idle)
+    }
+}
+
+@MainActor
+private final class SpyWorkflowSwitcher: WorkflowSwitcherPresenting {
+    var allowsPresentation = true
+    private(set) var isOpen = false
+    private(set) var presentations: [WorkflowSwitcherState] = []
+    private(set) var handlers: [@MainActor (WorkflowSwitcherResult) -> Void] = []
+    private(set) var dismissCount = 0
+
+    func present(
+        _ state: WorkflowSwitcherState,
+        onResult: @escaping @MainActor (WorkflowSwitcherResult) -> Void
+    ) -> Bool {
+        presentations.append(state)
+        handlers.append(onResult)
+        guard allowsPresentation else {
+            isOpen = false
+            return false
+        }
+        isOpen = true
+        return true
+    }
+
+    func dismiss() {
+        isOpen = false
+        dismissCount += 1
+    }
+
+    func completeLast(with result: WorkflowSwitcherResult) {
+        isOpen = false
+        handlers.last?(result)
+    }
+}
