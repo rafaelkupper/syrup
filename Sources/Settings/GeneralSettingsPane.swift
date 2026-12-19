@@ -87,6 +87,8 @@ struct GeneralSettingsPane: View {
                     .font(.caption)
             }
 
+            AutomationSettingsSection(settings: settings)
+
             Section("Setup") {
                 LabeledContent {
                     Button("Show Welcome Again") {
