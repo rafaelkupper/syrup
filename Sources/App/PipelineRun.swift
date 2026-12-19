@@ -30,6 +30,8 @@ final class PipelineRun {
     let triggeredAt: ContinuousClock.Instant
     let configuration: RunConfiguration
     let hotkeyMode: HotkeyMode
+    let isPreQualifiedModifierHold: Bool
+    var isLatched: Bool
     let autoPasteEnabled: Bool
     let streamingDeliveryEnabled: Bool
     let showRecordingCue: Bool
@@ -87,6 +89,9 @@ final class PipelineRun {
         triggerWorkflowID: UUID?,
         triggeredAt: ContinuousClock.Instant,
         settings: AppSettings,
+        hotkeyModeOverride: HotkeyMode? = nil,
+        startedFromRevisionMenu: Bool = false,
+        isPreQualifiedModifierHold: Bool = false,
         holdsPaste: Bool = false,
         activities: any ProcessActivityControlling,
         isVoiceInput: Bool = true,
@@ -98,7 +103,10 @@ final class PipelineRun {
         self.triggerWorkflowID = triggerWorkflowID
         self.triggeredAt = triggeredAt
         let pastes = configuration.deliveryOverride.resolvesPaste(global: settings.autoPasteEnabled) && !holdsPaste
-        hotkeyMode = settings.hotkeyMode
+        let resolvedHotkeyMode = hotkeyModeOverride ?? settings.hotkeyMode
+        hotkeyMode = resolvedHotkeyMode
+        self.isPreQualifiedModifierHold = isPreQualifiedModifierHold
+        isLatched = startedFromRevisionMenu && resolvedHotkeyMode == .hybrid
         autoPasteEnabled = pastes
         streamingDeliveryEnabled = pastes && settings.streamingDeliveryEnabled
         showRecordingCue = settings.showRecordingCue
@@ -139,8 +147,11 @@ final class PipelineRun {
 
     var traits: ActiveRunTraits {
         ActiveRunTraits(
-            isRevision: configuration.purpose.isRevision, hotkeyMode: hotkeyMode,
-            triggerWorkflowID: triggerWorkflowID, deliveryCommitted: deliveryCommitted
+            isRevision: configuration.purpose.isRevision,
+            hotkeyMode: hotkeyMode,
+            triggerWorkflowID: triggerWorkflowID,
+            deliveryCommitted: deliveryCommitted,
+            isLatched: isLatched
         )
     }
 

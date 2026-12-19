@@ -23,7 +23,7 @@ struct AppStateRevisionTests {
 
     @Test
     func startRevisionIsRefusedWhileAnyRunIsActive() async {
-        let dictation = ActiveRunTraits(isRevision: false, hotkeyMode: .hold, triggerWorkflowID: nil, deliveryCommitted: false)
+        let dictation = ActiveRunTraits(isRevision: false, hotkeyMode: .hold, triggerWorkflowID: nil, deliveryCommitted: false, isLatched: false)
         for activeState in [AppState.PipelineState.recording, .transcribing, .translating] {
             for event in [PipelineEvent.revisionPressed, .revisionMenu] {
                 #expect(PipelineTransitions.command(
@@ -365,5 +365,78 @@ struct AppStateRevisionTests {
         #expect(history.records.count == 1)
         #expect(pasteboard.writes.isEmpty)
         #expect(autoPaster.pasteCount == 0)
+    }
+
+    @Test
+    func hybridMenuRevisionStartsLatchedAndShortcutRevisionLatchesOnTapOrStopsOnHold() async {
+        let settings = makeTestSettings()
+        settings.hotkeyMode = .hybrid
+        let history = HistoryStore()
+        history.append(successfulRecord(output: "Original result"))
+        let clock = ManualRecordingClock()
+        let recorder = LevelRecorder()
+        let pasteboard = SpyPasteboard()
+        let state = AppState.fixture(
+            settings: settings,
+            history: history,
+            audioRecorder: recorder,
+            transcriber: FakeTranscriber(.success("shorter")),
+            transformer: FakeTextTransformer(.success("Revised result")),
+            pasteboard: pasteboard,
+            feedback: SpyFeedback(),
+            autoPaster: SpyAutoPaster(),
+            errorResetDelayNanoseconds: 0,
+            feedbackFlashDurationNanoseconds: 0,
+            maximumRecordingDurationNanoseconds: 0,
+            recordingClock: clock
+        )
+
+        // 1. Menu-started revision in Hybrid starts latched immediately; pressing Revise stops it.
+        state.performRevisionMenuAction()
+        await eventually { recorder.startCount == 1 }
+        #expect(state.pipelineState == .recording)
+        #expect(state.activeRun?.isLatched == true)
+        #expect(state.isHybridRecordingLatched == true)
+        #expect(state.recordingCueCaption == "Revising last result · Press again to finish")
+
+        recorder.yield(dBFS: -60)
+        await eventually { state.activeRun?.lastBufferWasQuiet == true }
+        state.revisionTriggerPressed()
+        #expect(state.isHybridRecordingLatched == false)
+        // Releasing the stopping press is ignored.
+        state.revisionTriggerReleased()
+        await expectPasteboardWrites(pasteboard, ["Revised result"])
+        await expectState(state, .idle)
+
+        // 2. Shortcut-started revision in Hybrid starts unlatched, latches on short tap, stops on second press.
+        state.revisionTriggerPressed()
+        await eventually { recorder.startCount == 2 }
+        #expect(state.activeRun?.isLatched == false)
+        #expect(state.isHybridRecordingLatched == false)
+        #expect(state.recordingCueCaption == "Revising last result")
+
+        clock.advance(by: .milliseconds(299))
+        state.revisionTriggerReleased()
+        #expect(state.pipelineState == .recording)
+        #expect(state.activeRun?.isLatched == true)
+        #expect(state.isHybridRecordingLatched == true)
+        #expect(state.recordingCueCaption == "Revising last result · Press again to finish")
+
+        recorder.yield(dBFS: -60)
+        await eventually { state.activeRun?.lastBufferWasQuiet == true }
+        state.revisionTriggerPressed()
+        await expectPasteboardWrites(pasteboard, ["Revised result", "Revised result"])
+        await expectState(state, .idle)
+
+        // 3. Shortcut-started revision held >= 300 ms stops on release without latching.
+        state.revisionTriggerPressed()
+        await eventually { recorder.startCount == 3 }
+        recorder.yield(dBFS: -60)
+        await eventually { state.activeRun?.lastBufferWasQuiet == true }
+        clock.advance(by: .milliseconds(300))
+        state.revisionTriggerReleased()
+        #expect(state.activeRun?.isLatched != true)
+        await expectPasteboardWrites(pasteboard, ["Revised result", "Revised result", "Revised result"])
+        await expectState(state, .idle)
     }
 }

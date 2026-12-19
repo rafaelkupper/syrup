@@ -342,6 +342,64 @@ struct RecordingSoundTests {
         state.cancelRequested()
         await state.waitForPendingWork()
     }
+
+    @Test
+    func hybridAndPreQualifiedModifierHoldPlayStartCueImmediatelyWithoutSecondSoundOnLatch() async {
+        // 1. Hybrid plays start cue immediately after recorder.start() and never plays a second sound on latch.
+        do {
+            let settings = makeSoundSettings()
+            settings.hotkeyMode = .hybrid
+            settings.playStartSound = true
+            settings.playStopSound = true
+            settings.soundVolume = 0.7
+
+            let recorder = LevelRecorder()
+            let clock = ManualRecordingClock()
+            let feedback = SpyFeedback()
+            let state = makeSoundState(settings: settings, recorder: recorder, feedback: feedback, clock: clock)
+
+            state.triggerPressed()
+            let started = await eventually { feedback.sounds.count == 1 }
+            #expect(started)
+            #expect(clock.elapsed == .zero)
+            #expect(feedback.sounds.map(\.sound) == [.recordingStarted])
+
+            clock.advance(by: .milliseconds(100))
+            state.triggerReleased()
+            #expect(state.isHybridRecordingLatched == true)
+            #expect(feedback.sounds.count == 1)
+
+            recorder.yield(dBFS: -60)
+            await eventually { state.activeRun?.lastBufferWasQuiet == true }
+            state.triggerPressed()
+            let done = await eventually { state.pipelineState == .idle && feedback.sounds.count == 3 }
+            #expect(done)
+            #expect(feedback.sounds.map(\.sound) == [.recordingStarted, .recordingStopped, .success(.chime)])
+        }
+
+        // 2. Pre-qualified modifier hold in .hold mode also plays start cue immediately.
+        do {
+            let settings = makeSoundSettings()
+            settings.hotkeyMode = .hold
+            settings.playStartSound = true
+            settings.playStopSound = false
+            settings.soundVolume = 0.5
+
+            let recorder = LevelRecorder()
+            let clock = ManualRecordingClock()
+            let feedback = SpyFeedback()
+            let state = makeSoundState(settings: settings, recorder: recorder, feedback: feedback, clock: clock)
+
+            state.triggerPressed(runMode: .hold, preQualifiedModifierHold: true)
+            let started = await eventually { feedback.sounds.count == 1 }
+            #expect(started)
+            #expect(clock.elapsed == .zero)
+            #expect(feedback.sounds[0].sound == .recordingStarted)
+
+            state.cancelRequested()
+            await state.waitForPendingWork()
+        }
+    }
 }
 
 @MainActor

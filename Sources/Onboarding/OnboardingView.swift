@@ -783,11 +783,12 @@ struct OnboardingView: View {
     }
 
     private var tasteInstruction: (before: String, after: String) {
-        guard KeyboardShortcuts.getShortcut(for: .dictate) != nil else {
-            return ("Set a shortcut, then say anything.", "")
-        }
-        let headline = HomeStatus.headline(phase: .idle, input: workflow.input, mode: settings.hotkeyMode, hasShortcut: true)
-        return (headline.before, headline.after.isEmpty ? "" : "and say anything.")
+        let headline = HomeStatus.tasteInstruction(
+            input: workflow.input,
+            mode: settings.hotkeyMode,
+            hasShortcut: KeyboardShortcuts.getShortcut(for: .dictate) != nil
+        )
+        return (headline.before, headline.after)
     }
 
     @ViewBuilder

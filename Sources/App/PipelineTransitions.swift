@@ -43,6 +43,7 @@ enum PipelineCommand: Equatable {
     case ignore
     case startRun(workflowID: UUID?)
     case startRevision
+    case latchOrStopRecording
     case stopRecording
     case cancelRun
 }
@@ -53,6 +54,7 @@ struct ActiveRunTraits: Equatable {
     var hotkeyMode: HotkeyMode
     var triggerWorkflowID: UUID?
     var deliveryCommitted: Bool
+    var isLatched: Bool
 }
 
 /// Every legal transition for trigger, release, revision, and cancel events, in one pure function.
@@ -69,17 +71,24 @@ enum PipelineTransitions {
         case (.triggerPressed(let workflowID), .idle), (.triggerPressed(let workflowID), .error):
             return .startRun(workflowID: workflowID)
         case (.triggerPressed(let workflowID), .recording):
-            guard let run, run.isRevision == false, run.hotkeyMode == .toggle,
-                  run.triggerWorkflowID == workflowID else { return .ignore }
+            guard let run, run.isRevision == false, run.triggerWorkflowID == workflowID,
+                  run.hotkeyMode == .toggle || (run.hotkeyMode == .hybrid && run.isLatched)
+            else { return .ignore }
             return .stopRecording
         case (.triggerPressed, .transcribing), (.triggerPressed, .translating):
             // Once the clipboard and history hold the result, the run finishes its paste and feedback.
             return run?.deliveryCommitted == true ? .ignore : .cancelRun
 
         case (.triggerReleased(let workflowID), .recording):
-            guard let run, run.isRevision == false, run.hotkeyMode == .hold,
-                  run.triggerWorkflowID == workflowID else { return .ignore }
-            return .stopRecording
+            guard let run, run.isRevision == false, run.triggerWorkflowID == workflowID else { return .ignore }
+            switch run.hotkeyMode {
+            case .hold:
+                return .stopRecording
+            case .hybrid:
+                return run.isLatched ? .ignore : .latchOrStopRecording
+            case .toggle:
+                return .ignore
+            }
         case (.triggerReleased, _):
             return .ignore
 
@@ -87,14 +96,23 @@ enum PipelineTransitions {
              (.revisionMenu, .idle), (.revisionMenu, .error):
             return hasLastResult ? .startRevision : .ignore
         case (.revisionPressed, .recording):
-            guard let run, run.isRevision, run.hotkeyMode == .toggle else { return .ignore }
+            guard let run, run.isRevision,
+                  run.hotkeyMode == .toggle || (run.hotkeyMode == .hybrid && run.isLatched)
+            else { return .ignore }
             return .stopRecording
         case (.revisionMenu, .recording):
             guard let run, run.isRevision else { return .ignore }
             return .stopRecording
         case (.revisionReleased, .recording):
-            guard let run, run.isRevision, run.hotkeyMode == .hold else { return .ignore }
-            return .stopRecording
+            guard let run, run.isRevision else { return .ignore }
+            switch run.hotkeyMode {
+            case .hold:
+                return .stopRecording
+            case .hybrid:
+                return run.isLatched ? .ignore : .latchOrStopRecording
+            case .toggle:
+                return .ignore
+            }
         case (.revisionPressed, _), (.revisionReleased, _), (.revisionMenu, _):
             return .ignore
 

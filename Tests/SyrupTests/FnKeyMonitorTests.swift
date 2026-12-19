@@ -291,7 +291,7 @@ struct FnKeyHotkeyTests {
         #expect(fixture.state.isFnRecordingLatched)
         let headline = HomeStatus.headline(
             phase: .recording, input: .voice, mode: .hold, hasShortcut: true,
-            isFnLatched: fixture.state.isFnRecordingLatched
+            latchedModifierTrigger: fixture.state.activeModifierLatchTrigger
         )
         #expect(headline == HomeStatus.Headline(before: "Listening. Double-tap Fn to finish", showsShortcut: false))
 

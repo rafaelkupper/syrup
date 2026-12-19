@@ -9,11 +9,28 @@ struct HomeStatusTests {
         typealias Headline = HomeStatus.Headline
         #expect(HomeStatus.headline(phase: .idle, input: .voice, mode: .hold, hasShortcut: true) == Headline(before: "Hold", after: "and speak"))
         #expect(HomeStatus.headline(phase: .idle, input: .voice, mode: .toggle, hasShortcut: true) == Headline(before: "Press", after: "and speak"))
+        #expect(HomeStatus.headline(phase: .idle, input: .voice, mode: .hybrid, hasShortcut: true) == Headline(before: "Tap or hold", after: "to speak"))
         #expect(HomeStatus.headline(phase: .idle, input: .selection, mode: .hold, hasShortcut: true) == Headline(before: "Select text, then press"))
+        #expect(HomeStatus.headline(phase: .idle, input: .selection, mode: .hybrid, hasShortcut: true) == Headline(before: "Select text, then press"))
         #expect(HomeStatus.headline(phase: .recording, input: .voice, mode: .hold, hasShortcut: true) == Headline(before: "Listening. Release", after: "to finish"))
         #expect(HomeStatus.headline(phase: .recording, input: .voice, mode: .toggle, hasShortcut: true) == Headline(before: "Listening. Press", after: "to finish"))
-        #expect(HomeStatus.headline(phase: .idle, input: .voice, mode: .hold, hasShortcut: false).showsShortcut == false)
+        #expect(HomeStatus.headline(phase: .recording, input: .voice, mode: .hybrid, hasShortcut: true, isHybridLatched: false) == Headline(before: "Listening. Release", after: "to finish"))
+        #expect(HomeStatus.headline(phase: .recording, input: .voice, mode: .hybrid, hasShortcut: true, isHybridLatched: true) == Headline(before: "Listening. Press", after: "to finish"))
+        #expect(HomeStatus.headline(phase: .recording, input: .voice, mode: .hold, hasShortcut: true, latchedModifierTrigger: .rightCommand) == Headline(before: "Listening. Double-tap Right ⌘ to finish", showsShortcut: false))
+        #expect(HomeStatus.headline(phase: .recording, input: .voice, mode: .hybrid, hasShortcut: true, latchedModifierTrigger: .rightOption) == Headline(before: "Listening. Double-tap Right ⌥ to finish", showsShortcut: false))
+        #expect(HomeStatus.headline(phase: .idle, input: .voice, mode: .hold, hasShortcut: false) == Headline(before: "Set a shortcut to start dictating", showsShortcut: false))
+        #expect(HomeStatus.headline(phase: .idle, input: .voice, mode: .hold, hasShortcut: false, modifierTrigger: .rightCommand) == Headline(before: "Hold or double-tap Right ⌘ to speak", showsShortcut: false))
+        #expect(HomeStatus.headline(phase: .idle, input: .voice, mode: .hybrid, hasShortcut: false, modifierTrigger: .fn) == Headline(before: "Hold or double-tap Fn to speak", showsShortcut: false))
+        #expect(HomeStatus.headline(phase: .idle, input: .voice, mode: .toggle, hasShortcut: false, modifierTrigger: .rightOption) == Headline(before: "Double-tap Right ⌥ to speak", showsShortcut: false))
+        #expect(HomeStatus.headline(phase: .idle, input: .selection, mode: .hold, hasShortcut: false, modifierTrigger: .rightCommand) == Headline(before: "Set a shortcut to start dictating", showsShortcut: false))
         #expect(HomeStatus.headline(phase: .error("No speech"), input: .voice, mode: .hold, hasShortcut: true) == Headline(before: "No speech", showsShortcut: false))
+
+        // Onboarding taste instructions.
+        #expect(HomeStatus.tasteInstruction(input: .voice, mode: .hold, hasShortcut: true) == Headline(before: "Hold", after: "and say anything."))
+        #expect(HomeStatus.tasteInstruction(input: .voice, mode: .toggle, hasShortcut: true) == Headline(before: "Press", after: "and say anything."))
+        #expect(HomeStatus.tasteInstruction(input: .voice, mode: .hybrid, hasShortcut: true) == Headline(before: "Tap or hold", after: "to say anything."))
+        #expect(HomeStatus.tasteInstruction(input: .selection, mode: .hybrid, hasShortcut: true) == Headline(before: "Select text, then press"))
+        #expect(HomeStatus.tasteInstruction(input: .voice, mode: .hybrid, hasShortcut: false) == Headline(before: "Set a shortcut, then say anything.", showsShortcut: false))
     }
 
     @Test

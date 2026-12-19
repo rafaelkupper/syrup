@@ -82,17 +82,25 @@ enum HomeStatus {
         input: WorkflowInput,
         mode: HotkeyMode,
         hasShortcut: Bool,
-        isFnLatched: Bool = false
+        modifierTrigger: ModifierTrigger = .off,
+        latchedModifierTrigger: ModifierTrigger? = nil,
+        isHybridLatched: Bool = false
     ) -> Headline {
         switch phase {
-        case .recording where isFnLatched:
-            return Headline(before: "Listening. Double-tap Fn to finish", showsShortcut: false)
         case .paused:
             return Headline(before: "The hotkey is paused", showsShortcut: false)
-        case .recording where mode == .hold:
-            return Headline(before: "Listening. Release", after: "to finish")
         case .recording:
-            return Headline(before: "Listening. Press", after: "to finish")
+            if let trigger = latchedModifierTrigger {
+                return Headline(before: "Listening. Double-tap \(trigger.displayName) to finish", showsShortcut: false)
+            }
+            switch mode {
+            case .hold:
+                return Headline(before: "Listening. Release", after: "to finish")
+            case .toggle:
+                return Headline(before: "Listening. Press", after: "to finish")
+            case .hybrid:
+                return Headline(before: isHybridLatched ? "Listening. Press" : "Listening. Release", after: "to finish")
+            }
         case .transcribing:
             return Headline(before: "Transcribing…", showsShortcut: false)
         case .translating:
@@ -101,12 +109,46 @@ enum HomeStatus {
             return Headline(before: message, showsShortcut: false)
         case .idle:
             guard hasShortcut else {
+                if input == .voice, modifierTrigger != .off {
+                    let text = mode == .toggle
+                        ? "Double-tap \(modifierTrigger.displayName) to speak"
+                        : "Hold or double-tap \(modifierTrigger.displayName) to speak"
+                    return Headline(before: text, showsShortcut: false)
+                }
                 return Headline(before: "Set a shortcut to start dictating", showsShortcut: false)
             }
             if input == .selection {
                 return Headline(before: "Select text, then press")
             }
-            return Headline(before: mode == .hold ? "Hold" : "Press", after: "and speak")
+            return switch mode {
+            case .hold:
+                Headline(before: "Hold", after: "and speak")
+            case .toggle:
+                Headline(before: "Press", after: "and speak")
+            case .hybrid:
+                Headline(before: "Tap or hold", after: "to speak")
+            }
+        }
+    }
+
+    static func tasteInstruction(
+        input: WorkflowInput,
+        mode: HotkeyMode,
+        hasShortcut: Bool
+    ) -> Headline {
+        guard hasShortcut else {
+            return Headline(before: "Set a shortcut, then say anything.", showsShortcut: false)
+        }
+        if input == .selection {
+            return Headline(before: "Select text, then press")
+        }
+        return switch mode {
+        case .hold:
+            Headline(before: "Hold", after: "and say anything.")
+        case .toggle:
+            Headline(before: "Press", after: "and say anything.")
+        case .hybrid:
+            Headline(before: "Tap or hold", after: "to say anything.")
         }
     }
 

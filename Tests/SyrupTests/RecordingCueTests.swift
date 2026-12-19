@@ -304,6 +304,103 @@ struct RecordingCuePresentationTests {
 
         #expect(cue.states.first == .recording(caption: "Revising last result"))
     }
+
+    @Test
+    func recordingCueControllerPreservesLevelTranscriptAndStartTimeAcrossSameRunCaptionUpdates() async throws {
+        let model = RecordingCueModel()
+        let controller = RecordingCueController(model: model, typewriterIntervalNanoseconds: 1_000_000)
+        defer { controller.apply(.hidden) }
+
+        controller.apply(.recording(caption: nil))
+        #expect(model.phase == .recording(caption: nil))
+        let initialStartedAt = try #require(model.recordingStartedAt)
+        controller.updateLevel(0.68)
+        controller.updateTranscript("hello world")
+        await waitFor { model.transcript == "hello world" }
+
+        // Same-run caption update (e.g. Hybrid latch) updates ONLY phase caption without resetting wave, transcript, or timer.
+        controller.apply(.recording(caption: "Press again to finish"))
+        #expect(model.phase == .recording(caption: "Press again to finish"))
+        #expect(model.level == 0.68)
+        #expect(model.transcript == "hello world")
+        #expect(model.recordingStartedAt == initialStartedAt)
+
+        // Transitioning through .processing to a new .recording run performs a full reset.
+        controller.apply(.processing)
+        #expect(model.phase == .processing)
+        controller.apply(.recording(caption: "Next"))
+        #expect(model.phase == .recording(caption: "Next"))
+        #expect(model.level == 0)
+        #expect(model.transcript.isEmpty)
+    }
+
+    @Test
+    func recordingCueCaptionReflectsHybridAndModifierLatchesWithBaseCaptions() async {
+        let cue = SpyRecordingCue()
+        let settings = makeCueTestSettings()
+        settings.hotkeyMode = .hybrid
+        let secondID = settings.addWorkflow(from: WorkflowTemplate(id: "mail", name: "Mail", kind: .transcribeOnly(cleanup: true)))
+        let primaryID = settings.workflowList.workflows[0].id
+        settings.setActiveWorkflowID(primaryID)
+
+        let clock = ManualRecordingClock()
+        let recorder = LevelRecorder()
+        let state = AppState.fixture(
+            settings: settings,
+            audioRecorder: recorder,
+            transcriber: FakeTranscriber(.suspended),
+            transformer: FakeTextTransformer(.success("ok")),
+            pasteboard: SpyPasteboard(),
+            feedback: SpyFeedback(),
+            autoPaster: SpyAutoPaster(),
+            errorResetDelayNanoseconds: 0,
+            feedbackFlashDurationNanoseconds: 0,
+            maximumRecordingDurationNanoseconds: 0,
+            recordingClock: clock,
+            recordingCue: cue
+        )
+
+        // 1. Default workflow hybrid latch updates cue from nil to "Press again to finish".
+        state.triggerPressed()
+        await waitFor { recorder.startCount == 1 }
+        #expect(cue.states == [.recording(caption: nil)])
+        clock.advance(by: .milliseconds(100))
+        state.triggerReleased()
+        #expect(state.recordingCueCaption == "Press again to finish")
+        #expect(cue.states == [.recording(caption: nil), .recording(caption: "Press again to finish")])
+        state.cancelRequested()
+        await state.waitForPendingWork()
+
+        // 2. Non-active workflow hybrid latch combines workflow name and latch hint.
+        state.triggerPressed(workflowID: secondID)
+        await waitFor { recorder.startCount == 2 }
+        #expect(state.recordingCueCaption == "Mail")
+        clock.advance(by: .milliseconds(100))
+        state.triggerReleased()
+        #expect(state.isHybridRecordingLatched == false)
+        state.triggerReleased(workflowID: secondID)
+        #expect(state.recordingCueCaption == "Mail · Press again to finish")
+        #expect(cue.states.last == .recording(caption: "Mail · Press again to finish"))
+        state.cancelRequested()
+        await state.waitForPendingWork()
+
+        // 3. Modifier latch updates cue caption live while recording (and combines with workflow name).
+        state.triggerPressed(workflowID: nil, runMode: .hold)
+        await waitFor { recorder.startCount == 3 }
+        state.activeModifierLatchTrigger = .rightCommand
+        #expect(state.recordingCueCaption == "Double-tap Right ⌘ to finish")
+        #expect(cue.states.last == .recording(caption: "Double-tap Right ⌘ to finish"))
+        state.cancelRequested()
+        await state.waitForPendingWork()
+        #expect(state.activeModifierLatchTrigger == nil)
+
+        state.triggerPressed(workflowID: secondID, runMode: .hold)
+        await waitFor { recorder.startCount == 4 }
+        state.activeModifierLatchTrigger = .fn
+        #expect(state.recordingCueCaption == "Mail · Double-tap Fn to finish")
+        state.cancelRequested()
+        await state.waitForPendingWork()
+    }
 }
 
 // MARK: - Helpers

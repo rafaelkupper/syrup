@@ -7,7 +7,7 @@ import Testing
 struct RunLifecycleModelTests {
     typealias Model = RunLifecycleModel
 
-    static let configurations: [Model] = [HotkeyMode.hold, .toggle].flatMap { mode in
+    static let configurations: [Model] = HotkeyMode.allCases.flatMap { mode in
         [false, true].map { Model(hotkeyMode: mode, autoPaste: $0) }
     }
 
@@ -40,6 +40,9 @@ struct RunLifecycleModelTests {
             return (run.transformPending == (run.position == .waitingForTransform))
                 && (run.transcriptPending == false || [.waitingForStop, .waitingForTranscript].contains(run.position))
                 && run.transcriptResult == nil && run.transformResult == nil
+        })
+        checker.expect("hybrid latch only exists in hybrid mode", holdsIn: { state in
+            state.run?.isLatched != true || model.hotkeyMode == .hybrid
         })
     }
 
@@ -90,6 +93,23 @@ struct RunLifecycleModelTests {
                       run.purpose != .revision else { return true }
                 return to.run == nil && to.pipeline == .idle && to.flash == false
                     && model.step(from, action)?.effects == Model.Effects()
+            })
+        }
+        if model.hotkeyMode == .hybrid {
+            checker.expect("a short tap in hybrid mode latches instead of discarding or stopping", holdsOnEveryStep: { from, action, to in
+                guard let run = from.run, from.pipeline == .recording,
+                      run.phase == .capturing, run.heldLong == false, run.isLatched == false, from.paused == false
+                else { return true }
+                let matchesRelease = switch run.purpose {
+                case .dictation(let trigger): action == .release(trigger)
+                case .revision: action == .revisionRelease
+                }
+                guard matchesRelease else { return true }
+                return to.pipeline == .recording && to.run?.phase == .capturing && to.run?.isLatched == true
+            })
+            checker.expect("starting a revision from the menu starts latched in hybrid mode", holdsOnEveryStep: { from, action, to in
+                guard action == .revisionMenu, from.pipeline.acceptsNewRun, from.hasResult else { return true }
+                return to.pipeline == .recording && to.run?.isLatched == true
             })
         }
     }

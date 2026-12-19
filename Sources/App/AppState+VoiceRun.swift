@@ -102,7 +102,7 @@ extension AppState {
         guard let volume = SoundGating.volumeIfEnabled(settings.playStartSound, volume: settings.soundVolume) else {
             return
         }
-        if run.hotkeyMode == .toggle {
+        if run.hotkeyMode == .toggle || run.hotkeyMode == .hybrid || run.isPreQualifiedModifierHold {
             feedback.playSound(.recordingStarted, volume: volume)
             return
         }
@@ -367,14 +367,27 @@ extension AppState {
         }
     }
 
+    func latchOrStopRecording() {
+        guard let run = activeRun, run.recordingPhase == .capturing else { return }
+        if run.triggeredAt.duration(to: recordingClock.now) < Self.minimumHold {
+            run.isLatched = true
+            isHybridRecordingLatched = true
+            status.syncRecordingCue()
+        } else {
+            requestStopRecording(.hotkey)
+        }
+    }
+
     func requestStopRecording(_ reason: RunStopReason) {
         guard let run = activeRun else { return }
 
         switch (run.recordingPhase, reason) {
         case (.capturing, .hotkey) where run.hotkeyMode == .hold
+            && run.isPreQualifiedModifierHold == false
             && run.triggeredAt.duration(to: recordingClock.now) < Self.minimumHold:
             cancelRequested()
         case (.capturing, _):
+            isHybridRecordingLatched = false
             disarmCancelConfirmation()
             run.startSoundTask?.cancel()
             metrics.begin(.releaseToRecorderStopped, runID: run.id)

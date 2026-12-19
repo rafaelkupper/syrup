@@ -324,7 +324,8 @@ private struct FnTransition {
     private func command(for event: PipelineEvent) -> PipelineCommand {
         let traits: ActiveRunTraits? = switch state.app {
         case .recording, .busy:
-            ActiveRunTraits(isRevision: false, hotkeyMode: model.hotkeyMode, triggerWorkflowID: nil, deliveryCommitted: false)
+            ActiveRunTraits(isRevision: false, hotkeyMode: model.hotkeyMode, triggerWorkflowID: nil,
+                            deliveryCommitted: false, isLatched: false)
         case .idle, .error:
             nil
         }
@@ -347,7 +348,7 @@ private struct FnTransition {
 
     private mutating func perform(_ command: PipelineCommand, byFn: Bool) {
         switch command {
-        case .ignore, .startRevision:
+        case .ignore, .startRevision, .latchOrStopRecording:
             break
         case .startRun:
             setApp(.recording(age: 0, byFn: byFn))

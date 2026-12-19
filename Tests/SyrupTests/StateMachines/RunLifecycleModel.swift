@@ -56,6 +56,7 @@ struct RunLifecycleModel: StateMachineModel {
         var position = Position.starting
         var phase = PipelineRun.RecordingPhase.capturing
         var heldLong = false
+        var isLatched = false
         var lastBufferQuiet = false
         var failed = false
         var committed = false
@@ -87,7 +88,8 @@ struct RunLifecycleModel: StateMachineModel {
             var parts = ["\(pipeline)"]
             if let run {
                 parts.append("run(\(run.purpose), \(run.position), \(run.phase)"
-                    + (run.heldLong ? ", held" : "") + (run.lastBufferQuiet ? ", quiet" : "")
+                    + (run.heldLong ? ", held" : "") + (run.isLatched ? ", latched" : "")
+                    + (run.lastBufferQuiet ? ", quiet" : "")
                     + (run.failed ? ", failed" : "") + (run.committed ? ", committed" : "") + ")")
             }
             if hasResult { parts.append("result") }
@@ -348,7 +350,8 @@ private struct Transition {
         let traits = state.run.map { run in
             ActiveRunTraits(
                 isRevision: run.purpose.isRevision, hotkeyMode: model.hotkeyMode,
-                triggerWorkflowID: run.purpose.triggerWorkflow.flatMap(id), deliveryCommitted: run.committed
+                triggerWorkflowID: run.purpose.triggerWorkflow.flatMap(id), deliveryCommitted: run.committed,
+                isLatched: run.isLatched
             )
         }
         return PipelineTransitions.command(for: event, in: state.pipeline, run: traits, hasLastResult: state.hasResult)
@@ -359,10 +362,12 @@ private struct Transition {
         case .ignore:
             break
         case .startRun(let workflowID):
-            startRun(.dictation(workflowID == nil ? .dictate : .workflow))
+            startRun(.dictation(workflowID == nil ? .dictate : .workflow), startedFromMenu: false)
         case .startRevision:
             guard state.pipeline.acceptsNewRun, state.hasResult else { return }
-            startRun(.revision)
+            startRun(.revision, startedFromMenu: reason == .menu)
+        case .latchOrStopRecording:
+            latchOrStopRecording()
         case .stopRecording:
             requestStopRecording(reason)
         case .cancelRun:
@@ -372,7 +377,7 @@ private struct Transition {
 
     // MARK: - Run start and end
 
-    private mutating func startRun(_ purpose: RunLifecycleModel.Purpose) {
+    private mutating func startRun(_ purpose: RunLifecycleModel.Purpose, startedFromMenu: Bool) {
         // Keeps the model finite; see `staleLimit`.
         guard state.staleTranscripts + state.staleTransforms < RunLifecycleModel.staleLimit else {
             refusedStart = true
@@ -381,7 +386,10 @@ private struct Transition {
         // beginRun
         state.errorReset = false
         state.flash = false
-        state.run = RunLifecycleModel.Run(purpose: purpose)
+        state.run = RunLifecycleModel.Run(
+            purpose: purpose,
+            isLatched: startedFromMenu && model.hotkeyMode == .hybrid
+        )
         state.pipeline = .recording
     }
 
@@ -442,6 +450,15 @@ private struct Transition {
     }
 
     // MARK: - Recording (AppState+VoiceRun)
+
+    private mutating func latchOrStopRecording() {
+        guard let run = state.run, run.phase == .capturing else { return }
+        if run.heldLong == false {
+            state.run?.isLatched = true
+        } else {
+            requestStopRecording(.hotkey)
+        }
+    }
 
     private mutating func requestStopRecording(_ reason: RunStopReason) {
         guard let run = state.run else { return }

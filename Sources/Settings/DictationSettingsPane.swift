@@ -2,6 +2,66 @@ import AppKit
 import KeyboardShortcuts
 import SwiftUI
 
+/// Pure, testable copy for hotkey mode and standalone modifier key settings.
+enum HotkeySettingsCopy {
+    static func modeCaption(_ mode: HotkeyMode) -> String {
+        switch mode {
+        case .hold:
+            "Hold to record, release to finish"
+        case .toggle:
+            "Press once to start, again to finish"
+        case .hybrid:
+            "Tap to toggle hands-free, or hold to talk"
+        }
+    }
+
+    static func modifierCaption(trigger: ModifierTrigger, mode: HotkeyMode) -> String {
+        switch trigger {
+        case .off:
+            "Use a modifier key on its own to start dictating"
+        case .fn:
+            mode == .toggle
+                ? "Double-tap Fn to start, and tap once to stop"
+                : "Hold Fn to talk, or double-tap to start and again to stop"
+        case .rightCommand, .rightOption:
+            mode == .toggle
+                ? "Double-tap \(trigger.displayName) to start, and tap once to stop"
+                : "Hold \(trigger.displayName) briefly to talk, or double-tap for hands-free"
+        }
+    }
+
+    static func tryItPrefix(for mode: HotkeyMode) -> String {
+        switch mode {
+        case .hold:
+            "Try it now. Hold"
+        case .toggle:
+            "Try it now. Press"
+        case .hybrid:
+            "Try it now. Tap or hold"
+        }
+    }
+
+    static func readyDetail(modifierTrigger: ModifierTrigger, mode: HotkeyMode) -> String {
+        switch modifierTrigger {
+        case .off:
+            "Ready."
+        case .fn, .rightCommand, .rightOption:
+            mode == .toggle
+                ? "Ready. \(modifierTrigger.displayName) works too: double-tap to start."
+                : "Ready. \(modifierTrigger.displayName) works too: hold it, or double-tap to start."
+        }
+    }
+
+    static func pausedDetail(modifierTrigger: ModifierTrigger) -> String {
+        switch modifierTrigger {
+        case .off:
+            "Dictate and Revise do nothing until you resume."
+        case .fn, .rightCommand, .rightOption:
+            "Dictate, Revise, and \(modifierTrigger.displayName) do nothing until you resume."
+        }
+    }
+}
+
 /// How you start a dictation and how Syrup listens.
 struct DictationSettingsPane: View {
     @Bindable var settings: AppSettings
@@ -46,13 +106,14 @@ struct DictationSettingsPane: View {
                 Picker("Shortcuts work by", selection: $settings.hotkeyMode) {
                     Text("Holding").tag(HotkeyMode.hold)
                     Text("Pressing twice").tag(HotkeyMode.toggle)
+                    Text("Hybrid").tag(HotkeyMode.hybrid)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
             } label: {
                 Text("Shortcuts work by")
-                Text(settings.hotkeyMode == .hold ? "Hold to record, release to finish" : "Press once to start, again to finish")
+                Text(HotkeySettingsCopy.modeCaption(settings.hotkeyMode))
             }
 
             LabeledContent {
@@ -60,9 +121,7 @@ struct DictationSettingsPane: View {
                     .labelsHidden()
             } label: {
                 Text("Also use the Fn key")
-                Text(settings.hotkeyMode == .hold
-                     ? "Hold Fn to talk, or double-tap to start and again to stop"
-                     : "Double-tap Fn to start, and tap once to stop")
+                Text(HotkeySettingsCopy.modifierCaption(trigger: .fn, mode: settings.hotkeyMode))
             }
 
             if settings.dictateWithFnKey {

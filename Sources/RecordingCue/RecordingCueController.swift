@@ -65,6 +65,10 @@ final class RecordingCueController: RecordingCuePresenting {
             model.phase = .hidden
             fadeOut()
         case .recording(let caption):
+            if case .recording = previousState {
+                model.phase = .recording(caption: caption)
+                return
+            }
             model.isOutputPreview = false
             model.level = 0
             model.transcript = ""

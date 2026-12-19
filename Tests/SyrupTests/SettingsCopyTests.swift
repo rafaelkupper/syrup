@@ -836,3 +836,36 @@ struct SpeechModelStatusCopyTests {
         }
     }
 }
+
+struct HotkeySettingsCopyTests {
+    @Test func hotkeyModeAndModifierCopyCoverEveryCombination() {
+        #expect(HotkeySettingsCopy.modeCaption(.hold) == "Hold to record, release to finish")
+        #expect(HotkeySettingsCopy.modeCaption(.toggle) == "Press once to start, again to finish")
+        #expect(HotkeySettingsCopy.modeCaption(.hybrid) == "Tap to toggle hands-free, or hold to talk")
+
+        #expect(HotkeySettingsCopy.modifierCaption(trigger: .off, mode: .hold) == "Use a modifier key on its own to start dictating")
+        #expect(HotkeySettingsCopy.modifierCaption(trigger: .off, mode: .toggle) == "Use a modifier key on its own to start dictating")
+        #expect(HotkeySettingsCopy.modifierCaption(trigger: .fn, mode: .hold) == "Hold Fn to talk, or double-tap to start and again to stop")
+        #expect(HotkeySettingsCopy.modifierCaption(trigger: .fn, mode: .hybrid) == "Hold Fn to talk, or double-tap to start and again to stop")
+        #expect(HotkeySettingsCopy.modifierCaption(trigger: .fn, mode: .toggle) == "Double-tap Fn to start, and tap once to stop")
+        #expect(HotkeySettingsCopy.modifierCaption(trigger: .rightCommand, mode: .hold) == "Hold Right ⌘ briefly to talk, or double-tap for hands-free")
+        #expect(HotkeySettingsCopy.modifierCaption(trigger: .rightCommand, mode: .hybrid) == "Hold Right ⌘ briefly to talk, or double-tap for hands-free")
+        #expect(HotkeySettingsCopy.modifierCaption(trigger: .rightCommand, mode: .toggle) == "Double-tap Right ⌘ to start, and tap once to stop")
+        #expect(HotkeySettingsCopy.modifierCaption(trigger: .rightOption, mode: .hold) == "Hold Right ⌥ briefly to talk, or double-tap for hands-free")
+        #expect(HotkeySettingsCopy.modifierCaption(trigger: .rightOption, mode: .toggle) == "Double-tap Right ⌥ to start, and tap once to stop")
+
+        #expect(HotkeySettingsCopy.tryItPrefix(for: .hold) == "Try it now. Hold")
+        #expect(HotkeySettingsCopy.tryItPrefix(for: .toggle) == "Try it now. Press")
+        #expect(HotkeySettingsCopy.tryItPrefix(for: .hybrid) == "Try it now. Tap or hold")
+
+        #expect(HotkeySettingsCopy.readyDetail(modifierTrigger: .off, mode: .hold) == "Ready.")
+        #expect(HotkeySettingsCopy.readyDetail(modifierTrigger: .fn, mode: .hold) == "Ready. Fn works too: hold it, or double-tap to start.")
+        #expect(HotkeySettingsCopy.readyDetail(modifierTrigger: .rightCommand, mode: .hybrid) == "Ready. Right ⌘ works too: hold it, or double-tap to start.")
+        #expect(HotkeySettingsCopy.readyDetail(modifierTrigger: .rightOption, mode: .toggle) == "Ready. Right ⌥ works too: double-tap to start.")
+
+        #expect(HotkeySettingsCopy.pausedDetail(modifierTrigger: .off) == "Dictate and Revise do nothing until you resume.")
+        #expect(HotkeySettingsCopy.pausedDetail(modifierTrigger: .fn) == "Dictate, Revise, and Fn do nothing until you resume.")
+        #expect(HotkeySettingsCopy.pausedDetail(modifierTrigger: .rightCommand) == "Dictate, Revise, and Right ⌘ do nothing until you resume.")
+        #expect(HotkeySettingsCopy.pausedDetail(modifierTrigger: .rightOption) == "Dictate, Revise, and Right ⌥ do nothing until you resume.")
+    }
+}

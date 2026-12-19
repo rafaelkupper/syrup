@@ -99,7 +99,7 @@ struct HomeSettingsPane: View {
             if headline.after.isEmpty == false {
                 Text(headline.after)
             }
-            if dictateShortcut == nil, phase == .idle {
+            if dictateShortcut == nil, state.settings.modifierTrigger == .off || workflow.input == .selection, phase == .idle {
                 Button("Set Shortcut…") {
                     navigation.selectedTab = .dictation
                 }
@@ -111,7 +111,7 @@ struct HomeSettingsPane: View {
     private var statusDetail: String {
         switch phase {
         case .paused:
-            return "Dictate, Revise, and Fn do nothing until you resume."
+            return HotkeySettingsCopy.pausedDetail(modifierTrigger: state.settings.modifierTrigger)
         case .idle:
             let warnings = attentionItems.filter { $0.severity == .warning }.count
             if warnings > 0 {
@@ -119,12 +119,10 @@ struct HomeSettingsPane: View {
                     ? "1 thing needs your attention, but you can still dictate."
                     : "\(warnings) things need your attention, but you can still dictate."
             }
-            if state.settings.dictateWithFnKey {
-                return state.settings.hotkeyMode == .hold
-                    ? "Ready. Fn works too: hold it, or double-tap to start."
-                    : "Ready. Fn works too: double-tap to start."
-            }
-            return "Ready."
+            return HotkeySettingsCopy.readyDetail(
+                modifierTrigger: state.settings.modifierTrigger,
+                mode: state.settings.hotkeyMode
+            )
         case .recording, .transcribing, .translating:
             return "Results land on the clipboard when they're ready."
         case .error:
@@ -256,7 +254,7 @@ struct HomeSettingsPane: View {
         VStack(alignment: .leading, spacing: 6) {
             if let shortcut = dictateShortcut, workflow.input == .voice {
                 HStack(spacing: 4) {
-                    Text(state.settings.hotkeyMode == .hold ? "Try it now. Hold" : "Try it now. Press")
+                    Text(HotkeySettingsCopy.tryItPrefix(for: state.settings.hotkeyMode))
                     ShortcutChip(text: shortcut.description)
                     Text("and say something.")
                 }
@@ -358,7 +356,9 @@ struct HomeSettingsPane: View {
             input: workflow.input,
             mode: state.settings.hotkeyMode,
             hasShortcut: dictateShortcut != nil,
-            isFnLatched: state.isFnRecordingLatched
+            modifierTrigger: state.settings.modifierTrigger,
+            latchedModifierTrigger: state.activeModifierLatchTrigger,
+            isHybridLatched: state.isHybridRecordingLatched
         )
     }
 

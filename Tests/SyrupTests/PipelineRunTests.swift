@@ -3,9 +3,13 @@ import Testing
 @testable import Syrup
 
 struct PipelineTransitionsTests {
-    private let hold = ActiveRunTraits(isRevision: false, hotkeyMode: .hold, triggerWorkflowID: nil, deliveryCommitted: false)
-    private let toggle = ActiveRunTraits(isRevision: false, hotkeyMode: .toggle, triggerWorkflowID: nil, deliveryCommitted: false)
-    private let revisionHold = ActiveRunTraits(isRevision: true, hotkeyMode: .hold, triggerWorkflowID: nil, deliveryCommitted: false)
+    private let hold = ActiveRunTraits(isRevision: false, hotkeyMode: .hold, triggerWorkflowID: nil, deliveryCommitted: false, isLatched: false)
+    private let toggle = ActiveRunTraits(isRevision: false, hotkeyMode: .toggle, triggerWorkflowID: nil, deliveryCommitted: false, isLatched: false)
+    private let hybridUnlatched = ActiveRunTraits(isRevision: false, hotkeyMode: .hybrid, triggerWorkflowID: nil, deliveryCommitted: false, isLatched: false)
+    private let hybridLatched = ActiveRunTraits(isRevision: false, hotkeyMode: .hybrid, triggerWorkflowID: nil, deliveryCommitted: false, isLatched: true)
+    private let revisionHold = ActiveRunTraits(isRevision: true, hotkeyMode: .hold, triggerWorkflowID: nil, deliveryCommitted: false, isLatched: false)
+    private let revisionHybridUnlatched = ActiveRunTraits(isRevision: true, hotkeyMode: .hybrid, triggerWorkflowID: nil, deliveryCommitted: false, isLatched: false)
+    private let revisionHybridLatched = ActiveRunTraits(isRevision: true, hotkeyMode: .hybrid, triggerWorkflowID: nil, deliveryCommitted: false, isLatched: true)
 
     private func command(_ event: PipelineEvent, _ state: PipelineState, _ run: ActiveRunTraits? = nil,
                          hasLastResult: Bool = true) -> PipelineCommand {
@@ -23,7 +27,7 @@ struct PipelineTransitionsTests {
     @Test func holdStopsOnReleaseAndToggleStopsOnTheSecondPressOfTheSameTrigger() {
         let workflow = UUID()
         let toggleWorkflow = ActiveRunTraits(isRevision: false, hotkeyMode: .toggle, triggerWorkflowID: workflow,
-                                             deliveryCommitted: false)
+                                             deliveryCommitted: false, isLatched: false)
         #expect(command(.triggerReleased(workflowID: nil), .recording, hold) == .stopRecording)
         #expect(command(.triggerPressed(workflowID: nil), .recording, hold) == .ignore)
         #expect(command(.triggerPressed(workflowID: nil), .recording, toggle) == .stopRecording)
@@ -57,7 +61,7 @@ struct PipelineTransitionsTests {
     }
 
     @Test func aTriggerPressAfterDeliveryIsCommittedLeavesTheRunToFinish() {
-        let committed = ActiveRunTraits(isRevision: false, hotkeyMode: .hold, triggerWorkflowID: nil, deliveryCommitted: true)
+        let committed = ActiveRunTraits(isRevision: false, hotkeyMode: .hold, triggerWorkflowID: nil, deliveryCommitted: true, isLatched: false)
         for state in [PipelineState.transcribing, .translating] {
             #expect(command(.triggerPressed(workflowID: nil), state, committed) == .ignore)
             #expect(command(.triggerPressed(workflowID: UUID()), state, committed) == .ignore)
@@ -65,11 +69,52 @@ struct PipelineTransitionsTests {
     }
 
     @Test func cancelEndsAnyRunUntilDeliveryIsCommitted() {
-        let committed = ActiveRunTraits(isRevision: false, hotkeyMode: .hold, triggerWorkflowID: nil, deliveryCommitted: true)
+        let committed = ActiveRunTraits(isRevision: false, hotkeyMode: .hold, triggerWorkflowID: nil, deliveryCommitted: true, isLatched: false)
         #expect(command(.cancel, .idle) == .ignore)
         #expect(command(.cancel, .error("x")) == .cancelRun)
         #expect(command(.cancel, .recording, hold) == .cancelRun)
         #expect(command(.cancel, .translating, committed) == .ignore)
+    }
+
+    @Test func hybridTransitionsRespectLatchStateAndTriggerOwnership() {
+        let workflowA = UUID()
+        let workflowB = UUID()
+        let hybridWorkflowLatched = ActiveRunTraits(
+            isRevision: false, hotkeyMode: .hybrid, triggerWorkflowID: workflowA, deliveryCommitted: false, isLatched: true
+        )
+        let holdLatchedHypothetical = ActiveRunTraits(
+            isRevision: false, hotkeyMode: .hold, triggerWorkflowID: nil, deliveryCommitted: false, isLatched: true
+        )
+        let revisionHoldLatchedHypothetical = ActiveRunTraits(
+            isRevision: true, hotkeyMode: .hold, triggerWorkflowID: nil, deliveryCommitted: false, isLatched: true
+        )
+        let revisionToggle = ActiveRunTraits(
+            isRevision: true, hotkeyMode: .toggle, triggerWorkflowID: nil, deliveryCommitted: false, isLatched: false
+        )
+
+        // Dictation in hybrid: unlatched ignores press (repeats), release -> latchOrStopRecording.
+        #expect(command(.triggerPressed(workflowID: nil), .recording, hybridUnlatched) == .ignore)
+        #expect(command(.triggerReleased(workflowID: nil), .recording, hybridUnlatched) == .latchOrStopRecording)
+        #expect(command(.triggerReleased(workflowID: workflowA), .recording, hybridUnlatched) == .ignore)
+
+        // Dictation in hybrid: latched stops on same trigger press, ignores different trigger and release.
+        #expect(command(.triggerPressed(workflowID: nil), .recording, hybridLatched) == .stopRecording)
+        #expect(command(.triggerReleased(workflowID: nil), .recording, hybridLatched) == .ignore)
+        #expect(command(.triggerPressed(workflowID: workflowA), .recording, hybridWorkflowLatched) == .stopRecording)
+        #expect(command(.triggerPressed(workflowID: workflowB), .recording, hybridWorkflowLatched) == .ignore)
+        #expect(command(.triggerPressed(workflowID: nil), .recording, hybridWorkflowLatched) == .ignore)
+        #expect(command(.triggerPressed(workflowID: nil), .recording, holdLatchedHypothetical) == .ignore)
+
+        // Revision in hybrid: symmetric rules, and dictation never crosses over.
+        #expect(command(.revisionPressed, .recording, revisionHybridUnlatched) == .ignore)
+        #expect(command(.revisionReleased, .recording, revisionHybridUnlatched) == .latchOrStopRecording)
+        #expect(command(.revisionPressed, .recording, revisionHybridLatched) == .stopRecording)
+        #expect(command(.revisionReleased, .recording, revisionHybridLatched) == .ignore)
+        #expect(command(.revisionPressed, .recording, revisionHoldLatchedHypothetical) == .ignore)
+        #expect(command(.revisionPressed, .recording, revisionToggle) == .stopRecording)
+        #expect(command(.revisionReleased, .recording, revisionToggle) == .ignore)
+        #expect(command(.triggerPressed(workflowID: nil), .recording, revisionHybridLatched) == .ignore)
+        #expect(command(.revisionPressed, .recording, hybridLatched) == .ignore)
     }
 }
 
@@ -301,6 +346,127 @@ struct PipelineRunTests {
 
         #expect(state.pipelineState == .idle)
         #expect(clipboard.writes.isEmpty)
+    }
+
+    @Test func hybridShortTapLatchesSameRunAndExactThresholdStopsWithoutLatching() async throws {
+        let (settings, defaults) = try settings()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        settings.hotkeyMode = .hybrid
+        let recorder = LevelRecorder()
+        let clock = ManualRecordingClock()
+        let clipboard = SpyPasteboard()
+        let state = AppState.fixture(
+            settings: settings,
+            audioRecorder: recorder,
+            transcriber: FakeTranscriber(.success("fixture")),
+            transformer: FakeTextTransformer(.success("Done")),
+            pasteboard: clipboard,
+            feedback: SpyFeedback(),
+            autoPaster: SpyAutoPaster(),
+            maximumRecordingDurationNanoseconds: 0,
+            recordingClock: clock
+        )
+
+        // 1. Tap released at 299 ms latches the same run, keeps audio open, clears isHybridRecordingLatched on accepted stop in releaseTail.
+        state.triggerPressed()
+        await eventually { recorder.startCount == 1 }
+        let runID = try #require(state.activeRunID)
+        // Key repeat while unlatched is ignored.
+        state.triggerPressed()
+        #expect(state.activeRunID == runID)
+        #expect(state.isHybridRecordingLatched == false)
+
+        recorder.yield(dBFS: -10)
+        await eventually { state.activeRun?.lastLevelAt != nil }
+        clock.advance(by: .milliseconds(299))
+        state.triggerReleased()
+        #expect(state.pipelineState == .recording)
+        #expect(state.activeRunID == runID)
+        #expect(state.activeRun?.isLatched == true)
+        #expect(state.isHybridRecordingLatched == true)
+        #expect(recorder.startCount == 1)
+
+        // Second press stops and clears isHybridRecordingLatched immediately while entering releaseTail.
+        state.triggerPressed()
+        #expect(state.pipelineState == .recording)
+        #expect(state.activeRun?.recordingPhase == .releaseTail)
+        #expect(state.isHybridRecordingLatched == false)
+        // Releasing the stopping press changes nothing.
+        state.triggerReleased()
+        clock.advance(by: ReleaseTail.deadline)
+        await settle(state)
+        #expect(clipboard.writes == ["Done"])
+
+        // 2. Holding to exact 300 ms stops on release (entering releaseTail), and a duplicate release during releaseTail never latches.
+        state.triggerPressed()
+        await eventually { recorder.startCount == 2 }
+        recorder.yield(dBFS: -10)
+        await eventually { state.activeRun?.lastLevelAt != nil }
+        clock.advance(by: .milliseconds(300))
+        state.triggerReleased()
+        #expect(state.pipelineState == .recording)
+        #expect(state.activeRun?.recordingPhase == .releaseTail)
+        #expect(state.activeRun?.isLatched == false)
+        #expect(state.isHybridRecordingLatched == false)
+
+        // Duplicate release during releaseTail must not latch.
+        state.triggerReleased()
+        #expect(state.activeRun?.isLatched == false)
+        #expect(state.isHybridRecordingLatched == false)
+
+        clock.advance(by: ReleaseTail.deadline)
+        await settle(state)
+        #expect(clipboard.writes == ["Done", "Done"])
+
+        // 3. Cancelling a latched hybrid run clears isHybridRecordingLatched.
+        state.triggerPressed()
+        await eventually { recorder.startCount == 3 }
+        clock.advance(by: .milliseconds(50))
+        state.triggerReleased()
+        #expect(state.isHybridRecordingLatched == true)
+        state.cancelRequested()
+        await state.waitForPendingWork()
+        #expect(state.isHybridRecordingLatched == false)
+        #expect(state.pipelineState == .idle)
+    }
+
+    @Test func preQualifiedModifierHoldDeliversOnImmediateReleaseWhileOrdinaryHoldDiscards() async throws {
+        let (settings, defaults) = try settings()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        settings.hotkeyMode = .hold
+        let recorder = LevelRecorder()
+        let clock = ManualRecordingClock()
+        let clipboard = SpyPasteboard()
+        let state = AppState.fixture(
+            settings: settings,
+            audioRecorder: recorder,
+            transcriber: FakeTranscriber(.success("fixture")),
+            transformer: FakeTextTransformer(.success("Delivered")),
+            pasteboard: clipboard,
+            feedback: SpyFeedback(),
+            autoPaster: SpyAutoPaster(),
+            maximumRecordingDurationNanoseconds: 0,
+            recordingClock: clock
+        )
+
+        // Ordinary hold released at 10 ms is discarded.
+        state.triggerPressed()
+        await eventually { recorder.startCount == 1 }
+        clock.advance(by: .milliseconds(10))
+        state.triggerReleased()
+        await state.waitForPendingWork()
+        #expect(state.pipelineState == .idle)
+        #expect(clipboard.writes.isEmpty)
+
+        // Pre-qualified modifier hold released at 10 ms delivers (already waited 300 ms before starting capture).
+        state.triggerPressed(runMode: .hold, preQualifiedModifierHold: true)
+        await eventually { recorder.startCount == 2 }
+        recorder.yield(dBFS: -60)
+        await eventually { state.activeRun?.lastBufferWasQuiet == true }
+        clock.advance(by: .milliseconds(10))
+        state.triggerReleased()
+        await settle(state)
+        #expect(clipboard.writes == ["Delivered"])
     }
 }
 

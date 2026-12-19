@@ -36,7 +36,7 @@ final class AppState {
     private(set) var pipelineState: PipelineState = .idle {
         willSet {
             if newValue != .recording {
-                isFnRecordingLatched = false
+                activeModifierLatchTrigger = nil
                 disarmCancelConfirmation()
             }
         }
@@ -60,8 +60,21 @@ final class AppState {
 
     // MARK: - Hotkeys
 
-    /// A hold-mode recording that a Fn double-tap keeps open after release, so releasing a key will not finish it.
-    var isFnRecordingLatched = false
+    /// A modifier-key double-tap latch keeping a recording open after release, and which trigger latched it.
+    var activeModifierLatchTrigger: ModifierTrigger? {
+        didSet {
+            if activeModifierLatchTrigger != nil, pipelineState == .recording {
+                status.syncRecordingCue()
+            }
+        }
+    }
+    /// Compatibility projection for the active modifier latch.
+    var isFnRecordingLatched: Bool {
+        get { activeModifierLatchTrigger != nil }
+        set { activeModifierLatchTrigger = newValue ? .fn : nil }
+    }
+    /// A hybrid-mode recording latched open by a short tap or menu revision start, waiting for a second press to finish.
+    var isHybridRecordingLatched = false
 
     var isHotkeyPaused = false {
         didSet {
@@ -281,17 +294,36 @@ final class AppState {
     }
 
     var recordingCueCaption: String? {
+        let base: String?
         if isRevisionRun {
-            return "Revising last result"
+            base = "Revising last result"
+        } else if let workflowID = activeRun?.configuration.workflowID,
+                  workflowID != settings.activeWorkflow.id,
+                  let workflow = settings.workflowList.workflows.first(where: { $0.id == workflowID }) {
+            base = workflow.name
+        } else {
+            base = nil
         }
 
-        guard let workflowID = activeRun?.configuration.workflowID,
-              workflowID != settings.activeWorkflow.id,
-              let workflow = settings.workflowList.workflows.first(where: { $0.id == workflowID })
-        else {
+        let latchHint: String?
+        if isHybridRecordingLatched {
+            latchHint = "Press again to finish"
+        } else if let trigger = activeModifierLatchTrigger {
+            latchHint = "Double-tap \(trigger.displayName) to finish"
+        } else {
+            latchHint = nil
+        }
+
+        switch (base, latchHint) {
+        case (let base?, let hint?):
+            return "\(base) · \(hint)"
+        case (let base?, nil):
+            return base
+        case (nil, let hint?):
+            return hint
+        case (nil, nil):
             return nil
         }
-        return workflow.name
     }
 
     var menuBarSymbol: String {
@@ -323,14 +355,25 @@ final class AppState {
         )
     }
 
-    func perform(_ command: PipelineCommand, stopReason: RunStopReason = .hotkey) {
+    func perform(
+        _ command: PipelineCommand,
+        stopReason: RunStopReason = .hotkey,
+        runModeOverride: HotkeyMode? = nil,
+        preQualifiedModifierHold: Bool = false
+    ) {
         switch command {
         case .ignore:
             break
         case .startRun(let workflowID):
-            startRun(workflowID: workflowID)
+            startRun(
+                workflowID: workflowID,
+                runModeOverride: runModeOverride,
+                preQualifiedModifierHold: preQualifiedModifierHold
+            )
         case .startRevision:
-            startRevision()
+            startRevision(startedFromMenu: stopReason == .menu)
+        case .latchOrStopRecording:
+            latchOrStopRecording()
         case .stopRecording:
             requestStopRecording(stopReason)
         case .cancelRun:
@@ -338,9 +381,17 @@ final class AppState {
         }
     }
 
-    func triggerPressed(workflowID: UUID? = nil) {
+    func triggerPressed(
+        workflowID: UUID? = nil,
+        runMode: HotkeyMode? = nil,
+        preQualifiedModifierHold: Bool = false
+    ) {
         guard isHotkeyPaused == false else { return }
-        perform(command(for: .triggerPressed(workflowID: workflowID)))
+        perform(
+            command(for: .triggerPressed(workflowID: workflowID)),
+            runModeOverride: runMode,
+            preQualifiedModifierHold: preQualifiedModifierHold
+        )
     }
 
     func triggerReleased(workflowID: UUID? = nil) {
@@ -432,11 +483,14 @@ final class AppState {
 
     /// Revises the newest successful result, like Copy Last: a failed retry of an older revision keeps
     /// that older base in history, and it must not become what the next revision works on.
-    func startRevision() {
+    func startRevision(startedFromMenu: Bool = false) {
         guard pipelineState.acceptsNewRun, let baseOutput = results.lastSuccessfulResult else { return }
-        startRevisionRun(configuration: RunConfigurationBuilder.revision(
-            of: settings.runConfiguration(workflowID: nil), base: baseOutput
-        ))
+        startRevisionRun(
+            configuration: RunConfigurationBuilder.revision(
+                of: settings.runConfiguration(workflowID: nil), base: baseOutput
+            ),
+            startedFromMenu: startedFromMenu
+        )
     }
 
     private func cancelActiveRun() {
@@ -510,11 +564,16 @@ final class AppState {
         status.cancelSuccess()
         clearRunTracking()
         activeRun = run
+        isHybridRecordingLatched = run.isLatched
         foregroundActivityChanged?(true)
         pipelineState = state
     }
 
-    func startRun(workflowID: UUID? = nil) {
+    func startRun(
+        workflowID: UUID? = nil,
+        runModeOverride: HotkeyMode? = nil,
+        preQualifiedModifierHold: Bool = false
+    ) {
         let foreground = frontmostApplication(workflowID == nil && settings.workflowList.appRouting.isEmpty == false)
         let resolvedID = workflowID ?? settings.workflowList.routedWorkflowID(for: foreground.bundleID)
         let workflow = resolvedID.flatMap { id in
@@ -528,6 +587,8 @@ final class AppState {
             triggerWorkflowID: workflowID,
             triggeredAt: recordingClock.now,
             settings: settings,
+            hotkeyModeOverride: runModeOverride,
+            isPreQualifiedModifierHold: preQualifiedModifierHold,
             holdsPaste: holdsPasteNow,
             activities: processActivity,
             isVoiceInput: workflow.input == .voice,
@@ -630,12 +691,13 @@ final class AppState {
         return configuration
     }
 
-    private func startRevisionRun(configuration: RunConfiguration) {
+    private func startRevisionRun(configuration: RunConfiguration, startedFromMenu: Bool = false) {
         let run = PipelineRun(
             configuration: configuration,
             triggerWorkflowID: nil,
             triggeredAt: recordingClock.now,
             settings: settings,
+            startedFromRevisionMenu: startedFromMenu,
             holdsPaste: holdsPasteNow,
             activities: processActivity,
             providerSnapshot: configuration.purpose.isTransformation ? providerSnapshot(for: configuration) : nil,
@@ -944,6 +1006,7 @@ final class AppState {
             outputVolume.restore()
         }
         activeRun = nil
+        isHybridRecordingLatched = false
         foregroundActivityChanged?(false)
         metrics.discard(runID: run.id)
     }

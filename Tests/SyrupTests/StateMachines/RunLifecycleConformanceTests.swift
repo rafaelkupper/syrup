@@ -76,6 +76,7 @@ struct RunObservation: Equatable, CustomStringConvertible {
         var isRevision: Bool
         var fromWorkflowShortcut: Bool
         var phase: PipelineRun.RecordingPhase
+        var isLatched: Bool
         var committed: Bool
         var failed: Bool
         var lastBufferQuiet: Bool
@@ -83,6 +84,7 @@ struct RunObservation: Equatable, CustomStringConvertible {
 
     var pipeline: PipelineState
     var run: RunView?
+    var isHybridLatched: Bool
     var hasResult: Bool
     var hasPendingResult: Bool
     var paused: Bool
@@ -249,9 +251,11 @@ final class RunLifecycleHarness {
             run: model.run.map { run in
                 RunObservation.RunView(
                     isRevision: run.purpose == .revision, fromWorkflowShortcut: run.purpose == .dictation(.workflow),
-                    phase: run.phase, committed: run.committed, failed: run.failed, lastBufferQuiet: run.lastBufferQuiet
+                    phase: run.phase, isLatched: run.isLatched, committed: run.committed, failed: run.failed,
+                    lastBufferQuiet: run.lastBufferQuiet
                 )
             },
+            isHybridLatched: model.pipeline == .recording && model.run?.phase == .capturing && model.run?.isLatched == true,
             hasResult: model.hasResult,
             hasPendingResult: model.hasPendingResult,
             paused: model.paused,
@@ -282,10 +286,11 @@ final class RunLifecycleHarness {
                 RunObservation.RunView(
                     isRevision: run.configuration.purpose.isRevision,
                     fromWorkflowShortcut: run.triggerWorkflowID == RunLifecycleModel.workflowID,
-                    phase: run.recordingPhase, committed: run.deliveryCommitted, failed: run.failure != nil,
-                    lastBufferQuiet: run.lastBufferWasQuiet
+                    phase: run.recordingPhase, isLatched: run.isLatched, committed: run.deliveryCommitted,
+                    failed: run.failure != nil, lastBufferQuiet: run.lastBufferWasQuiet
                 )
             },
+            isHybridLatched: state.isHybridRecordingLatched,
             hasResult: state.results.lastSuccessfulResult != nil,
             hasPendingResult: state.results.pendingClipboardResult != nil,
             paused: state.isHotkeyPaused,
