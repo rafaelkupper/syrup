@@ -239,9 +239,20 @@ struct AppStateAutomationTests {
         #expect(state.activeRun?.configuration.workflowID == active.id)
         #expect(state.activeRun?.triggerWorkflowID == nil)
         #expect(state.activeRun?.hotkeyMode == .toggle)
+        #expect(state.activeRun?.isPreQualifiedModifierHold == false)
         #expect(state.activeRun?.startedByDeepLink == false)
         // Must never have requested bundleID for app routing during automation start.
         #expect(frontmostBundleQueries.withLock { $0.contains(true) } == false)
+
+        // PipelineRun defaults startedByDeepLink to false when omitted by callers.
+        let defaultRun = PipelineRun(
+            configuration: settings.runConfiguration(workflowID: active.id),
+            triggerWorkflowID: nil,
+            triggeredAt: ContinuousClock.now,
+            settings: settings,
+            activities: ProcessInfo.processInfo
+        )
+        #expect(defaultRun.startedByDeepLink == false)
 
         // Primary Dictate hotkey stops the automation-started toggle recording.
         state.triggerPressed()
@@ -366,7 +377,7 @@ struct AppStateAutomationTests {
 
         // Cancel via automation returns to idle without touching clipboard.
         #expect(try await AutomationCenter.perform(.dictation(.cancel, nil), source: .intent, on: state) == .ok)
-        #expect(state.pipelineState == .idle)
+        try #require(state.pipelineState == .idle)
         await state.waitForPendingWork()
     }
 
@@ -418,7 +429,7 @@ struct AppStateAutomationTests {
         #expect(state.activeRun?.autoPasteEnabled == false)
         state.automationSetHotkeysPaused(true, reason: .manual)
         #expect(state.isHotkeyPaused)
-        #expect(state.pipelineState == .idle)
+        try #require(state.pipelineState == .idle)
         await state.waitForPendingWork()
     }
 
@@ -454,6 +465,7 @@ struct AppStateAutomationTests {
         state.activeRun?.deliveryCommitted = false
 
         state.automationCancelDictation()
+        try #require(state.pipelineState == .idle)
         await state.waitForPendingWork()
 
         state.presentError(PipelineError.emptyTranscript)
@@ -744,12 +756,18 @@ private actor RecordingInstructionTransformer: TextTransformer {
 private actor ControllableAutomationTransformer: TextTransformer {
     private(set) var callCount = 0
     private var pending: CheckedContinuation<String, any Error>?
+    private var watchdog: Task<Void, Never>?
 
     func transform(_ text: String, instruction: String) async throws -> String {
         callCount += 1
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 pending = continuation
+                watchdog?.cancel()
+                watchdog = Task {
+                    try? await Task.sleep(for: .seconds(3))
+                    await self.timeoutPending()
+                }
             }
         } onCancel: {
             Task { await self.cancelPending() }
@@ -757,12 +775,22 @@ private actor ControllableAutomationTransformer: TextTransformer {
     }
 
     func succeed(_ value: String) {
+        watchdog?.cancel()
+        watchdog = nil
         pending?.resume(returning: value)
         pending = nil
     }
 
     private func cancelPending() {
+        watchdog?.cancel()
+        watchdog = nil
         pending?.resume(throwing: CancellationError())
+        pending = nil
+    }
+
+    private func timeoutPending() {
+        watchdog = nil
+        pending?.resume(throwing: TranslationError.timedOut)
         pending = nil
     }
 }

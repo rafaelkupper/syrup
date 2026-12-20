@@ -78,6 +78,10 @@ struct ControlSocketAndBundleTests {
             #expect(await ControlRequestHandler.handle(ControlRequest(action: .cancel), on: host).ok)
             #expect(await ControlRequestHandler.handle(ControlRequest(action: .pause), on: host).ok)
             #expect(await ControlRequestHandler.handle(ControlRequest(action: .resume), on: host).ok)
+            #expect(host.pauseCalls == [
+                FakeAutomationHost.PauseCall(paused: true, reason: .manual),
+                FakeAutomationHost.PauseCall(paused: false, reason: .manual),
+            ])
             #expect(await ControlRequestHandler.handle(ControlRequest(action: .settings), on: host).ok)
 
             let transformed = await ControlRequestHandler.handle(
@@ -226,7 +230,7 @@ struct ControlSocketAndBundleTests {
             try wrongOwnerServer.start()
         }
 
-        // Server rejects mismatched peer UID on accepted connection without invoking handler.
+        // Server rejects mismatched peer UID on accepted connection without invoking handler and logs event.
         let peerRejectPath = controlDir.appending(path: "peer-reject.sock").path(percentEncoded: false)
         let handlerCalled = Mutex(false)
         let rejectServer = ControlSocketServer(
@@ -243,6 +247,21 @@ struct ControlSocketAndBundleTests {
             _ = try rejectClient.send(ControlRequest(action: .status))
         }
         #expect(handlerCalled.withLock { $0 } == false)
+
+        // Direct handleConnection invocation on a socketpair runs inside the TaskLocal log sink so
+        // peer-UID rejection logging (.controlPeerRejected) is deterministically observed.
+        var pair: [Int32] = [-1, -1]
+        try #require(Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+        defer { Darwin.close(pair[1]) }
+        let rejectEvents = Mutex<[AutomationLogEvent]>([])
+        AutomationLog.$sink.withValue({ event in rejectEvents.withLock { $0.append(event) } }) {
+            let directServer = ControlSocketServer(
+                socketPath: peerRejectPath,
+                expectedPeerUID: geteuid() &+ 1
+            ) { _ in .success }
+            directServer.handleConnection(pair[0], id: UUID())
+        }
+        #expect(rejectEvents.withLock { $0 } == [.controlPeerRejected])
     }
 
     @Test func serverCancelsInFlightTransformImmediatelyOnClientDisconnectAndCapsConcurrentConnections() async throws {
@@ -326,29 +345,472 @@ struct ControlSocketAndBundleTests {
         #expect(runtime.isControlServerRunning == false)
         #expect(FileManager.default.fileExists(atPath: socketPath) == false)
 
-        // Turning allowCommandLine on starts the server immediately.
-        settings.allowCommandLine = true
-        #expect(runtime.isControlServerRunning)
-        #expect(FileManager.default.fileExists(atPath: socketPath))
+        let events = Mutex<[AutomationLogEvent]>([])
+        try await AutomationLog.$sink.withValue({ event in events.withLock { $0.append(event) } }) {
+            // Turning allowCommandLine on starts the server immediately and logs .controlServerStarted.
+            settings.allowCommandLine = true
+            #expect(runtime.isControlServerRunning)
+            #expect(FileManager.default.fileExists(atPath: socketPath))
 
-        let client = ControlSocketClient(socketPath: socketPath, readTimeoutSeconds: 5, writeTimeoutSeconds: 5)
-        let status = try await Task.detached {
-            try client.send(ControlRequest(action: .status))
-        }.value
-        #expect(status.ok)
-        #expect(status.status?.phase == "idle")
+            let client = ControlSocketClient(socketPath: socketPath, readTimeoutSeconds: 5, writeTimeoutSeconds: 5)
+            let status = try await Task.detached {
+                try client.send(ControlRequest(action: .status))
+            }.value
+            #expect(status.ok)
+            #expect(status.status?.phase == "idle")
 
-        // Turning allowCommandLine off stops and unlinks socket immediately.
-        settings.allowCommandLine = false
-        #expect(runtime.isControlServerRunning == false)
-        #expect(FileManager.default.fileExists(atPath: socketPath) == false)
+            // Turning allowCommandLine off stops and unlinks socket immediately and logs .controlServerStopped.
+            settings.allowCommandLine = false
+            #expect(runtime.isControlServerRunning == false)
+            #expect(FileManager.default.fileExists(atPath: socketPath) == false)
 
-        // Re-enable, then prepareForTermination stops and unlinks socket.
-        settings.allowCommandLine = true
-        #expect(runtime.isControlServerRunning)
-        await state.prepareForTermination()
-        #expect(runtime.isControlServerRunning == false)
-        #expect(FileManager.default.fileExists(atPath: socketPath) == false)
+            // Re-enable, then prepareForTermination stops and unlinks socket.
+            settings.allowCommandLine = true
+            #expect(runtime.isControlServerRunning)
+            await state.prepareForTermination()
+            #expect(runtime.isControlServerRunning == false)
+            #expect(FileManager.default.fileExists(atPath: socketPath) == false)
+
+            // Failing start (regular file at socket path) logs .controlServerStartFailed cleanly.
+            let blockedPath = root.appending(path: "Control/blocked.sock")
+            try Data("occupied".utf8).write(to: blockedPath)
+            let failSettings = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+            failSettings.allowCommandLine = true
+            let failRuntime = AutomationRuntime(
+                registry: AutomationRegistry(),
+                socketPathProvider: { blockedPath.path(percentEncoded: false) }
+            )
+            let failState = AppState.fixture(settings: failSettings, automation: failRuntime)
+            #expect(failRuntime.isControlServerRunning == false)
+            await failState.prepareForTermination()
+        }
+
+        #expect(events.withLock { $0 } == [
+            .controlServerStarted,
+            .controlServerStopped,
+            .controlServerStarted,
+            .controlServerStopped,
+            .controlServerStartFailed,
+        ])
+    }
+
+    @Test func socketServerLifecycleDeinitSlotReuseAndStopCancellation() async throws {
+        let root = try makeShortTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let controlDir = root.appending(path: "Control", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: controlDir, withIntermediateDirectories: true)
+
+        // 1. Stopping a never-started server leaves existing files at socketPath untouched.
+        let untouchedFile = controlDir.appending(path: "untouched.sock")
+        try Data("keep".utf8).write(to: untouchedFile)
+        let neverStarted = ControlSocketServer(socketPath: untouchedFile.path(percentEncoded: false)) { _ in .success }
+        #expect(neverStarted.isRunning == false)
+        neverStarted.stop()
+        #expect(FileManager.default.fileExists(atPath: untouchedFile.path(percentEncoded: false)))
+
+        // 2. Start -> sequential requests exceeding concurrency cap -> stop -> idempotent stop -> restart.
+        let socketPath = controlDir.appending(path: "lifecycle.sock").path(percentEncoded: false)
+        let server = ControlSocketServer(
+            socketPath: socketPath,
+            maximumConcurrentConnections: 1,
+            readTimeoutSeconds: 2,
+            writeTimeoutSeconds: 2
+        ) { request in
+            .transformed("seq:\(request.action.rawValue)")
+        }
+        try server.start()
+        #expect(server.isRunning)
+
+        let client = ControlSocketClient(socketPath: socketPath, readTimeoutSeconds: 2, writeTimeoutSeconds: 2)
+        for _ in 0..<3 {
+            let reply = try await Task.detached {
+                try client.send(ControlRequest(action: .status))
+            }.value
+            #expect(reply == .transformed("seq:status"))
+        }
+        #expect(await eventually { server.activeHandlerCount == 0 })
+
+        server.stop()
+        #expect(server.isRunning == false)
+        server.stop() // Idempotent second stop.
+        #expect(server.isRunning == false)
+
+        // Restarting the same instance succeeds and serves again.
+        try server.start()
+        #expect(server.isRunning)
+        #expect(try await Task.detached { try client.send(ControlRequest(action: .status)) }.value == .transformed("seq:status"))
+        server.stop()
+
+        // 3. Deallocation stops a running server and unlinks its socket file.
+        let deinitPath = controlDir.appending(path: "deinit.sock").path(percentEncoded: false)
+        do {
+            let ephemeral = ControlSocketServer(socketPath: deinitPath) { _ in .success }
+            try ephemeral.start()
+            #expect(FileManager.default.fileExists(atPath: deinitPath))
+        }
+        #expect(FileManager.default.fileExists(atPath: deinitPath) == false)
+
+        // 4. stop() cancels an active in-flight handler (with client socket still open) and immediately
+        //    clears activeHandlers even before the handler finishes unwinding.
+        let stopCancelPath = controlDir.appending(path: "stop-cancel.sock").path(percentEncoded: false)
+        let handlerStarted = Mutex(false)
+        let handlerCancelled = Mutex(false)
+        let allowUnwind = TestAsyncGate()
+        let stopCancelServer = ControlSocketServer(socketPath: stopCancelPath, readTimeoutSeconds: 2, writeTimeoutSeconds: 2) { _ in
+            handlerStarted.withLock { $0 = true }
+            do {
+                try await Task.sleep(for: .seconds(10))
+                return .success
+            } catch {
+                handlerCancelled.withLock { $0 = true }
+                await allowUnwind.wait()
+                return .failure(code: "cancelled", message: "Cancelled.")
+            }
+        }
+        try stopCancelServer.start()
+
+        var addr = try ControlSocketAddress.makeSockAddr(path: stopCancelPath)
+        let openClientFD = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        try #require(openClientFD != -1)
+        defer {
+            Task { await allowUnwind.open() }
+            Darwin.close(openClientFD)
+        }
+        let connected = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(openClientFD, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        try #require(connected == 0)
+        try ControlSocketIO.writeFrame(try ControlWire.encode(ControlRequest(action: .status)), to: openClientFD)
+        try #require(await eventually { handlerStarted.withLock { $0 } })
+        #expect(stopCancelServer.activeHandlerCount == 1)
+
+        stopCancelServer.stop()
+        #expect(stopCancelServer.activeHandlerCount == 0)
+        #expect(await eventually { handlerCancelled.withLock { $0 } })
+    }
+
+    @Test func socketServerSyscallCleanupPollRetriesRegistrationRaceAndZeroFDLeaks() async throws {
+        let root = try makeShortTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let controlDir = root.appending(path: "Control", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: controlDir, withIntermediateDirectories: true)
+
+        // A. Failure BEFORE bind closes listenFD and does NOT unlink socketPath.
+        do {
+            let tracker = SocketFDTracker()
+            var syscalls = tracker.makeSyscalls()
+            syscalls.bind = { _, _, _ in
+                errno = EADDRINUSE
+                return -1
+            }
+            let path = controlDir.appending(path: "bind-fail.sock").path(percentEncoded: false)
+            let server = ControlSocketServer(socketPath: path, syscalls: syscalls) { _ in .success }
+            #expect(throws: ControlSocketError.ioError) {
+                try server.start()
+            }
+            #expect(tracker.openFDs.isEmpty)
+            #expect(tracker.unlinkedPaths.isEmpty)
+        }
+
+        // B. Failure AFTER bind (listen fails) closes listenFD AND unlinks socketPath.
+        do {
+            let tracker = SocketFDTracker()
+            var syscalls = tracker.makeSyscalls()
+            syscalls.listen = { _, _ in
+                errno = EOPNOTSUPP
+                return -1
+            }
+            let path = controlDir.appending(path: "listen-fail.sock").path(percentEncoded: false)
+            let server = ControlSocketServer(socketPath: path, syscalls: syscalls) { _ in .success }
+            #expect(throws: ControlSocketError.ioError) {
+                try server.start()
+            }
+            #expect(tracker.openFDs.isEmpty)
+            #expect(tracker.unlinkedPaths == [path])
+            #expect(FileManager.default.fileExists(atPath: path) == false)
+        }
+
+        // C. isLiveSocket probe socket() failure returns false so a stale socket can be replaced.
+        do {
+            let path = controlDir.appending(path: "stale-probe-fail.sock").path(percentEncoded: false)
+            var addr = try ControlSocketAddress.makeSockAddr(path: path)
+            let staleFD = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+            try #require(staleFD != -1)
+            let bound = withUnsafePointer(to: &addr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.bind(staleFD, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
+            }
+            try #require(bound == 0)
+            Darwin.close(staleFD)
+
+            let socketCalls = Mutex(0)
+            let tracker = SocketFDTracker()
+            var syscalls = tracker.makeSyscalls()
+            let baseSocket = syscalls.socket
+            syscalls.socket = { domain, type, proto in
+                let call = socketCalls.withLock { c -> Int in
+                    c += 1
+                    return c
+                }
+                if call == 1 {
+                    errno = EMFILE
+                    return -1
+                }
+                return baseSocket(domain, type, proto)
+            }
+            let server = ControlSocketServer(socketPath: path, syscalls: syscalls) { _ in .success }
+            try server.start()
+            server.stop()
+            #expect(socketCalls.withLock { $0 } == 2)
+            #expect(tracker.openFDs.isEmpty)
+        }
+
+        // D. Full FD accounting + accept thread QoS + accept & connection EINTR retry + busy close +
+        //    acceptStopped.wait() ordering + no write to closed doneWriteFD after disconnect.
+        do {
+            let path = controlDir.appending(path: "full-accounting.sock").path(percentEncoded: false)
+            let tracker = SocketFDTracker()
+            var syscalls = tracker.makeSyscalls()
+
+            let acceptQoS = Mutex<QualityOfService?>(nil)
+            let injectedAcceptEINTR = Mutex(false)
+            let injectedConnEINTR = Mutex(false)
+            let acceptObservedListenOpenOnWake = Mutex<Bool?>(nil)
+            let pipeCount = Mutex(0)
+            let latestDoneReadFD = Mutex<Int32>(-1)
+            let latestDoneWriteFD = Mutex<Int32>(-1)
+
+            let basePipe = syscalls.pipe
+            syscalls.pipe = { fds in
+                let rc = basePipe(fds)
+                if rc == 0 {
+                    let count = pipeCount.withLock { c -> Int in
+                        c += 1
+                        return c
+                    }
+                    if count >= 2 {
+                        latestDoneReadFD.withLock { $0 = fds[0] }
+                        latestDoneWriteFD.withLock { $0 = fds[1] }
+                    }
+                }
+                return rc
+            }
+
+            let basePoll = syscalls.poll
+            syscalls.poll = { pollFDs, count, timeout in
+                let isConnectionPoll = count == 2 && pollFDs[0].fd == latestDoneReadFD.withLock({ $0 })
+                if isConnectionPoll {
+                    let shouldInject = injectedConnEINTR.withLock { done -> Bool in
+                        guard done == false else { return false }
+                        done = true
+                        return true
+                    }
+                    if shouldInject {
+                        errno = EINTR
+                        return -1
+                    }
+                    return basePoll(pollFDs, count, timeout)
+                }
+
+                acceptQoS.withLock { if $0 == nil { $0 = Thread.current.qualityOfService } }
+                let shouldInject = injectedAcceptEINTR.withLock { done -> Bool in
+                    guard done == false else { return false }
+                    done = true
+                    return true
+                }
+                if shouldInject {
+                    errno = EINTR
+                    return -1
+                }
+                let rc = basePoll(pollFDs, count, timeout)
+                if rc > 0 && count == 2 && pollFDs[1].revents != 0 {
+                    usleep(40_000)
+                    acceptObservedListenOpenOnWake.withLock { $0 = tracker.isOpen(pollFDs[0].fd) }
+                }
+                return rc
+            }
+
+            let slowStarted = Mutex(false)
+            let slowFinished = Mutex(false)
+            let allowSlowReturn = TestAsyncGate()
+            let server = ControlSocketServer(
+                socketPath: path,
+                maximumConcurrentConnections: 1,
+                readTimeoutSeconds: 2,
+                writeTimeoutSeconds: 2,
+                syscalls: syscalls
+            ) { request in
+                if request.action == .transform {
+                    slowStarted.withLock { $0 = true }
+                    do {
+                        try await Task.sleep(for: .seconds(10))
+                    } catch {
+                        await allowSlowReturn.wait()
+                    }
+                    slowFinished.withLock { $0 = true }
+                    return .failure(code: "cancelled", message: "Cancelled.")
+                }
+                return .transformed("ok-after-eintr")
+            }
+            try server.start()
+
+            // 1. Normal request exercises both accept-loop EINTR and connection-loop EINTR retries.
+            let client = ControlSocketClient(socketPath: path, readTimeoutSeconds: 2, writeTimeoutSeconds: 2)
+            let normal = try await Task.detached { try client.send(ControlRequest(action: .status)) }.value
+            #expect(normal == .transformed("ok-after-eintr"))
+
+            // 2. Slow request + busy rejection + client disconnect + post-close handler return.
+            var addr = try ControlSocketAddress.makeSockAddr(path: path)
+            let client1FD = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+            try #require(client1FD != -1)
+            let connected = withUnsafePointer(to: &addr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.connect(client1FD, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
+            }
+            try #require(connected == 0)
+            try ControlSocketIO.writeFrame(
+                try ControlWire.encode(ControlRequest(action: .transform, text: "slow")),
+                to: client1FD
+            )
+            try #require(await eventually { slowStarted.withLock { $0 } })
+            let capturedDoneWriteFD = latestDoneWriteFD.withLock { $0 }
+            try #require(capturedDoneWriteFD != -1)
+
+            // Second client gets rejected with busy; its accepted server FD must be closed.
+            let busy = try await Task.detached { try client.send(ControlRequest(action: .status)) }.value
+            #expect(busy.error?.code == "busy")
+
+            // Disconnect client #1 and wait until handleConnection's defer closes doneWriteFD.
+            Darwin.close(client1FD)
+            try #require(await eventually { tracker.isOpen(capturedDoneWriteFD) == false })
+
+            // Now let the cancelled handler finish and reach doneWriteBox.withLock — must NOT write closed FD.
+            await allowSlowReturn.open()
+            try #require(await eventually { slowFinished.withLock { $0 } })
+
+            server.stop()
+            #expect(acceptQoS.withLock { $0 } == .userInteractive)
+            #expect(acceptObservedListenOpenOnWake.withLock { $0 } == true)
+            #expect(tracker.openFDs.isEmpty)
+            #expect(tracker.doubleClosedFDs.isEmpty)
+            #expect(tracker.writesToClosedFDs.isEmpty)
+        }
+
+        // E. Non-EINTR fatal poll error in runAcceptLoop breaks immediately without retrying.
+        do {
+            let path = controlDir.appending(path: "accept-fatal-poll.sock").path(percentEncoded: false)
+            let pollCalls = Mutex(0)
+            var syscalls = ControlSocketServer.Syscalls.live
+            syscalls.poll = { _, _, _ in
+                pollCalls.withLock { $0 += 1 }
+                errno = EBADF
+                return -1
+            }
+            let server = ControlSocketServer(socketPath: path, syscalls: syscalls) { _ in .success }
+            try server.start()
+            try #require(await eventually { pollCalls.withLock { $0 } >= 1 })
+            server.stop()
+            #expect(pollCalls.withLock { $0 } == 1)
+        }
+
+        // F. Non-EINTR fatal poll error in handleConnection cancels the handler without retrying.
+        do {
+            let path = controlDir.appending(path: "conn-fatal-poll.sock").path(percentEncoded: false)
+            let connPollCalls = Mutex(0)
+            let doneReadFD = Mutex<Int32>(-1)
+            let pipeCount = Mutex(0)
+            var syscalls = ControlSocketServer.Syscalls.live
+            syscalls.pipe = { fds in
+                let rc = Darwin.pipe(fds)
+                if rc == 0 {
+                    let count = pipeCount.withLock { c -> Int in
+                        c += 1
+                        return c
+                    }
+                    if count == 2 {
+                        doneReadFD.withLock { $0 = fds[0] }
+                    }
+                }
+                return rc
+            }
+            syscalls.poll = { pollFDs, count, timeout in
+                if count == 2 && pollFDs[0].fd == doneReadFD.withLock({ $0 }) {
+                    connPollCalls.withLock { $0 += 1 }
+                    errno = EBADF
+                    return -1
+                }
+                return Darwin.poll(pollFDs, count, timeout)
+            }
+
+            let cancelled = Mutex(false)
+            let server = ControlSocketServer(socketPath: path, readTimeoutSeconds: 1, writeTimeoutSeconds: 1, syscalls: syscalls) { _ in
+                do {
+                    try await Task.sleep(for: .seconds(10))
+                    return .success
+                } catch {
+                    cancelled.withLock { $0 = true }
+                    return .failure(code: "cancelled", message: "Cancelled.")
+                }
+            }
+            try server.start()
+            defer { server.stop() }
+
+            let client = ControlSocketClient(socketPath: path, readTimeoutSeconds: 1, writeTimeoutSeconds: 1)
+            _ = try? await Task.detached { try client.send(ControlRequest(action: .status)) }.value
+            #expect(await eventually { cancelled.withLock { $0 } })
+            #expect(connPollCalls.withLock { $0 } == 1)
+        }
+
+        // G. stop() racing handleConnection before registration cancels the un-registered handler task.
+        do {
+            let path = controlDir.appending(path: "register-race.sock").path(percentEncoded: false)
+            let serverBox = Mutex<ControlSocketServer?>(nil)
+            let pipeCount = Mutex(0)
+            var syscalls = ControlSocketServer.Syscalls.live
+            syscalls.pipe = { fds in
+                let count = pipeCount.withLock { c -> Int in
+                    c += 1
+                    return c
+                }
+                if count == 2 {
+                    serverBox.withLock { $0 }?.stop()
+                }
+                return Darwin.pipe(fds)
+            }
+
+            let cancelled = Mutex(false)
+            let server = ControlSocketServer(socketPath: path, readTimeoutSeconds: 1, writeTimeoutSeconds: 1, syscalls: syscalls) { _ in
+                do {
+                    try await Task.sleep(for: .seconds(10))
+                    return .success
+                } catch {
+                    cancelled.withLock { $0 = true }
+                    return .failure(code: "cancelled", message: "Cancelled.")
+                }
+            }
+            serverBox.withLock { $0 = server }
+            try server.start()
+            defer { server.stop() }
+
+            // Keep raw client socket open so only registration rejection (not client disconnect)
+            // can cancel the handler task.
+            var addr = try ControlSocketAddress.makeSockAddr(path: path)
+            let rawFD = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+            try #require(rawFD != -1)
+            defer { Darwin.close(rawFD) }
+            let connected = withUnsafePointer(to: &addr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.connect(rawFD, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
+            }
+            try #require(connected == 0)
+            try ControlSocketIO.writeFrame(try ControlWire.encode(ControlRequest(action: .status)), to: rawFD)
+            #expect(await eventually(timeout: .seconds(1)) { cancelled.withLock { $0 } })
+        }
     }
 
     // MARK: - APFS-safe bundle layout & real embedded `syrup` binary execution
@@ -445,5 +907,103 @@ struct ControlSocketAndBundleTests {
             String(decoding: stdoutData, as: UTF8.self),
             String(decoding: stderrData, as: UTF8.self)
         )
+    }
+}
+
+private final class SocketFDTracker: Sendable {
+    private struct Records {
+        var openFDs: Set<Int32> = []
+        var doubleClosedFDs: [Int32] = []
+        var writesToClosedFDs: [Int32] = []
+        var unlinkedPaths: [String] = []
+    }
+
+    private let records = Mutex(Records())
+
+    var openFDs: Set<Int32> { records.withLock { $0.openFDs } }
+    var doubleClosedFDs: [Int32] { records.withLock { $0.doubleClosedFDs } }
+    var writesToClosedFDs: [Int32] { records.withLock { $0.writesToClosedFDs } }
+    var unlinkedPaths: [String] { records.withLock { $0.unlinkedPaths } }
+
+    func isOpen(_ fd: Int32) -> Bool {
+        records.withLock { $0.openFDs.contains(fd) }
+    }
+
+    func makeSyscalls() -> ControlSocketServer.Syscalls {
+        var syscalls = ControlSocketServer.Syscalls.live
+        syscalls.socket = { [self] domain, type, proto in
+            let fd = Darwin.socket(domain, type, proto)
+            if fd != -1 {
+                records.withLock { _ = $0.openFDs.insert(fd) }
+            }
+            return fd
+        }
+        syscalls.pipe = { [self] fds in
+            let rc = Darwin.pipe(fds)
+            if rc == 0 {
+                records.withLock {
+                    _ = $0.openFDs.insert(fds[0])
+                    _ = $0.openFDs.insert(fds[1])
+                }
+            }
+            return rc
+        }
+        syscalls.accept = { [self] listenFD in
+            let fd = Darwin.accept(listenFD, nil, nil)
+            if fd != -1 {
+                records.withLock { _ = $0.openFDs.insert(fd) }
+            }
+            return fd
+        }
+        syscalls.write = { [self] fd, buffer, count in
+            let isCurrentlyOpen = records.withLock { r -> Bool in
+                if r.openFDs.contains(fd) { return true }
+                r.writesToClosedFDs.append(fd)
+                return false
+            }
+            guard isCurrentlyOpen else {
+                errno = EBADF
+                return -1
+            }
+            return Darwin.write(fd, buffer, count)
+        }
+        syscalls.close = { [self] fd in
+            let wasOpen = records.withLock { r -> Bool in
+                if r.openFDs.remove(fd) != nil { return true }
+                r.doubleClosedFDs.append(fd)
+                return false
+            }
+            guard wasOpen else {
+                errno = EBADF
+                return -1
+            }
+            return Darwin.close(fd)
+        }
+        syscalls.unlink = { [self] path in
+            records.withLock { $0.unlinkedPaths.append(path) }
+            return Darwin.unlink(path)
+        }
+        return syscalls
+    }
+}
+
+private actor TestAsyncGate {
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if opened { return }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func open() {
+        opened = true
+        let pending = waiters
+        waiters.removeAll()
+        for continuation in pending {
+            continuation.resume()
+        }
     }
 }

@@ -556,6 +556,59 @@ struct ControlWireAndCLITests {
             stderr: ""
         ))
     }
+
+    @Test nonisolated func releaseBuildDisablesSocketOverrideByDefault() throws {
+        let root = URL(filePath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let scratch = FileManager.default.temporaryDirectory
+            .appending(path: "SyrupCLIReleaseArgsProbe-\(UUID())")
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let probeSource = """
+        import Foundation
+
+        @main struct Probe {
+            static func main() {
+                let allowed = SyrupToolArguments.defaultAllowSocketOverride
+                let parsed = SyrupToolArguments.parse(["--socket", "/tmp/other.sock", "status"])
+                let rejected: Bool
+                if case .usageError = parsed { rejected = true } else { rejected = false }
+                print("\\(allowed),\\(rejected)")
+            }
+        }
+        """
+        let probeFile = scratch.appending(path: "Probe.swift")
+        try probeSource.write(to: probeFile, atomically: true, encoding: .utf8)
+        let executable = scratch.appending(path: "probe")
+
+        func run(_ tool: String, _ args: [String]) throws -> (Int32, String) {
+            let process = Process()
+            let pipe = Pipe()
+            process.executableURL = URL(filePath: tool)
+            process.arguments = args
+            process.standardOutput = pipe
+            process.standardError = pipe
+            try process.run()
+            let output = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return (process.terminationStatus, String(decoding: output, as: UTF8.self))
+        }
+
+        // Compile WITHOUT -DDEBUG so the Release `#else` branch in SyrupToolArguments is exercised.
+        let compile = try run("/usr/bin/xcrun", [
+            "swiftc", "-swift-version", "6", "-parse-as-library",
+            root.appending(path: "Sources/Control/SyrupToolArguments.swift").path,
+            probeFile.path,
+            "-o", executable.path,
+        ])
+        try #require(compile.0 == 0, "\(compile.1)")
+        let exec = try run(executable.path, [])
+        try #require(exec.0 == 0, "\(exec.1)")
+        #expect(exec.1.trimmingCharacters(in: .whitespacesAndNewlines) == "false,true")
+    }
 }
 
 private struct FakeControlTransport: ControlTransport {
