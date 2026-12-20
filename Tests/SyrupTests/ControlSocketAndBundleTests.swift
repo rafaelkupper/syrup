@@ -346,7 +346,14 @@ struct ControlSocketAndBundleTests {
         #expect(FileManager.default.fileExists(atPath: socketPath) == false)
 
         let events = Mutex<[AutomationLogEvent]>([])
-        try await AutomationLog.$sink.withValue({ event in events.withLock { $0.append(event) } }) {
+        let socketExistedAtStopLog = Mutex<[Bool]>([])
+        try await AutomationLog.$sink.withValue({ event in
+            events.withLock { $0.append(event) }
+            if event == .controlServerStopped {
+                let exists = FileManager.default.fileExists(atPath: socketPath)
+                socketExistedAtStopLog.withLock { $0.append(exists) }
+            }
+        }) {
             // Turning allowCommandLine on starts the server immediately and logs .controlServerStarted.
             settings.allowCommandLine = true
             #expect(runtime.isControlServerRunning)
@@ -392,6 +399,7 @@ struct ControlSocketAndBundleTests {
             .controlServerStopped,
             .controlServerStartFailed,
         ])
+        #expect(socketExistedAtStopLog.withLock { $0 } == [false, false])
     }
 
     @Test func socketServerLifecycleDeinitSlotReuseAndStopCancellation() async throws {
