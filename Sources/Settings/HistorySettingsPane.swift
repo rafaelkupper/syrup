@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct HistorySettingsPane: View {
     @Bindable var state: AppState
@@ -7,6 +8,10 @@ struct HistorySettingsPane: View {
     @State private var query = ""
     @State private var expandedRecordIDs: Set<UUID> = []
     @State private var calendarDayReference = Date.now
+    @State private var detectedCompetitorApps: [DetectedCompetitorApp] = []
+    @State private var competitorPickerApp: CompetitorApp?
+    @State private var isImportingHistory = false
+    @State private var importAlert: CompetitorMigrationCopy.Alert?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -24,9 +29,34 @@ struct HistorySettingsPane: View {
             Divider()
             footer
         }
+        .background {
+            Color.clear
+                .fileImporter(
+                    isPresented: Binding(
+                        get: { competitorPickerApp != nil },
+                        set: { if $0 == false { competitorPickerApp = nil } }
+                    ),
+                    allowedContentTypes: [.folder, .json, .database, .data],
+                    onCompletion: handleCompetitorPickerCompletion
+                )
+        }
+        .alert(
+            importAlert?.title ?? "",
+            isPresented: Binding(
+                get: { importAlert != nil },
+                set: { if $0 == false { importAlert = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {
+                importAlert = nil
+            }
+        } message: {
+            Text(importAlert?.message ?? "")
+        }
         .onAppear {
             calendarDayReference = .now
             state.history.prune()
+            refreshDetectedCompetitors()
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             calendarDayReference = .now
@@ -60,6 +90,12 @@ struct HistorySettingsPane: View {
             .padding(.vertical, 6)
             .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 7))
 
+            Menu("Import…") {
+                competitorImportMenuItems
+            }
+            .fixedSize()
+            .disabled(isImportingHistory || state.history.isChangingPersistence)
+
             if state.history.records.isEmpty == false {
                 Button("Clear History…", action: clearHistory)
                     .disabled(state.history.isChangingPersistence)
@@ -67,6 +103,27 @@ struct HistorySettingsPane: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
+    }
+
+    @ViewBuilder
+    private var competitorImportMenuItems: some View {
+        if detectedCompetitorApps.isEmpty == false {
+            Section("Detected on This Mac (Text Only)") {
+                ForEach(detectedCompetitorApps) { detected in
+                    Button("Import from \(detected.app.displayName)") {
+                        importHistory(from: detected.app, url: detected.rootURL)
+                    }
+                }
+            }
+            Divider()
+        }
+        Section("Choose Folder or Database…") {
+            ForEach(CompetitorApp.allCases) { app in
+                Button("\(app.displayName)…") {
+                    competitorPickerApp = app
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -82,8 +139,15 @@ struct HistorySettingsPane: View {
                         : "Your results appear here and stay in memory until Syrup quits."
                 )
             } actions: {
-                Button(state.settings.persistHistory ? "History Settings…" : "Keep History Across Restarts…") {
-                    navigation.selectedTab = .privacy
+                HStack(spacing: 8) {
+                    Button(state.settings.persistHistory ? "History Settings…" : "Keep History Across Restarts…") {
+                        navigation.selectedTab = .privacy
+                    }
+                    Menu("Import from App") {
+                        competitorImportMenuItems
+                    }
+                    .fixedSize()
+                    .disabled(isImportingHistory || state.history.isChangingPersistence)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -159,5 +223,62 @@ struct HistorySettingsPane: View {
             confirmTitle: "Clear History"
         ) else { return }
         Task { await state.history.clear() }
+    }
+
+    private func refreshDetectedCompetitors() {
+        Task { @MainActor in
+            let detected = await Task.detached(priority: .utility) {
+                CompetitorApp.detectInstalled()
+            }.value
+            detectedCompetitorApps = detected
+        }
+    }
+
+    private func handleCompetitorPickerCompletion(_ result: Result<URL, any Error>) {
+        guard let app = competitorPickerApp else { return }
+        competitorPickerApp = nil
+        switch result {
+        case .failure(let error):
+            if (error as? CocoaError)?.code == .userCancelled {
+                return
+            }
+            importAlert = CompetitorMigrationCopy.historyErrorAlert(for: app, error: .unreadableSource)
+        case .success(let url):
+            importHistory(from: app, url: url)
+        }
+    }
+
+    private func importHistory(from app: CompetitorApp, url: URL) {
+        isImportingHistory = true
+        Task { @MainActor in
+            defer { isImportingHistory = false }
+            let result = await Task.detached(priority: .userInitiated) { () -> Result<CompetitorHistoryImportPayload, CompetitorMigrationError> in
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer {
+                    if accessed {
+                        url.stopAccessingSecurityScopedResource()
+                    }
+                }
+                do {
+                    return .success(try CompetitorMigrationImporter.importHistory(from: app, at: url))
+                } catch let error as CompetitorMigrationError {
+                    return .failure(error)
+                } catch {
+                    return .failure(.unreadableSource)
+                }
+            }.value
+
+            switch result {
+            case .success(let payload):
+                let summary = state.history.importRecords(payload.records)
+                importAlert = CompetitorMigrationCopy.historyAlert(
+                    for: app,
+                    result: summary,
+                    persistsHistory: state.settings.persistHistory
+                )
+            case .failure(let error):
+                importAlert = CompetitorMigrationCopy.historyErrorAlert(for: app, error: error)
+            }
+        }
     }
 }

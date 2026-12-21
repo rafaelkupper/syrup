@@ -831,7 +831,7 @@ final class AppSettings {
         return try applyGlossaryImport(payload)
     }
 
-    private func applyGlossaryImport(_ payload: GlossaryImport.Payload) throws -> GlossaryImportResult {
+    func applyGlossaryImport(_ payload: GlossaryImport.Payload) throws -> GlossaryImportResult {
         if payload.terms.isEmpty == false,
            hasNewerVersionBlob(forKey: Self.glossaryListKey, currentVersion: GlossaryList.currentVersion) {
             throw GlossaryImportError.protectedByNewerVersion

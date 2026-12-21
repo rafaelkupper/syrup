@@ -2,6 +2,12 @@ import Foundation
 import Observation
 import OSLog
 
+struct HistoryImportResult: Equatable, Sendable {
+    var added = 0
+    var skippedDuplicates = 0
+    var trimmedByLimits = 0
+}
+
 @MainActor
 protocol HistoryRecording: AnyObject {
     var records: [DictationRecord] { get }
@@ -81,6 +87,66 @@ final class HistoryStore: HistoryRecording {
             onRecordsRemoved?(removedIDs)
         }
         saveIfNeeded()
+    }
+
+    /// Merges imported text-only records newest-first while deduplicating against existing rows
+    /// and honoring Syrup's persistence opt-in, capacity, and retention window.
+    @discardableResult
+    func importRecords(_ incoming: [DictationRecord]) -> HistoryImportResult {
+        guard isChangingPersistence == false else { return HistoryImportResult() }
+        var seenIDs = Set(records.map(\.id))
+        var seenSignatures = Set(records.map(Self.dedupSignature))
+        var newlyAccepted: [DictationRecord] = []
+        var skippedDuplicates = 0
+
+        for record in incoming {
+            let signature = Self.dedupSignature(record)
+            if seenIDs.contains(record.id) || seenSignatures.contains(signature) {
+                skippedDuplicates += 1
+                continue
+            }
+            seenIDs.insert(record.id)
+            seenSignatures.insert(signature)
+            newlyAccepted.append(record)
+        }
+
+        guard newlyAccepted.isEmpty == false else {
+            return HistoryImportResult(added: 0, skippedDuplicates: skippedDuplicates, trimmedByLimits: 0)
+        }
+
+        let newIDs = Set(newlyAccepted.map(\.id))
+        if isPersistenceEnabled == false {
+            memoryOnlyIDs.formUnion(newIDs)
+        }
+
+        let previousIDs = Set(records.map(\.id))
+        let combined = (records + newlyAccepted).sorted { lhs, rhs in
+            if lhs.finishedAt != rhs.finishedAt {
+                return lhs.finishedAt > rhs.finishedAt
+            }
+            return lhs.id.uuidString < rhs.id.uuidString
+        }
+        let kept = limits.kept(combined, now: now())
+        records = kept
+        let keptIDs = Set(kept.map(\.id))
+        memoryOnlyIDs.formIntersection(keptIDs)
+        let removedPrevious = previousIDs.subtracting(keptIDs)
+        if removedPrevious.isEmpty == false {
+            onRecordsRemoved?(removedPrevious)
+        }
+        saveIfNeeded()
+
+        let addedKept = newIDs.intersection(keptIDs).count
+        let trimmed = newlyAccepted.count - addedKept
+        return HistoryImportResult(
+            added: addedKept,
+            skippedDuplicates: skippedDuplicates,
+            trimmedByLimits: trimmed
+        )
+    }
+
+    private static func dedupSignature(_ record: DictationRecord) -> String {
+        "\(Int64(record.finishedAt.timeIntervalSince1970))|\(record.transcript)|\(record.output ?? "")"
     }
 
     func setLimits(_ limits: HistoryLimits) {

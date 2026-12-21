@@ -54,6 +54,9 @@ struct GlossarySettingsView: View {
     @State private var newMishearingsDraft = ""
     @State private var isExportingGlossary = false
     @State private var isImportingGlossary = false
+    @State private var detectedCompetitorApps: [DetectedCompetitorApp] = []
+    @State private var competitorPickerApp: CompetitorApp?
+    @State private var isImportingFromApp = false
     @State private var importAlert: GlossaryImportCopy.Alert?
     @State private var searchText = ""
     @FocusState private var isNewTermFocused: Bool
@@ -99,6 +102,17 @@ struct GlossarySettingsView: View {
                     onCompletion: handleImportCompletion
                 )
         }
+        .background {
+            Color.clear
+                .fileImporter(
+                    isPresented: Binding(
+                        get: { competitorPickerApp != nil },
+                        set: { if $0 == false { competitorPickerApp = nil } }
+                    ),
+                    allowedContentTypes: [.folder, .json, .database, .data, .commaSeparatedText],
+                    onCompletion: handleCompetitorPickerCompletion
+                )
+        }
         .alert(
             importAlert?.title ?? "",
             isPresented: Binding(
@@ -114,6 +128,7 @@ struct GlossarySettingsView: View {
         }
         .onAppear {
             synchronizeDrafts()
+            refreshDetectedCompetitors()
         }
         .onChange(of: settings.glossaryList) { _, _ in
             synchronizeDrafts()
@@ -156,6 +171,13 @@ struct GlossarySettingsView: View {
                         isImportingGlossary = true
                     }
                     .buttonStyle(.bordered)
+
+                    Menu("Import from App") {
+                        competitorImportMenuItems
+                    }
+                    .menuStyle(.borderedButton)
+                    .fixedSize()
+                    .disabled(isImportingFromApp)
                 }
                 .padding(.top, 10)
             }
@@ -247,6 +269,11 @@ struct GlossarySettingsView: View {
             Button("Import Glossary…") {
                 isImportingGlossary = true
             }
+            Menu("Import from Another App") {
+                competitorImportMenuItems
+            }
+            .disabled(isImportingFromApp)
+            Divider()
             Button("Export Glossary…") {
                 isExportingGlossary = true
             }
@@ -260,6 +287,27 @@ struct GlossarySettingsView: View {
         .fixedSize()
         .help("More")
         .accessibilityLabel("More")
+    }
+
+    @ViewBuilder
+    private var competitorImportMenuItems: some View {
+        if detectedCompetitorApps.isEmpty == false {
+            Section("Detected on This Mac") {
+                ForEach(detectedCompetitorApps) { detected in
+                    Button("Import from \(detected.app.displayName)") {
+                        importVocabulary(from: detected.app, url: detected.rootURL)
+                    }
+                }
+            }
+            Divider()
+        }
+        Section("Choose Folder or File…") {
+            ForEach(CompetitorApp.allCases) { app in
+                Button("\(app.displayName)…") {
+                    competitorPickerApp = app
+                }
+            }
+        }
     }
 
     private var replacementsSection: some View {
@@ -490,6 +538,77 @@ struct GlossarySettingsView: View {
                 importAlert = GlossaryImportCopy.alert(for: error)
             } catch {
                 importAlert = GlossaryImportCopy.alert(for: .unreadableFile)
+            }
+        }
+    }
+
+    private func refreshDetectedCompetitors() {
+        Task { @MainActor in
+            let detected = await Task.detached(priority: .utility) {
+                CompetitorApp.detectInstalled()
+            }.value
+            detectedCompetitorApps = detected
+        }
+    }
+
+    private func handleCompetitorPickerCompletion(_ result: Result<URL, any Error>) {
+        guard let app = competitorPickerApp else { return }
+        competitorPickerApp = nil
+        switch result {
+        case .failure(let error):
+            if (error as? CocoaError)?.code == .userCancelled {
+                return
+            }
+            let alert = CompetitorMigrationCopy.vocabularyErrorAlert(for: app, error: .unreadableSource)
+            importAlert = GlossaryImportCopy.Alert(title: alert.title, message: alert.message)
+        case .success(let url):
+            importVocabulary(from: app, url: url)
+        }
+    }
+
+    private func importVocabulary(from app: CompetitorApp, url: URL) {
+        isImportingFromApp = true
+        Task { @MainActor in
+            defer { isImportingFromApp = false }
+            let result = await Task.detached(priority: .userInitiated) { () -> Result<GlossaryImport.Payload, Error> in
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer {
+                    if accessed {
+                        url.stopAccessingSecurityScopedResource()
+                    }
+                }
+                do {
+                    return .success(try CompetitorMigrationImporter.importVocabulary(from: app, at: url))
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+
+            switch result {
+            case .success(let payload):
+                do {
+                    let summary = try settings.applyGlossaryImport(payload)
+                    termDrafts.removeAll()
+                    mishearingDrafts.removeAll()
+                    synchronizeDrafts()
+                    let alert = CompetitorMigrationCopy.vocabularyAlert(for: app, result: summary)
+                    importAlert = GlossaryImportCopy.Alert(title: alert.title, message: alert.message)
+                } catch let error as GlossaryImportError {
+                    importAlert = GlossaryImportCopy.alert(for: error)
+                } catch {
+                    let alert = CompetitorMigrationCopy.vocabularyErrorAlert(for: app, error: .unreadableSource)
+                    importAlert = GlossaryImportCopy.Alert(title: alert.title, message: alert.message)
+                }
+            case .failure(let error):
+                if let migrationError = error as? CompetitorMigrationError {
+                    let alert = CompetitorMigrationCopy.vocabularyErrorAlert(for: app, error: migrationError)
+                    importAlert = GlossaryImportCopy.Alert(title: alert.title, message: alert.message)
+                } else if let glossaryError = error as? GlossaryImportError {
+                    importAlert = GlossaryImportCopy.alert(for: glossaryError)
+                } else {
+                    let alert = CompetitorMigrationCopy.vocabularyErrorAlert(for: app, error: .unreadableSource)
+                    importAlert = GlossaryImportCopy.Alert(title: alert.title, message: alert.message)
+                }
             }
         }
     }
