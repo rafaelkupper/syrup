@@ -198,6 +198,11 @@ final class AppSettings {
             userDefaults.set(streamingDeliveryEnabled, forKey: Self.streamingDeliveryEnabledKey)
         }
     }
+    var typeInsteadOfPaste: Bool {
+        didSet {
+            userDefaults.set(typeInsteadOfPaste, forKey: Self.typeInsteadOfPasteKey)
+        }
+    }
     var smartSpacingEnabled: Bool {
         didSet { userDefaults.set(smartSpacingEnabled, forKey: Self.smartSpacingEnabledKey) }
     }
@@ -414,6 +419,10 @@ final class AppSettings {
         self.streamingDeliveryEnabled = userDefaults.object(
             forKey: Self.streamingDeliveryEnabledKey
         ) as? Bool ?? false
+        self.typeInsteadOfPaste = Self.storedStrictBool(
+            forKey: Self.typeInsteadOfPasteKey,
+            in: userDefaults
+        ) ?? false
         self.smartSpacingEnabled = userDefaults.bool(forKey: Self.smartSpacingEnabledKey)
         self.matchesSentenceAtCaret = userDefaults.bool(forKey: Self.matchesSentenceAtCaretKey)
         self.pinDeliveryTarget = userDefaults.object(forKey: Self.pinDeliveryTargetKey) as? Bool ?? true
@@ -524,6 +533,7 @@ final class AppSettings {
     private static let autoPasteEnabledKey = "autoPasteEnabled"
     private static let markClipboardTransientKey = "markClipboardTransient"
     private static let streamingDeliveryEnabledKey = "streamingDeliveryEnabled"
+    private static let typeInsteadOfPasteKey = "typeInsteadOfPaste"
     private static let persistHistoryKey = "persistHistory"
     private static let historyCapacityKey = "historyCapacity"
     private static let historyRetentionDaysKey = "historyRetentionDays"

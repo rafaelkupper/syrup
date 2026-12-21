@@ -5,7 +5,16 @@ enum PasteStrategy: Equatable, Sendable {
     case commandV(CGKeyCode)
     case typeText
 
-    nonisolated static func choose(versionNames: [String], keyCode: CGKeyCode) -> PasteStrategy {
+    nonisolated static func effective(_ strategy: PasteStrategy, prefersTyping: Bool) -> PasteStrategy {
+        prefersTyping ? .typeText : strategy
+    }
+
+    nonisolated static func choose(
+        versionNames: [String],
+        keyCode: CGKeyCode,
+        prefersTyping: Bool = false
+    ) -> PasteStrategy {
+        if prefersTyping { return .typeText }
         // Remove this workaround when Chromium 157 is the minimum supported version.
         let needsTyping = versionNames.contains { name in
             let components = name.split(separator: ".", omittingEmptySubsequences: false)
@@ -19,7 +28,12 @@ enum PasteStrategy: Equatable, Sendable {
         return needsTyping ? .typeText : .commandV(keyCode)
     }
 
-    nonisolated static func resolve(for bundleURL: URL?, keyCode: CGKeyCode) -> PasteStrategy {
+    nonisolated static func resolve(
+        for bundleURL: URL?,
+        keyCode: CGKeyCode,
+        prefersTyping: Bool = false
+    ) -> PasteStrategy {
+        if prefersTyping { return .typeText }
         guard let bundleURL else { return .commandV(keyCode) }
         let frameworks = bundleURL.appendingPathComponent("Contents/Frameworks", isDirectory: true)
         let children = (try? FileManager.default.contentsOfDirectory(

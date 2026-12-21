@@ -35,6 +35,7 @@ final class PipelineRun {
     var isLatched: Bool
     let autoPasteEnabled: Bool
     let streamingDeliveryEnabled: Bool
+    let typeInsteadOfPaste: Bool
     let showRecordingCue: Bool
     let showLiveTranscript: Bool
     let transformsOnPause: Bool
@@ -116,6 +117,7 @@ final class PipelineRun {
         isLatched = startedFromRevisionMenu && resolvedHotkeyMode == .hybrid
         autoPasteEnabled = pastes
         streamingDeliveryEnabled = pastes && settings.streamingDeliveryEnabled
+        typeInsteadOfPaste = pastes && settings.typeInsteadOfPaste
         showRecordingCue = settings.showRecordingCue
         showLiveTranscript = settings.showLiveTranscript
         preferFastTranscription = settings.preferFastTranscription

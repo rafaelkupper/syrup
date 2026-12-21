@@ -21,6 +21,7 @@ final class DeliveryCoordinator {
     private let autoPasteSleeper: AutoPasteSleeper
     private let captureDeliveryTarget: @MainActor (pid_t?) async -> DeliveryTarget?
     private let frontmostApplication: @MainActor (Bool) -> (bundleID: String?, processID: pid_t?)
+    private let defaultTypeInsteadOfPaste: @MainActor () -> Bool
     private var didNotifyAutoPasteNotTrusted = false
 
     init(
@@ -31,7 +32,8 @@ final class DeliveryCoordinator {
         autoPasteDelayNanoseconds: UInt64,
         autoPasteSleeper: @escaping AutoPasteSleeper,
         captureDeliveryTarget: @escaping @MainActor (pid_t?) async -> DeliveryTarget?,
-        frontmostApplication: @escaping @MainActor (Bool) -> (bundleID: String?, processID: pid_t?)
+        frontmostApplication: @escaping @MainActor (Bool) -> (bundleID: String?, processID: pid_t?),
+        defaultTypeInsteadOfPaste: @escaping @MainActor () -> Bool = { false }
     ) {
         self.autoPaster = autoPaster
         self.feedback = feedback
@@ -41,6 +43,7 @@ final class DeliveryCoordinator {
         self.autoPasteSleeper = autoPasteSleeper
         self.captureDeliveryTarget = captureDeliveryTarget
         self.frontmostApplication = frontmostApplication
+        self.defaultTypeInsteadOfPaste = defaultTypeInsteadOfPaste
     }
 
     /// A pinned run delivers only while the editor captured at the trigger still has focus.
@@ -73,24 +76,27 @@ final class DeliveryCoordinator {
     }
 
     /// Pastes a run's committed result into its editor when auto-paste is on.
+    /// Returns whether text actually reached the target editor.
+    @discardableResult
     func autoPaste(
         _ text: String, run: PipelineRun, knownContext: CaretContext?,
         isCurrentRun: @escaping @MainActor () -> Bool
-    ) async throws {
-        guard isCurrentRun(), run.autoPasteEnabled else { return }
+    ) async throws -> Bool {
+        guard isCurrentRun(), run.autoPasteEnabled else { return false }
         if run.pinsDeliveryTarget, run.deliveryTarget == nil {
             notifyNoCapturedTarget()
-            return
+            return false
         }
         guard await targetIsCurrent(run), isCurrentRun() else {
             if isCurrentRun() { feedback.notifyError(message: "The editor changed - the full result was copied.") }
-            return
+            return false
         }
         metrics.begin(.autoPaste, runID: run.id)
         defer { metrics.end(.autoPaste, runID: run.id) }
-        try await pasteCompletedText(
+        return try await pasteCompletedText(
             text, contextTarget: run.smartSpacingEnabled ? run.deliveryTarget : nil,
             usesSpacing: run.smartSpacingEnabled, knownContext: knownContext,
+            typeInsteadOfPaste: run.typeInsteadOfPaste,
             canContinue: isCurrentRun,
             targetIsCurrent: { [weak self, weak run] in
                 guard let self, let run else { return false }
@@ -107,6 +113,7 @@ final class DeliveryCoordinator {
     func pasteCompletedText(
         _ text: String, contextTarget: DeliveryTarget?,
         usesSpacing: Bool, knownContext: CaretContext?,
+        typeInsteadOfPaste: Bool? = nil,
         canContinue: @escaping @MainActor () -> Bool,
         targetIsCurrent: @escaping TypingTargetValidator
     ) async throws -> Bool {
@@ -131,8 +138,9 @@ final class DeliveryCoordinator {
             }
         }
         let prefix = spaces && context?.precedingWordCharacter == true ? " " : ""
+        let prefersTyping = typeInsteadOfPaste ?? defaultTypeInsteadOfPaste()
         do {
-            let strategy = autoPaster.strategy
+            let strategy = PasteStrategy.effective(autoPaster.strategy, prefersTyping: prefersTyping)
             if strategy == .typeText || !prefix.isEmpty {
                 let typist = streamingTypistFactory()
                 typist.setTargetValidator { canContinue() ? await targetIsCurrent() : false }

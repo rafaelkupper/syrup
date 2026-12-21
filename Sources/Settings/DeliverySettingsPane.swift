@@ -84,6 +84,11 @@ struct DeliverySettingsPane: View {
                 isOn: $settings.streamingDeliveryEnabled
             )
             pasteOption(
+                "Type instead of pasting",
+                detail: "Types characters directly instead of pressing ⌘V. Always skips password fields.",
+                isOn: $settings.typeInsteadOfPaste
+            )
+            pasteOption(
                 "Add a space after a word",
                 detail: "Only when the cursor follows a word. The space isn't copied.",
                 isOn: $settings.smartSpacingEnabled

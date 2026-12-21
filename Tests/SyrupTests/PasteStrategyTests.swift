@@ -46,6 +46,21 @@ struct PasteStrategyTests {
         #expect(PasteStrategy.resolve(for: bundle, keyCode: 9) == .commandV(9))
     }
 
+    @Test
+    func prefersTypingOverridesCommandVAcrossResolveChooseAndEffective() throws {
+        let bundle = try makeBundle(versions: ["157.0.1.2"])
+        defer { try? FileManager.default.removeItem(at: bundle) }
+
+        #expect(PasteStrategy.choose(versionNames: ["157.0.1.2"], keyCode: 9, prefersTyping: false) == .commandV(9))
+        #expect(PasteStrategy.choose(versionNames: ["157.0.1.2"], keyCode: 9, prefersTyping: true) == .typeText)
+        #expect(PasteStrategy.resolve(for: bundle, keyCode: 9, prefersTyping: true) == .typeText)
+        #expect(PasteStrategy.resolve(for: nil, keyCode: 9, prefersTyping: true) == .typeText)
+        #expect(PasteStrategy.effective(.commandV(9), prefersTyping: false) == .commandV(9))
+        #expect(PasteStrategy.effective(.commandV(9), prefersTyping: true) == .typeText)
+        #expect(PasteStrategy.effective(.typeText, prefersTyping: false) == .typeText)
+        #expect(PasteStrategy.effective(.typeText, prefersTyping: true) == .typeText)
+    }
+
     private func makeBundle(versions: [String], framework: String = "Browser Framework.framework") throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("SyrupPaste.\(UUID().uuidString).app")
         let base = root.appendingPathComponent("Contents/Frameworks/\(framework)/Versions")

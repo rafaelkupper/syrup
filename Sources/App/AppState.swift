@@ -243,7 +243,8 @@ final class AppState {
             autoPasteDelayNanoseconds: autoPasteDelayNanoseconds,
             autoPasteSleeper: autoPasteSleeper,
             captureDeliveryTarget: captureDeliveryTarget,
-            frontmostApplication: frontmostApplication
+            frontmostApplication: frontmostApplication,
+            defaultTypeInsteadOfPaste: { settings.typeInsteadOfPaste }
         )
         let status = StatusIndicator(
             settings: settings,
