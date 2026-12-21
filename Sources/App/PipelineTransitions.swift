@@ -60,6 +60,7 @@ struct ActiveRunTraits: Equatable {
     var deliveryCommitted: Bool
     var isLatched: Bool
     var sendsAfterPaste: Bool = false
+    var isFileInput: Bool = false
 }
 
 /// Every legal transition for trigger, release, revision, and cancel events, in one pure function.
@@ -82,7 +83,8 @@ enum PipelineTransitions {
             return .stopRecording
         case (.triggerPressed, .transcribing), (.triggerPressed, .translating):
             // Once the clipboard and history hold the result, the run finishes its paste and feedback.
-            return run?.deliveryCommitted == true ? .ignore : .cancelRun
+            // File transcriptions ignore dictation hotkeys so an accidental press never cancels a long file run.
+            return (run?.deliveryCommitted == true || run?.isFileInput == true) ? .ignore : .cancelRun
 
         case (.triggerReleased(let workflowID), .recording):
             guard let run, run.isRevision == false, run.sendsAfterPaste == false, run.triggerWorkflowID == workflowID else { return .ignore }
@@ -105,7 +107,7 @@ enum PipelineTransitions {
             else { return .ignore }
             return .stopRecording
         case (.dictateAndSendPressed, .transcribing), (.dictateAndSendPressed, .translating):
-            return run?.deliveryCommitted == true ? .ignore : .cancelRun
+            return (run?.deliveryCommitted == true || run?.isFileInput == true) ? .ignore : .cancelRun
         case (.dictateAndSendReleased, .recording):
             guard let run, run.isRevision == false, run.sendsAfterPaste else { return .ignore }
             switch run.hotkeyMode {

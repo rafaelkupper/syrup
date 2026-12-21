@@ -9,6 +9,10 @@ enum PipelineError: Error, Equatable {
     /// A run reached transformation without the transformer it prepares at the trigger. It should
     /// never happen; if it does, the person sees why the run stopped instead of nothing.
     case transformerNotPrepared
+    case fileWorkflowRequiresVoice
+    case fileTranscriptionBusy
+    case fileWorkflowChangedDuringSelection
+    case fileAudioFormatIncompatible
 }
 
 /// The one place typed errors from every module become the single line a person sees.
@@ -35,6 +39,27 @@ func userMessage(for error: Error) -> String {
         }
     }
 
+    if let mediaError = error as? MediaFileError {
+        return switch mediaError {
+        case .multipleOrMixedItems:
+            "Choose one audio or video file at a time."
+        case .unsupportedFile:
+            "Choose a supported audio or video file on this Mac."
+        case .unreadableFile:
+            "Syrup couldn't read the file. Choose it again."
+        case .protectedMedia:
+            "Protected media can't be transcribed."
+        case .noAudioTrack:
+            "This file has no audio track."
+        case .emptyAudioTrack:
+            "This audio track is empty."
+        case .decodeFailed:
+            "Syrup couldn't decode the audio. Try another file or format."
+        case .durationLimitExceeded:
+            "Choose a file up to 60 minutes long."
+        }
+    }
+
     if let pipelineError = error as? PipelineError {
         switch pipelineError {
         case .emptyTranscript:
@@ -49,6 +74,14 @@ func userMessage(for error: Error) -> String {
             return "\(message) - partial text may remain in the target app"
         case .transformerNotPrepared:
             return "Syrup couldn't start the transformation. Try again."
+        case .fileWorkflowRequiresVoice:
+            return "Choose a Voice workflow from the Workflow menu first."
+        case .fileTranscriptionBusy:
+            return "Syrup is busy. Try again when it finishes."
+        case .fileWorkflowChangedDuringSelection:
+            return "The active workflow changed. Choose the file again."
+        case .fileAudioFormatIncompatible:
+            return "Syrup couldn't decode the audio. Try another file or format."
         }
     }
 

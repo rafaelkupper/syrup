@@ -23,6 +23,9 @@ struct DictationRecord: Identifiable, Equatable, Sendable, Codable {
     /// The composed prompt instruction sent to the AI provider, always excluding captured selection
     /// context. Nil for Transcribe-only runs and for history saved by older builds.
     let promptSent: String?
+    /// True when this record originated from a read-only local audio/video file transcription.
+    /// Always path-free; retrying a failed file record stays copy-only and never auto-pastes.
+    let isFileTranscription: Bool
 
     init(
         id: UUID,
@@ -35,7 +38,8 @@ struct DictationRecord: Identifiable, Equatable, Sendable, Codable {
         openAIProfileID: UUID? = nil,
         duration: TimeInterval? = nil,
         isTranscribeOnly: Bool? = nil,
-        promptSent: String? = nil
+        promptSent: String? = nil,
+        isFileTranscription: Bool = false
     ) {
         self.id = id
         self.finishedAt = finishedAt
@@ -55,6 +59,7 @@ struct DictationRecord: Identifiable, Equatable, Sendable, Codable {
         )
         self.isTranscribeOnly = resolvedIsTranscribeOnly
         self.promptSent = Self.normalizedPrompt(promptSent, isTranscribeOnly: resolvedIsTranscribeOnly)
+        self.isFileTranscription = isFileTranscription
     }
 
     var canUseTranscriptFallback: Bool {
@@ -183,6 +188,21 @@ struct DictationRecord: Identifiable, Equatable, Sendable, Codable {
 }
 
 extension DictationRecord {
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case finishedAt
+        case transcript
+        case output
+        case transformation
+        case outcome
+        case provider
+        case openAIProfileID
+        case duration
+        case isTranscribeOnly
+        case promptSent
+        case isFileTranscription
+    }
+
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
@@ -209,6 +229,25 @@ extension DictationRecord {
         isTranscribeOnly = resolvedIsTranscribeOnly
         let decodedPromptSent = try container.decodeIfPresent(String.self, forKey: .promptSent)
         promptSent = Self.normalizedPrompt(decodedPromptSent, isTranscribeOnly: resolvedIsTranscribeOnly)
+        isFileTranscription = try container.decodeIfPresent(Bool.self, forKey: .isFileTranscription) ?? false
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(finishedAt, forKey: .finishedAt)
+        try container.encode(transcript, forKey: .transcript)
+        try container.encodeIfPresent(output, forKey: .output)
+        try container.encode(transformation, forKey: .transformation)
+        try container.encode(outcome, forKey: .outcome)
+        try container.encodeIfPresent(provider, forKey: .provider)
+        try container.encodeIfPresent(openAIProfileID, forKey: .openAIProfileID)
+        try container.encodeIfPresent(duration, forKey: .duration)
+        try container.encode(isTranscribeOnly, forKey: .isTranscribeOnly)
+        try container.encodeIfPresent(promptSent, forKey: .promptSent)
+        if isFileTranscription {
+            try container.encode(true, forKey: .isFileTranscription)
+        }
     }
 }
 

@@ -235,6 +235,7 @@ extension AppState {
             ),
             keychainStore: keychainStore,
             audioRecorder: AudioRecorder(settings: settings),
+            mediaAudioReaderFactory: AssetAudioReaderFactory(),
             transcriber: AppleTranscriber(assetManager: transcriberAssetManager),
             speechModels: speechModels,
             usageStats: UsageStatsStore(fileURL: UsageStatsStore.defaultFileURL()),

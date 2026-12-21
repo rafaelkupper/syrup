@@ -69,6 +69,9 @@ final class PipelineRun {
     /// True only when an opt-in `syrup://` link started this run, so links cannot stop or cancel
     /// physical-hotkey runs.
     let startedByDeepLink: Bool
+    /// True when this run transcribes a local media file (or retries a failed file record).
+    /// Always copy-only, never touches audio hardware, editor capture, or live streaming delivery.
+    let isFileInput: Bool
     /// When true, records produced by this run stay in memory even if history persistence is enabled
     /// (for example, reprocessing or retrying a pre-opt-in volatile record).
     let forcesMemoryOnlyHistory: Bool
@@ -107,6 +110,7 @@ final class PipelineRun {
         startedByDeepLink: Bool = false,
         activities: any ProcessActivityControlling,
         isVoiceInput: Bool = true,
+        isFileInput: Bool = false,
         providerSnapshot: TransformerSnapshot? = nil,
         speechModel: SpeechModelSelection = .empty,
         forcesMemoryOnlyHistory: Bool = false
@@ -119,32 +123,33 @@ final class PipelineRun {
         hotkeyMode = resolvedHotkeyMode
         self.isPreQualifiedModifierHold = isPreQualifiedModifierHold
         isLatched = startedFromRevisionMenu && resolvedHotkeyMode == .hybrid
-        autoPasteEnabled = pastes
-        streamingDeliveryEnabled = pastes && settings.streamingDeliveryEnabled
-        typeInsteadOfPaste = pastes && settings.typeInsteadOfPaste
-        self.sendsAfterPaste = sendsAfterPaste
-        self.triggerTargetProcessID = triggerTargetProcessID
+        self.isFileInput = isFileInput
+        autoPasteEnabled = isFileInput ? false : pastes
+        streamingDeliveryEnabled = isFileInput ? false : (pastes && settings.streamingDeliveryEnabled)
+        typeInsteadOfPaste = isFileInput ? false : (pastes && settings.typeInsteadOfPaste)
+        self.sendsAfterPaste = isFileInput ? false : sendsAfterPaste
+        self.triggerTargetProcessID = isFileInput ? nil : triggerTargetProcessID
         showRecordingCue = settings.showRecordingCue
-        showLiveTranscript = settings.showLiveTranscript
+        showLiveTranscript = isFileInput ? false : settings.showLiveTranscript
         preferFastTranscription = settings.preferFastTranscription
         enhanceBatchAudio = settings.enhanceBatchAudio
         transformsOnPause = settings.transformsOnPause
         self.providerSnapshot = providerSnapshot
         self.speechModel = speechModel
-        pauseTransformationEligible = transformsOnPause && isVoiceInput
+        pauseTransformationEligible = transformsOnPause && isVoiceInput && !isFileInput
             && configuration.purpose == .dictation && speechModel.transcriber == nil
             && configuration.provider.isCommandLine == false && providerSnapshot?.permitsUnfinalizedInput == true
         pauseAudio = pauseTransformationEligible ? PauseAudioCapture() : nil
         lastLoudAt = triggeredAt
         transformationInstruction = configuration.instruction
-        smartSpacingEnabled = pastes && settings.smartSpacingEnabled
+        smartSpacingEnabled = isFileInput ? false : (pastes && settings.smartSpacingEnabled)
         // The fit shapes the clipboard too, so it does not need automatic paste. Onboarding's Taste page
         // holds paste while Syrup itself is frontmost, and there is no editor to fit.
-        matchesSentenceAtCaret = settings.matchesSentenceAtCaret && holdsPaste == false
+        matchesSentenceAtCaret = isFileInput ? false : (settings.matchesSentenceAtCaret && holdsPaste == false)
         protectedTerms = settings.glossaryList.terms.map(\.term)
-        pinsDeliveryTarget = settings.pinDeliveryTarget
-        backgroundAudio = isVoiceInput ? (configuration.backgroundAudio ?? settings.backgroundAudioMode) : .keepPlaying
-        raisesMicrophoneVolume = isVoiceInput && settings.raiseMicrophoneVolumeWhileRecording
+        pinsDeliveryTarget = isFileInput ? false : settings.pinDeliveryTarget
+        backgroundAudio = (isVoiceInput && !isFileInput) ? (configuration.backgroundAudio ?? settings.backgroundAudioMode) : .keepPlaying
+        raisesMicrophoneVolume = isVoiceInput && !isFileInput && settings.raiseMicrophoneVolumeWhileRecording
         keepsUsageStats = settings.keepsUsageStats
         self.startedByDeepLink = startedByDeepLink
         self.forcesMemoryOnlyHistory = forcesMemoryOnlyHistory
@@ -169,7 +174,8 @@ final class PipelineRun {
             triggerWorkflowID: triggerWorkflowID,
             deliveryCommitted: deliveryCommitted,
             isLatched: isLatched,
-            sendsAfterPaste: sendsAfterPaste
+            sendsAfterPaste: sendsAfterPaste,
+            isFileInput: isFileInput
         )
     }
 

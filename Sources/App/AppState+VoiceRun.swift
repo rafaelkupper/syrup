@@ -280,14 +280,51 @@ extension AppState {
     private func deliverTranscript(
         _ transcript: VoiceTranscript, configuration: RunConfiguration, run: PipelineRun, work: VoiceRunWork
     ) async throws {
+        try await deliverPreparedTranscript(
+            transcript,
+            configuration: configuration,
+            run: run,
+            preparedTransformerTask: work.transformer,
+            recordReleaseToClipboard: true
+        )
+    }
+
+    /// Shared post-transcription delivery for voice and file runs: local cleanup for Transcribe-only,
+    /// or one-shot transformation (with revision / pause-transformation support for voice runs).
+    func deliverPreparedTranscript(
+        _ transcript: VoiceTranscript,
+        configuration: RunConfiguration,
+        run: PipelineRun,
+        preparedTransformerTask: Task<any TextTransformer, Never>?,
+        recordReleaseToClipboard: Bool
+    ) async throws {
         let runID = run.id
         if case .transcribeOnly(let cleanup, let symbols) = configuration.purpose {
-            let output = TranscriptCleanup.apply(transcript.text, localeID: configuration.dictationLocaleID,
-                                                 cleanup: cleanup, spokenSymbols: symbols)
+            let output: String
+            if run.isFileInput {
+                let text = transcript.text
+                let localeID = configuration.dictationLocaleID
+                output = await Task.detached(priority: .userInitiated) {
+                    TranscriptCleanup.apply(text, localeID: localeID, cleanup: cleanup, spokenSymbols: symbols)
+                }.value
+                guard isCurrentRun(runID) else { throw CancellationError() }
+            } else {
+                output = TranscriptCleanup.apply(
+                    transcript.text,
+                    localeID: configuration.dictationLocaleID,
+                    cleanup: cleanup,
+                    spokenSymbols: symbols
+                )
+            }
             guard output.isEmpty == false else { throw PipelineError.emptyTranscript }
             try Task.checkCancellation()
-            _ = try await commitAtomicOutput(output, transcript: transcript.text, configuration: configuration,
-                                             runID: runID, recordReleaseToClipboard: true)
+            _ = try await commitAtomicOutput(
+                output,
+                transcript: transcript.text,
+                configuration: configuration,
+                runID: runID,
+                recordReleaseToClipboard: recordReleaseToClipboard
+            )
             return
         }
 
@@ -305,17 +342,23 @@ extension AppState {
         }
 
         enterProcessing(.translating)
-        if let earlyOutput = try await pauseTransformationOutput(for: transformationInput, run: run) {
-            _ = try await commitAtomicOutput(earlyOutput, transcript: transcript.text,
-                configuration: resolvedConfiguration, runID: runID, recordReleaseToClipboard: true)
+        if run.isFileInput == false,
+           let earlyOutput = try await pauseTransformationOutput(for: transformationInput, run: run) {
+            _ = try await commitAtomicOutput(
+                earlyOutput,
+                transcript: transcript.text,
+                configuration: resolvedConfiguration,
+                runID: runID,
+                recordReleaseToClipboard: recordReleaseToClipboard
+            )
         } else {
             _ = try await translateAndDeliver(
                 inputText: transformationInput,
                 transcript: transcript.text,
                 configuration: resolvedConfiguration,
                 runID: runID,
-                preparedTransformerTask: work.transformer,
-                recordReleaseToClipboard: true
+                preparedTransformerTask: preparedTransformerTask,
+                recordReleaseToClipboard: recordReleaseToClipboard
             )
         }
     }

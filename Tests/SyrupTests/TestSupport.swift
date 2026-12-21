@@ -851,6 +851,22 @@ actor ManualResetSleeper {
     }
 }
 
+struct InertMediaAudioReaderFactory: MediaAudioReaderFactory {
+    func makeReader(for url: URL) -> any MediaAudioReading {
+        InertMediaAudioReader()
+    }
+}
+
+private actor InertMediaAudioReader: MediaAudioReading {
+    func prepare(expectedIdentity: MediaFileIdentity?) async throws -> MediaFileIdentity {
+        throw MediaFileError.unreadableFile
+    }
+    func next() async throws -> AVAudioPCMBuffer? { nil }
+    func outcome() -> MediaFileReadOutcome { .failed(.unreadableFile) }
+    func cancel() {}
+    func close() {}
+}
+
 extension AppState {
     /// An `AppState` whose every service is a fake unless the test passes one. Labels and order
     /// match the production initializer, plus `transformer:` for a fixed transformer.
@@ -861,6 +877,7 @@ extension AppState {
         history: HistoryStore? = nil,
         keychainStore: KeychainStore? = nil,
         audioRecorder: (any AudioRecording)? = nil,
+        mediaAudioReaderFactory: any MediaAudioReaderFactory = InertMediaAudioReaderFactory(),
         transcriber: (any Transcriber)? = nil,
         speechModels: [SpeechEngine: InstalledSpeechModel] = [:],
         usageStats: UsageStatsStore = UsageStatsStore(),
@@ -905,6 +922,7 @@ extension AppState {
                 storageDirectory: FileManager.default.temporaryDirectory.appending(path: "SyrupTestSecrets-\(UUID().uuidString)")
             ),
             audioRecorder: audioRecorder ?? FakeRecorder(),
+            mediaAudioReaderFactory: mediaAudioReaderFactory,
             transcriber: transcriber ?? FakeTranscriber(.success("")),
             speechModels: speechModels,
             usageStats: usageStats,

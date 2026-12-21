@@ -53,6 +53,43 @@ enum RunConfigurationBuilder {
         )
     }
 
+    /// A read-only local audio/video file transcription. Requires a voice workflow, strips any
+    /// selection context, forces copy-only delivery, and leaves background audio untouched while
+    /// preserving speech, correction, glossary, example, and provider settings.
+    static func fileTranscription(for inputs: RunInputs) -> RunConfiguration? {
+        let workflow = inputs.workflow
+        guard workflow.input == .voice else { return nil }
+        let instruction = PromptBuilder.instruction(
+            for: workflow.kind,
+            examples: workflow.examples,
+            glossary: inputs.glossary,
+            dictation: inputs.dictation
+        )
+        let purpose: RunPurpose = if case .transcribeOnly(let cleanup, let symbols) = workflow.kind {
+            .transcribeOnly(cleanup: cleanup, spokenSymbols: symbols)
+        } else {
+            .dictation
+        }
+        return RunConfiguration(
+            workflowID: workflow.id,
+            deliveryOverride: .copyOnly,
+            workflowName: workflow.name,
+            dictationLocaleID: workflow.dictationLocaleID,
+            instruction: instruction,
+            provider: inputs.provider,
+            openAIProfileID: inputs.provider == .openAICompatible ? workflow.openAIProfileID : nil,
+            transformation: snapshot(for: workflow, instruction: instruction, isContextual: false),
+            purpose: purpose,
+            contextText: nil,
+            speechVocabulary: inputs.speechVocabulary,
+            speechEngine: workflow.speechEngine,
+            corrections: composedCorrections(for: inputs),
+            backgroundAudio: .keepPlaying,
+            examples: workflow.examples,
+            historyPrompt: purpose.isTransformation ? instruction : nil
+        )
+    }
+
     private static func composedCorrections(for inputs: RunInputs) -> [Correction] {
         guard inputs.workflow.input == .voice else { return [] }
         var corrections = inputs.workflow.corrections

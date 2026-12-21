@@ -57,8 +57,9 @@ extension AppState {
 
         let recordedTranscript = recordTranscript ?? transcript
         if let run = activeRun,
-           (run.streamingDeliveryEnabled && run.autoPasteEnabled && autoPaster.isTrusted)
-                || (run.showRecordingCue && recordingCue != nil),
+           run.isFileInput == false,
+           ((run.streamingDeliveryEnabled && run.autoPasteEnabled && autoPaster.isTrusted)
+                || (run.showRecordingCue && recordingCue != nil)),
            let streamingTransformer = transformer as? any StreamingTextTransformer,
            let streamedText = try await streamAndDeliver(
                inputText: inputText,
@@ -71,6 +72,7 @@ extension AppState {
             return streamedText
         }
 
+        let isFileInput = activeRun?.isFileInput == true
         let transformedText: String
         do {
             metrics.begin(.translation, runID: runID)
@@ -79,7 +81,16 @@ extension AppState {
                 instruction: configuration.instruction
             )
             metrics.end(.translation, runID: runID)
+            if isFileInput,
+               transformedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw TranslationError.emptyResponse
+            }
+        } catch is CancellationError where isFileInput {
+            throw CancellationError()
         } catch {
+            if isFileInput, Task.isCancelled {
+                throw CancellationError()
+            }
             throw recordFailedDelivery(error, transcript: recordedTranscript, inputText: inputText,
                                        configuration: configuration, runID: runID)
         }
@@ -96,6 +107,20 @@ extension AppState {
             throw CancellationError()
         }
         try Task.checkCancellation()
+        if run.isFileInput {
+            try commit(
+                CompletedOutput(
+                    output: transformedText,
+                    fitted: FittedText(text: transformedText, context: nil),
+                    transcript: transcript,
+                    configuration: configuration
+                ),
+                runID: runID,
+                recordReleaseToClipboard: false
+            )
+            metrics.recordDeliveryMode(.atomic, runID: runID)
+            return transformedText
+        }
         let fitted = await delivery.sentenceFit(for: transformedText, run: run)
         guard isCurrentRun(runID) else { throw CancellationError() }
         try Task.checkCancellation()

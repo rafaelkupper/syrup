@@ -81,9 +81,12 @@ final class AppState {
         didSet {
             if isHotkeyPaused {
                 dismissWorkflowSwitcher()
-                cancelRequested()
+                if activeRun?.isFileInput != true {
+                    cancelRequested()
+                }
             }
             hotkeyController?.setListening(isHotkeyPaused == false)
+            syncRecordingCueInteraction()
         }
     }
 
@@ -122,6 +125,7 @@ final class AppState {
     let usageStats: UsageStatsStore
     @ObservationIgnored let keychainStore: KeychainStore
     @ObservationIgnored let audioRecorder: any AudioRecording
+    @ObservationIgnored let mediaAudioReaderFactory: any MediaAudioReaderFactory
     @ObservationIgnored let transcriber: any Transcriber
     @ObservationIgnored let transformerProvider: any TransformerSnapshotting
     @ObservationIgnored let pasteboard: any PasteboardWriting
@@ -151,6 +155,7 @@ final class AppState {
     private(set) var customCancelShortcutLabel: String?
     @ObservationIgnored private var cancelConfirmationTask: Task<Void, Never>?
     var workflowSwitcherSession: WorkflowSwitcherSession?
+    var hasPendingFileOpenRequest = false
 
     @ObservationIgnored var activeRun: PipelineRun?
     var activeRunID: UUID? { activeRun?.id }
@@ -182,6 +187,7 @@ final class AppState {
         history: HistoryStore,
         keychainStore: KeychainStore,
         audioRecorder: any AudioRecording,
+        mediaAudioReaderFactory: any MediaAudioReaderFactory = AssetAudioReaderFactory(),
         transcriber: any Transcriber,
         speechModels: [SpeechEngine: InstalledSpeechModel],
         usageStats: UsageStatsStore,
@@ -224,6 +230,7 @@ final class AppState {
         self.history = history
         self.keychainStore = keychainStore
         self.audioRecorder = audioRecorder
+        self.mediaAudioReaderFactory = mediaAudioReaderFactory
         self.transcriber = transcriber
         self.speech = SpeechReadiness(settings: settings, assetManager: transcriberAssetManager, models: speechModels)
         self.usageStats = usageStats
@@ -714,11 +721,46 @@ final class AppState {
         )
     }
 
+    var canStartFileTranscription: Bool {
+        pipelineState.acceptsNewRun
+            && activeRun == nil
+            && results.isPastingLast == false
+            && hasPendingFileOpenRequest == false
+    }
+
+    var activeFileTranscriptionRunID: UUID? {
+        guard let run = activeRun, run.isFileInput, run.deliveryCommitted == false else {
+            return nil
+        }
+        return run.id
+    }
+
+    func cancelFileTranscription(runID: UUID) {
+        guard activeRun?.id == runID,
+              activeRun?.isFileInput == true,
+              activeRun?.deliveryCommitted == false else {
+            return
+        }
+        cancelRunExternally()
+    }
+
+    func presentFileRejection(_ error: any Error) {
+        if pipelineState.acceptsNewRun && activeRun == nil {
+            presentError(error)
+            status.scheduleErrorReset(for: UUID())
+        } else {
+            feedback.notifyError(message: userMessage(for: error))
+        }
+    }
+
     private func cancelActiveRun() {
+        let shouldStopRecorder = activeRun?.isFileInput != true
         cancelActiveStreamingTypist()
         activeRun?.cancel()
         status.cancelErrorReset()
-        audioRecorder.stop()
+        if shouldStopRecorder {
+            audioRecorder.stop()
+        }
         resumeStopWaiter()
         clearRunTracking()
         pipelineState = .idle
@@ -979,6 +1021,71 @@ final class AppState {
         return configuration
     }
 
+    /// Admits one local audio or video file for read-only in-memory transcription using the active
+    /// voice workflow (or the workflow/provider snapshot approved when opening the file picker).
+    /// Always runs copy-only without touching microphone, Accessibility, editor context, or stats.
+    @discardableResult
+    func startFileTranscription(
+        url: URL,
+        approvedWorkflow: Workflow? = nil,
+        approvedProviderSnapshot: TransformerSnapshot? = nil
+    ) -> Bool {
+        guard canStartFileTranscription else {
+            feedback.notifyError(message: userMessage(for: PipelineError.fileTranscriptionBusy))
+            return false
+        }
+        dismissWorkflowSwitcher()
+
+        do {
+            try MediaFileCatalog.validateLocalFileURL(url)
+        } catch {
+            presentFileRejection(error)
+            return false
+        }
+
+        let workflow = approvedWorkflow ?? settings.activeWorkflow
+        let inputs = settings.runInputs(for: workflow)
+        guard let configuration = RunConfigurationBuilder.fileTranscription(for: inputs) else {
+            presentFileRejection(PipelineError.fileWorkflowRequiresVoice)
+            return false
+        }
+
+        let frozenSnapshot: TransformerSnapshot? = configuration.purpose.isTransformation
+            ? (approvedProviderSnapshot ?? providerSnapshot(for: configuration))
+            : nil
+        let run = PipelineRun(
+            configuration: configuration,
+            triggerWorkflowID: nil,
+            triggeredAt: recordingClock.now,
+            settings: settings,
+            holdsPaste: true,
+            sendsAfterPaste: false,
+            triggerTargetProcessID: nil,
+            startedByDeepLink: false,
+            activities: processActivity,
+            isVoiceInput: false,
+            isFileInput: true,
+            providerSnapshot: frozenSnapshot,
+            speechModel: speech.modelSelection(for: configuration),
+            forcesMemoryOnlyHistory: settings.persistHistory == false
+        )
+        beginRun(run, state: .transcribing)
+        let runID = run.id
+
+        launch(run) { state in
+            await state.runFilePipeline(
+                runID: runID,
+                fileURL: url,
+                configuration: configuration,
+                prepareTransformerForRun: { [weak state, weak run] in
+                    guard let state, let run, state.isCurrentRun(runID) else { return }
+                    state.prepareTransformer(for: run)
+                }
+            )
+        }
+        return true
+    }
+
     private func startRevisionRun(configuration: RunConfiguration, startedFromMenu: Bool) {
         let run = PipelineRun(
             configuration: configuration,
@@ -1143,14 +1250,16 @@ final class AppState {
             return
         }
 
+        let effectiveHoldsPaste = holdsPaste || record.isFileTranscription
         let run = PipelineRun(
             configuration: configuration,
             triggerWorkflowID: nil,
             triggeredAt: recordingClock.now,
             settings: settings,
-            holdsPaste: holdsPaste,
+            holdsPaste: effectiveHoldsPaste,
             activities: processActivity,
             isVoiceInput: false,
+            isFileInput: record.isFileTranscription,
             providerSnapshot: providerSnapshot(for: configuration),
             forcesMemoryOnlyHistory: history.isMemoryOnly(id: record.id)
         )
@@ -1158,7 +1267,7 @@ final class AppState {
         let runID = run.id
 
         prepareTransformer(for: run)
-        let foregroundPID = frontmostApplication(false).processID
+        let foregroundPID = effectiveHoldsPaste ? nil : frontmostApplication(false).processID
         launch(run) { [captureDeliveryTarget] state in
             if run.needsDeliveryTarget {
                 run.deliveryTarget = await captureDeliveryTarget(foregroundPID)
@@ -1200,6 +1309,7 @@ final class AppState {
             holdsPaste: true,
             activities: processActivity,
             isVoiceInput: false,
+            isFileInput: record.isFileTranscription,
             providerSnapshot: providerSnapshot(for: configuration),
             forcesMemoryOnlyHistory: history.isMemoryOnly(id: record.id)
         )
@@ -1263,7 +1373,8 @@ final class AppState {
                     let elapsed = released.duration(to: recordingClock.now).components
                     return Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
                 } : nil,
-                promptSent: isActiveTranscribeOnly ? nil : promptSent
+                promptSent: isActiveTranscribeOnly ? nil : promptSent,
+                isFileTranscription: activeRun?.isFileInput == true
             ),
             forceMemoryOnly: activeRun?.forcesMemoryOnlyHistory == true
         )
