@@ -30,6 +30,8 @@ stateDiagram-v2
     [*] --> Idle
     Idle --> Recording: trigger, workflow, or revise shortcut
     Error --> Recording: trigger, workflow, or revise shortcut
+    Idle --> Transcribing: file transcription starts (Menu Bar or Finder Open With)
+    Error --> Transcribing: file transcription starts (Menu Bar or Finder Open With)
     Idle --> Translating: selected-text run or retry starts
     Error --> Translating: selected-text run or retry starts
     Recording --> Transcribing: the stop reaches the run task
@@ -37,9 +39,9 @@ stateDiagram-v2
     Recording --> Error: microphone or recognizer fails
     Transcribing --> Translating: transcript arrives
     Transcribing --> Error: empty transcript or recognizer failure
-    Transcribing --> Idle: Esc or any trigger press
+    Transcribing --> Idle: Esc, menu/cue cancel, or voice trigger press (ignored for file runs)
     Translating --> Idle: committed and delivered, with the success flash
-    Translating --> Idle: Esc or a trigger press before the commit
+    Translating --> Idle: Esc, menu/cue cancel, or voice trigger press before commit (ignored for file runs)
     Translating --> Error: provider fails or the clipboard refuses
     Error --> Idle: error reset, pausing shortcuts, or a successful copy
     Idle --> Error: a copy fails
@@ -120,9 +122,9 @@ Invariants:
 - Only the commit and explicit copy actions write the clipboard; Esc never writes the clipboard or history; a committed run is never cancelled. Model-checked, and the conformance replay compares clipboard writes and history records after every step.
 - `finishRunSucceeded` and `finishRunFailed` act only for the run that owns the pipeline. Enforced by `isCurrentRun`; covered by the replay's late completions of cancelled runs.
 - A cancelled run's late transcript or provider output changes nothing, even when it arrives at the same instant as Esc or a trigger press. Model-checked with races of a completion and a key before the run task runs; replayed.
-- Selected-text and retry runs share the transformation and commit but are not in the model.
+- Selected-text, file transcription, and retry runs share the transformation and commit but are not in the model. File runs enter `.transcribing` directly (even while shortcuts are paused), ignore Dictate / Dictate & Send hotkeys and Pause Shortcuts changes while processing, cancel immediately via Esc / custom Cancel shortcut, interactive cue Cancel, or Menu Bar **Cancel file transcription**, bypass streaming, caret fit, editor capture, auto-paste, and `UsageStats`, and keep failed-record Retry strictly copy-only (`DictationRecord.isFileTranscription`).
 
-Tests: `AppStateDeliveryTests`, `AppStateFailureTests`, `AppStateResultTests`, `PipelineLifecycleRegressionTests`, `RecoveryReliabilityTests`, `RunLifecycleModelTests`, `RunLifecycleConformanceTests`.
+Tests: `AppStateDeliveryTests`, `AppStateFailureTests`, `AppStateFileRunTests`, `MediaFileOpenTests`, `AppStateResultTests`, `PipelineLifecycleRegressionTests`, `RecoveryReliabilityTests`, `RunLifecycleModelTests`, `RunLifecycleConformanceTests`.
 
 ## Success flash
 

@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import Synchronization
 import Testing
+import UniformTypeIdentifiers
 @testable import Syrup
 
 /// This test run's token. `script/test-isolated.sh` gives each run its own bundle identifier,
@@ -867,6 +868,19 @@ private actor InertMediaAudioReader: MediaAudioReading {
     func close() {}
 }
 
+@MainActor
+final class InertMediaFileChooser: MediaFileChoosing {
+    func chooseFile(
+        context: MediaFileOpenPanelContext,
+        allowedContentTypes: [UTType],
+        completion: @escaping @MainActor (URL?) -> Void
+    ) {
+        completion(nil)
+    }
+
+    func cancel() {}
+}
+
 extension AppState {
     /// An `AppState` whose every service is a fake unless the test passes one. Labels and order
     /// match the production initializer, plus `transformer:` for a fixed transformer.
@@ -878,6 +892,7 @@ extension AppState {
         keychainStore: KeychainStore? = nil,
         audioRecorder: (any AudioRecording)? = nil,
         mediaAudioReaderFactory: any MediaAudioReaderFactory = InertMediaAudioReaderFactory(),
+        mediaFileChooser: (any MediaFileChoosing)? = nil,
         transcriber: (any Transcriber)? = nil,
         speechModels: [SpeechEngine: InstalledSpeechModel] = [:],
         usageStats: UsageStatsStore = UsageStatsStore(),
@@ -923,6 +938,7 @@ extension AppState {
             ),
             audioRecorder: audioRecorder ?? FakeRecorder(),
             mediaAudioReaderFactory: mediaAudioReaderFactory,
+            mediaFileChooser: mediaFileChooser ?? InertMediaFileChooser(),
             transcriber: transcriber ?? FakeTranscriber(.success("")),
             speechModels: speechModels,
             usageStats: usageStats,

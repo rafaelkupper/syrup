@@ -160,6 +160,11 @@ sed -i '' \
     "$test_root/project.yml"
 cd "$test_root"
 xcodegen
+# Keep a copy of the generated production Info.plist for metadata assertions, then strip
+# CFBundleDocumentTypes from the isolated test host so test bundles never register as Finder
+# media handlers in LaunchServices.
+cp Sources/App/Info.plist "$test_root/production-Info.plist"
+/usr/bin/plutil -remove CFBundleDocumentTypes Sources/App/Info.plist
 resolved_path=Syrup.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
 if [ -f "$source_root/$resolved_path/Package.resolved" ]; then
     mkdir -p "$resolved_path"

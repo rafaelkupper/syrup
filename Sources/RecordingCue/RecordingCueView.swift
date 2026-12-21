@@ -27,6 +27,7 @@ final class RecordingCueModel {
     var recordingStartedAt: Date?
     var confirmsCancel = false
     var cancelShortcutLabel: String?
+    var processingLabel: String?
     var interaction: RecordingCueInteraction?
     @ObservationIgnored var onControlSlotRectChanged: (@MainActor (CGRect) -> Void)?
 
@@ -135,7 +136,8 @@ struct RecordingCueView: View {
             isOutputPreview: model.isOutputPreview,
             confirmsCancel: model.confirmsCancel,
             recordingFor: elapsed,
-            cancelShortcut: model.cancelShortcutLabel
+            cancelShortcut: model.cancelShortcutLabel,
+            processingLabel: model.processingLabel
         )
     }
 
@@ -312,7 +314,11 @@ struct RecordingCueView: View {
                 "Syrup is recording"
             }
         case .processing:
-            "Syrup is processing your dictation"
+            if let processingLabel = model.processingLabel, processingLabel.isEmpty == false {
+                processingLabel
+            } else {
+                "Syrup is processing your dictation"
+            }
         case .success:
             "Dictation complete"
         case .error(let message):

@@ -18,6 +18,7 @@ protocol RecordingCuePresenting: AnyObject, Sendable {
     func updateOutput(_ text: String) -> Bool
     func setCancelConfirmation(_ isPending: Bool)
     func setCancelShortcutLabel(_ label: String?)
+    func setProcessingLabel(_ label: String?)
     func setInteraction(_ interaction: RecordingCueInteraction?)
     func isPointerOverInteractiveControl() -> Bool
 }
@@ -26,6 +27,7 @@ extension RecordingCuePresenting {
     func updateOutput(_ text: String) -> Bool { false }
     func setCancelConfirmation(_ isPending: Bool) {}
     func setCancelShortcutLabel(_ label: String?) {}
+    func setProcessingLabel(_ label: String?) {}
     func setInteraction(_ interaction: RecordingCueInteraction?) {}
     func isPointerOverInteractiveControl() -> Bool { false }
 }
@@ -124,6 +126,7 @@ final class RecordingCueController: RecordingCuePresenting {
             typewriterTask = nil
             typewriter.reset()
             model.transcript = ""
+            model.processingLabel = nil
             model.phase = .hidden
             fadeOut()
         case .recording(let caption):
@@ -133,6 +136,7 @@ final class RecordingCueController: RecordingCuePresenting {
             }
             measuredControlSlotRect = nil
             model.isOutputPreview = false
+            model.processingLabel = nil
             model.level = 0
             model.transcript = ""
             typewriterGeneration += 1
@@ -155,12 +159,14 @@ final class RecordingCueController: RecordingCuePresenting {
             activeInteraction = nil
             measuredControlSlotRect = nil
             detachControlPanel()
+            model.processingLabel = nil
             model.phase = .success
             fadeIn(repositioning: previousState == .hidden)
         case .error(let message):
             activeInteraction = nil
             measuredControlSlotRect = nil
             detachControlPanel()
+            model.processingLabel = nil
             model.phase = .error(message)
             fadeIn(repositioning: previousState == .hidden)
         }
@@ -191,6 +197,10 @@ final class RecordingCueController: RecordingCuePresenting {
 
     func setCancelShortcutLabel(_ label: String?) {
         model.cancelShortcutLabel = label
+    }
+
+    func setProcessingLabel(_ label: String?) {
+        model.processingLabel = label
     }
 
     func setInteraction(_ interaction: RecordingCueInteraction?) {

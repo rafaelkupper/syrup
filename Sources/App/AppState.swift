@@ -126,6 +126,7 @@ final class AppState {
     @ObservationIgnored let keychainStore: KeychainStore
     @ObservationIgnored let audioRecorder: any AudioRecording
     @ObservationIgnored let mediaAudioReaderFactory: any MediaAudioReaderFactory
+    @ObservationIgnored private let mediaFileOpenCoordinator: MediaFileOpenCoordinator
     @ObservationIgnored let transcriber: any Transcriber
     @ObservationIgnored let transformerProvider: any TransformerSnapshotting
     @ObservationIgnored let pasteboard: any PasteboardWriting
@@ -188,6 +189,7 @@ final class AppState {
         keychainStore: KeychainStore,
         audioRecorder: any AudioRecording,
         mediaAudioReaderFactory: any MediaAudioReaderFactory = AssetAudioReaderFactory(),
+        mediaFileChooser: any MediaFileChoosing = SystemMediaFileChooser(),
         transcriber: any Transcriber,
         speechModels: [SpeechEngine: InstalledSpeechModel],
         usageStats: UsageStatsStore,
@@ -231,6 +233,7 @@ final class AppState {
         self.keychainStore = keychainStore
         self.audioRecorder = audioRecorder
         self.mediaAudioReaderFactory = mediaAudioReaderFactory
+        self.mediaFileOpenCoordinator = MediaFileOpenCoordinator(chooser: mediaFileChooser)
         self.transcriber = transcriber
         self.speech = SpeechReadiness(settings: settings, assetManager: transcriberAssetManager, models: speechModels)
         self.usageStats = usageStats
@@ -346,6 +349,7 @@ final class AppState {
         let label = hotkeyController?.customCancelShortcutDescription
         customCancelShortcutLabel = label
         recordingCue?.setCancelShortcutLabel(label)
+        recordingCue?.setProcessingLabel(recordingCueProcessingLabel)
     }
 
     /// Selects a workflow as the saved default, prepares its dictation locale, and refreshes
@@ -571,8 +575,26 @@ final class AppState {
         )
     }
 
+    var recordingCueProcessingLabel: String? {
+        guard let run = activeRun, run.isFileInput, run.deliveryCommitted == false else {
+            return nil
+        }
+        let stage: String
+        switch pipelineState {
+        case .transcribing:
+            stage = "Transcribing file…"
+        case .translating:
+            stage = HomeStatus.processingLabel(for: run.configuration.transformation)
+        case .idle, .recording, .error:
+            return nil
+        }
+        guard isHotkeyPaused == false else { return stage }
+        return "\(stage) · \(RecordingCueCaption.cancelHintText(for: customCancelShortcutLabel))"
+    }
+
     func syncRecordingCueInteraction() {
         guard let recordingCue else { return }
+        recordingCue.setProcessingLabel(recordingCueProcessingLabel)
         let controls = recordingCueControls
         guard controls != .none, let runID = activeRun?.id else {
             recordingCue.setInteraction(nil)
@@ -735,6 +757,18 @@ final class AppState {
         return run.id
     }
 
+    func requestTranscribeFile() {
+        mediaFileOpenCoordinator.presentPicker(on: self)
+    }
+
+    func handleIncomingFileOpen(_ request: PendingFileOpenRequest) {
+        mediaFileOpenCoordinator.handleIncomingOpen(request, on: self)
+    }
+
+    func cancelPendingFileOpenUI() {
+        mediaFileOpenCoordinator.cancelPendingUI(on: self)
+    }
+
     func cancelFileTranscription(runID: UUID) {
         guard activeRun?.id == runID,
               activeRun?.isFileInput == true,
@@ -769,6 +803,7 @@ final class AppState {
     /// Called before the app quits, including Command-Q, logout, and an update relaunch. Ends any
     /// run, puts the output volume back, and writes pending history.
     func prepareForTermination() async {
+        cancelPendingFileOpenUI()
         dismissWorkflowSwitcher()
         automation?.shutdown()
         activeAutomationTransformTask?.cancel()

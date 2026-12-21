@@ -46,9 +46,13 @@ enum RecordingCueCaption {
         isOutputPreview: Bool,
         confirmsCancel: Bool,
         recordingFor elapsed: TimeInterval?,
-        cancelShortcut: String? = nil
+        cancelShortcut: String? = nil,
+        processingLabel: String? = nil
     ) -> String? {
-        if phase == .processing, isOutputPreview { return outputPreview }
+        if phase == .processing {
+            if isOutputPreview { return outputPreview }
+            return processingLabel
+        }
         guard case .recording(let caption) = phase else { return nil }
         if confirmsCancel { return cancelConfirmationText(for: cancelShortcut) }
         if let elapsed, elapsed >= doubleEscThreshold { return longRecordingHintText(for: cancelShortcut) }

@@ -20,6 +20,17 @@ struct MenuBarView: View {
         .globalKeyboardShortcut(.switchWorkflow)
         .disabled(state.canToggleWorkflowSwitcher == false)
 
+        Button("Transcribe File…") {
+            Task { @MainActor in state.requestTranscribeFile() }
+        }
+        .disabled(state.canStartFileTranscription == false)
+
+        if let fileRunID = state.activeFileTranscriptionRunID {
+            Button("Cancel file transcription") {
+                state.cancelFileTranscription(runID: fileRunID)
+            }
+        }
+
         Picker("Microphone", selection: controls.microphone) {
             ForEach(
                 MicrophoneChoices.choices(
@@ -175,7 +186,7 @@ struct MenuBarView: View {
                 ? RecordingCueCaption.cancelConfirmationText(for: state.customCancelShortcutLabel)
                 : "Recording"
         case .transcribing:
-            "Transcribing"
+            state.activeRun?.isFileInput == true ? "Transcribing file…" : "Transcribing"
         case .translating:
             HomeStatus.processingLabel(for: state.activeRun?.configuration.transformation)
         case .error(let message):

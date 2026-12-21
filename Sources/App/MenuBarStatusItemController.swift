@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import Symbols
 
 /// Pure decision for a left-click on the menu bar icon when `menuBarLeftClickRecords` is enabled.
 enum MenuBarLeftClickDecision: Equatable, Sendable {
@@ -54,6 +55,15 @@ protocol StatusItemProviding: AnyObject {
     ) -> any StatusItemHandle
 }
 
+/// Non-hit-testing image view hosted inside `NSStatusBarButton` when showing an animated SF Symbol
+/// so clicks still reach the button directly while honoring Reduce Motion.
+@MainActor
+private final class NonHitTestingSymbolImageView: NSImageView {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+}
+
 /// AppKit `NSStatusItem` wrapper backing `MenuBarStatusItemController`. Keeps `statusItem.menu`
 /// detached except during an explicit right-click/Control-click menu presentation so left-clicks
 /// always reach the button action cleanly.
@@ -61,15 +71,21 @@ protocol StatusItemProviding: AnyObject {
 final class SystemStatusItemHandle: NSObject, StatusItemHandle, NSMenuDelegate {
     private let statusBar: NSStatusBar
     private var statusItem: NSStatusItem?
+    private var animatedImageView: NonHitTestingSymbolImageView?
+    private let reduceMotionProvider: @MainActor () -> Bool
     private let onLeftClick: () -> Void
     private let onRightClick: () -> Void
 
     init(
         statusBar: NSStatusBar = .system,
+        reduceMotionProvider: @escaping @MainActor () -> Bool = {
+            NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        },
         onLeftClick: @escaping () -> Void,
         onRightClick: @escaping () -> Void
     ) {
         self.statusBar = statusBar
+        self.reduceMotionProvider = reduceMotionProvider
         self.onLeftClick = onLeftClick
         self.onRightClick = onRightClick
         super.init()
@@ -89,9 +105,39 @@ final class SystemStatusItemHandle: NSObject, StatusItemHandle, NSMenuDelegate {
         guard let button = statusItem?.button else { return }
         let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Syrup")
         image?.isTemplate = true
-        button.image = image
-        button.contentTintColor = nil
-        _ = animated
+        let shouldAnimate = animated && reduceMotionProvider() == false
+
+        if shouldAnimate {
+            button.image = nil
+            button.contentTintColor = nil
+            let imageView: NonHitTestingSymbolImageView
+            if let existing = animatedImageView {
+                imageView = existing
+            } else {
+                let created = NonHitTestingSymbolImageView(frame: button.bounds)
+                created.autoresizingMask = [.width, .height]
+                created.imageScaling = .scaleNone
+                created.imageAlignment = .alignCenter
+                created.setAccessibilityElement(false)
+                button.addSubview(created)
+                animatedImageView = created
+                imageView = created
+            }
+            imageView.isHidden = false
+            imageView.removeAllSymbolEffects()
+            imageView.image = image
+            imageView.contentTintColor = nil
+            imageView.addSymbolEffect(
+                .variableColor.iterative.dimInactiveLayers,
+                options: .repeat(.continuous)
+            )
+        } else {
+            animatedImageView?.removeAllSymbolEffects()
+            animatedImageView?.image = nil
+            animatedImageView?.isHidden = true
+            button.image = image
+            button.contentTintColor = nil
+        }
     }
 
     func presentMenu(_ menu: NSMenu) {
@@ -102,6 +148,9 @@ final class SystemStatusItemHandle: NSObject, StatusItemHandle, NSMenuDelegate {
     }
 
     func remove() {
+        animatedImageView?.removeAllSymbolEffects()
+        animatedImageView?.removeFromSuperview()
+        animatedImageView = nil
         guard let statusItem else { return }
         statusItem.menu = nil
         statusBar.removeStatusItem(statusItem)
@@ -254,6 +303,20 @@ enum MenuBarStatusMenuBuilder {
         }
         switchItem.isEnabled = state.canToggleWorkflowSwitcher
         menu.addItem(switchItem)
+
+        let transcribeFileItem = MenuActionItem(title: "Transcribe File…") {
+            Task { @MainActor in state.requestTranscribeFile() }
+        }
+        transcribeFileItem.isEnabled = state.canStartFileTranscription
+        menu.addItem(transcribeFileItem)
+
+        if let fileRunID = state.activeFileTranscriptionRunID {
+            let cancelFileItem = MenuActionItem(title: "Cancel file transcription") {
+                state.cancelFileTranscription(runID: fileRunID)
+            }
+            cancelFileItem.isEnabled = true
+            menu.addItem(cancelFileItem)
+        }
 
         // Microphone submenu
         let micSubmenu = NSMenu(title: "Microphone")
@@ -641,11 +704,17 @@ final class AppLifecycleCoordinator {
             self?.syncStatusItem()
         }
         syncStatusItem()
+
+        delegate?.installFileOpenHandler { [weak self] request in
+            self?.state.handleIncomingFileOpen(request)
+        }
     }
 
     func stop() {
         guard isStopped == false else { return }
         isStopped = true
+        delegate?.disableFileOpens()
+        state.cancelPendingFileOpenUI()
         state.settings.onSpeechModelIdleTimeoutChanged = nil
         state.settings.onMenuBarLeftClickRecordsChanged = nil
         pruneTask?.cancel()

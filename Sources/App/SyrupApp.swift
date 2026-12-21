@@ -31,7 +31,11 @@ final class SyrupAppDelegate: NSObject, NSApplicationDelegate {
     var openMainWindow: (() -> Void)?
     var prepareForTermination: (@MainActor () async -> Void)?
     var onDidFinishLaunching: (@MainActor () -> Void)?
+    @MainActor var handleDeepLinks: @MainActor ([URL]) -> Void = { AutomationRuntime.shared.handleIncomingURLs($0) }
     private(set) var didFinishLaunching = false
+    @MainActor private var fileOpenHandler: (@MainActor (PendingFileOpenRequest) -> Void)?
+    @MainActor private var pendingFileOpenRequest: PendingFileOpenRequest?
+    @MainActor private var acceptsFileOpens = true
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         didFinishLaunching = true
@@ -44,10 +48,60 @@ final class SyrupAppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
-    /// Opt-in `syrup://` deep links enter through `AutomationRuntime` without hiding or activating
-    /// the app on its own; only `syrup://settings` opens the Settings window.
+    /// Classifies the full LaunchServices URL batch before doing any work:
+    /// - Pure `syrup://` batches forward unchanged to `AutomationRuntime.shared.handleIncomingURLs`.
+    /// - One supported local media file opens directly (or buffers across cold launch).
+    /// - Mixed or multi-file batches are rejected as a whole with a typed content-free error.
     func application(_ application: NSApplication, open urls: [URL]) {
-        AutomationRuntime.shared.handleIncomingURLs(urls)
+        MainActor.assumeIsolated {
+            handleOpenURLs(urls)
+        }
+    }
+
+    @MainActor
+    func handleOpenURLs(_ urls: [URL]) {
+        switch IncomingURLBatch.classify(urls) {
+        case .empty:
+            return
+        case .deepLinks(let links):
+            handleDeepLinks(links)
+        case .file(let url):
+            dispatchFileOpen(.file(url))
+        case .rejected(let error):
+            dispatchFileOpen(.rejected(error))
+        }
+    }
+
+    @MainActor
+    func installFileOpenHandler(_ handler: @escaping @MainActor (PendingFileOpenRequest) -> Void) {
+        guard acceptsFileOpens else { return }
+        fileOpenHandler = handler
+        if let pending = pendingFileOpenRequest {
+            pendingFileOpenRequest = nil
+            handler(pending)
+        }
+    }
+
+    @MainActor
+    func disableFileOpens() {
+        acceptsFileOpens = false
+        fileOpenHandler = nil
+        pendingFileOpenRequest = nil
+    }
+
+    @MainActor
+    private func dispatchFileOpen(_ request: PendingFileOpenRequest) {
+        guard acceptsFileOpens else { return }
+        if let fileOpenHandler {
+            fileOpenHandler(request)
+            return
+        }
+        if pendingFileOpenRequest == nil {
+            pendingFileOpenRequest = request
+        } else {
+            // Multiple pre-bind file opens coalesce to a single typed rejection, discarding URLs.
+            pendingFileOpenRequest = .rejected(.multipleOrMixedItems)
+        }
     }
 
     /// Every quit path (menu, Command-Q, logout, an update relaunch) ends the run, restores the
@@ -236,6 +290,7 @@ extension AppState {
             keychainStore: keychainStore,
             audioRecorder: AudioRecorder(settings: settings),
             mediaAudioReaderFactory: AssetAudioReaderFactory(),
+            mediaFileChooser: SystemMediaFileChooser(),
             transcriber: AppleTranscriber(assetManager: transcriberAssetManager),
             speechModels: speechModels,
             usageStats: UsageStatsStore(fileURL: UsageStatsStore.defaultFileURL()),

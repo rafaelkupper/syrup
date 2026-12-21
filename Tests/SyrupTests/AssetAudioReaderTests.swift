@@ -4,6 +4,7 @@ import Synchronization
 import Testing
 @testable import Syrup
 
+@Suite(.serialized)
 struct AssetAudioReaderTests {
     @Test(arguments: [false, true])
     func decodesStereo44100WAVToCanonical16kHzMonoPreservingBothChannelsAndNonAliasing(

@@ -179,7 +179,27 @@ struct FileTranscriptionTests {
         #expect(Set(coveredEngines) == Set(SpeechEngine.allCases))
         #expect(SpeechEngine.allCases.count == 10)
 
-        // 1. Parakeet Ultra/Redux, Cohere Nano/2.0, SenseVoice (60 + 15 s batch policy).
+        // 1. Parakeet Ultra/Redux, Cohere Nano/2.0, SenseVoice (60 + 15 s default policy + 4,096-frame
+        //    demand-driven chunking with batch enhancement).
+        do {
+            // Production default 60 + 15 s forced cut on 80 s of continuous speech-like audio.
+            #expect(ParakeetTranscriber.defaultWholeDecodeLimit == 60 * 16_000)
+            #expect(ParakeetTranscriber.defaultPauseSearch == 15 * 16_000)
+            let defaultDecoder = RecordingBatchDecoder()
+            let defaultReader = SynthesizedSpeechReader(durationSeconds: 80, chunkFrames: 16_000)
+            let defaultResult = try await FileTranscriptionRunner.runPass(
+                reader: defaultReader,
+                transcriber: ParakeetTranscriber(decoder: defaultDecoder),
+                request: TranscriptionRequest(locale: Locale(identifier: "en-US"), enhanceBatchAudio: false)
+            )
+            #expect(defaultResult.text == "seg1 seg2")
+            #expect(defaultResult.frameCount == 80 * 16_000)
+            let defaultLengths = await defaultDecoder.segmentLengths
+            #expect(defaultLengths.count == 2)
+            #expect(defaultLengths.allSatisfy { $0 <= 75 * 16_000 + 16_000 })
+            #expect(await defaultReader.closeCount == 1)
+        }
+
         for engine in [
             SpeechEngine.parakeetUltra,
             .parakeetRedux,
@@ -188,9 +208,12 @@ struct FileTranscriptionTests {
             .senseVoiceSmall,
         ] {
             let decoder = RecordingBatchDecoder()
-            let transcriber = ParakeetTranscriber(decoder: decoder)
-            // 80 s of continuous speech-like audio -> forces cut <= 75 s + 1 chunk (4,096 frames).
-            let reader = SynthesizedSpeechReader(durationSeconds: 80, chunkFrames: 4_096)
+            let transcriber = ParakeetTranscriber(
+                decoder: decoder,
+                wholeDecodeLimit: ParakeetTranscriber.samples(milliseconds: 1_500),
+                pauseSearch: ParakeetTranscriber.samples(milliseconds: 500)
+            )
+            let reader = SynthesizedSpeechReader(durationSeconds: 3, chunkFrames: 4_096)
             let result = try await FileTranscriptionRunner.runPass(
                 reader: reader,
                 transcriber: transcriber,
@@ -200,10 +223,10 @@ struct FileTranscriptionTests {
                 )
             )
             #expect(result.text.isEmpty == false)
-            #expect(result.frameCount == 80 * 16_000)
+            #expect(result.frameCount == 3 * 16_000)
             let lengths = await decoder.segmentLengths
             #expect(lengths.count == 2, "Expected 2 segments for \(engine.rawValue)")
-            #expect(lengths.allSatisfy { $0 <= 75 * 16_000 + 4_096 })
+            #expect(lengths.allSatisfy { $0 <= 2 * 16_000 + 4_096 })
             #expect(await reader.closeCount == 1)
         }
 
@@ -215,7 +238,7 @@ struct FileTranscriptionTests {
                 wholeDecodeLimit: ParaformerEngine.wholeDecodeLimit,
                 pauseSearch: ParaformerEngine.pauseSearch
             )
-            let reader = SynthesizedSpeechReader(durationSeconds: 32, chunkFrames: 4_096)
+            let reader = SynthesizedSpeechReader(durationSeconds: 32, chunkFrames: 16_000)
             let result = try await FileTranscriptionRunner.runPass(
                 reader: reader,
                 transcriber: transcriber,
@@ -223,8 +246,8 @@ struct FileTranscriptionTests {
             )
             let lengths = await decoder.segmentLengths
             #expect(lengths.count == 2)
-            #expect(lengths[0] <= ParaformerEngine.wholeDecodeLimit + ParaformerEngine.pauseSearch + 4_096)
-            #expect(lengths[0] < 30 * 16_000)
+            #expect(lengths[0] <= ParaformerEngine.wholeDecodeLimit + ParaformerEngine.pauseSearch + 16_000)
+            #expect(lengths[0] <= 30 * 16_000)
             #expect(result.text == "seg1 seg2")
             #expect(await reader.closeCount == 1)
         }
@@ -488,9 +511,15 @@ private actor SuspendedFileTranscriber: Transcriber {
 }
 
 private actor SynthesizedSpeechReader: MediaAudioReading {
+    private static let speechCycleLength = 4_800 // 2,400 speech + 2,400 silence
+    private static let speechCycle: [Float] = (0..<speechCycleLength).map { index in
+        index < 2_400 ? sin(Float(index) * 0.15) : 0
+    }
+
     let totalFrames: Int
     let chunkFrames: Int
     let amplitude: Float
+    private let scaledCycle: [Float]
     private var emittedFrames = 0
     private var currentOutcome: MediaFileReadOutcome = .reading
     private(set) var closeCount = 0
@@ -499,6 +528,7 @@ private actor SynthesizedSpeechReader: MediaAudioReading {
         self.totalFrames = durationSeconds * 16_000
         self.chunkFrames = chunkFrames
         self.amplitude = amplitude
+        self.scaledCycle = amplitude == 0 ? [] : Self.speechCycle.map { $0 * amplitude }
     }
 
     func prepare(expectedIdentity: MediaFileIdentity?) async throws -> MediaFileIdentity {
@@ -518,10 +548,20 @@ private actor SynthesizedSpeechReader: MediaAudioReading {
         )!
         buffer.frameLength = AVAudioFrameCount(count)
         let channel = buffer.floatChannelData![0]
-        for i in 0..<count {
-            let globalIndex = emittedFrames + i
-            let active = (globalIndex / 2_400).isMultiple(of: 2)
-            channel[i] = active ? amplitude * sin(Float(globalIndex) * 0.15) : 0
+        if scaledCycle.isEmpty {
+            channel.initialize(repeating: 0, count: count)
+        } else {
+            scaledCycle.withUnsafeBufferPointer { source in
+                guard let base = source.baseAddress else { return }
+                let cycleLen = scaledCycle.count
+                var written = 0
+                while written < count {
+                    let offset = (emittedFrames + written) % cycleLen
+                    let copyCount = min(count - written, cycleLen - offset)
+                    channel.advanced(by: written).update(from: base.advanced(by: offset), count: copyCount)
+                    written += copyCount
+                }
+            }
         }
         emittedFrames += count
         return buffer

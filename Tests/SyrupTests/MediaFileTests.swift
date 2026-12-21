@@ -4,6 +4,7 @@ import Testing
 import UniformTypeIdentifiers
 @testable import Syrup
 
+@Suite(.serialized)
 struct MediaFileTests {
     @Test(arguments: [
         "mp3", "MP3", "wav", "WAV", "wave", "Wave", "m4a", "M4A",
