@@ -615,6 +615,28 @@ final class AppState {
         cancelRequested()
     }
 
+    /// Handles a left-click on the custom menu bar status item when `menuBarLeftClickRecords` is on.
+    /// Starts a toggle-mode run when idle/error, finishes capture when recording, and respects pause
+    /// and in-flight processing cleanly.
+    @discardableResult
+    func handleMenuBarLeftClick() -> MenuBarLeftClickDecision {
+        let decision = MenuBarLeftClickPolicy.decision(
+            pipelineState: pipelineState,
+            isPaused: isHotkeyPaused,
+            recordingPhase: activeRun?.recordingPhase
+        )
+        switch decision {
+        case .startDictation:
+            triggerPressed(runMode: .toggle)
+        case .stopRecording:
+            hotkeyController?.retireModifierGestureForCueAction()
+            perform(command(for: .finishRecording), stopReason: .menu)
+        case .ignore:
+            break
+        }
+        return decision
+    }
+
     func requestShowSettingsWindow() {
         if let showSettingsWindow {
             showSettingsWindow()

@@ -30,6 +30,13 @@ private struct TestHostApp: App {
 final class SyrupAppDelegate: NSObject, NSApplicationDelegate {
     var openMainWindow: (() -> Void)?
     var prepareForTermination: (@MainActor () async -> Void)?
+    var onDidFinishLaunching: (@MainActor () -> Void)?
+    private(set) var didFinishLaunching = false
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        didFinishLaunching = true
+        onDidFinishLaunching?()
+    }
 
     /// Opening Syrup while it is already running shows its window.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -56,12 +63,12 @@ final class SyrupAppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// Always on screen, so it is where the app delegate gets a way to open the window.
+/// Renders the standard SwiftUI menu bar icon when `menuBarLeftClickRecords` is off.
+/// App-level lifecycle tasks live in `AppLifecycleCoordinator` so hiding `MenuBarExtra` never drops them.
 private struct MenuBarLabel: View {
     @Environment(\.openSettings) private var openSettings
     let state: AppState
-    let delegate: SyrupAppDelegate
-    let microphones: MicrophoneList
+    let onRegisterOpenSettings: (@escaping @MainActor () -> Void) -> Void
 
     var body: some View {
         Image(systemName: state.menuBarSymbol)
@@ -72,49 +79,31 @@ private struct MenuBarLabel: View {
             )
             .accessibilityLabel("Syrup")
             .onAppear {
-                let openMain: () -> Void = {
-                    NSApp.activate()
-                    openSettings()
-                }
-                delegate.openMainWindow = openMain
-                state.showSettingsWindow = openMain
-                delegate.prepareForTermination = { [state] in
-                    await state.prepareForTermination()
-                }
+                onRegisterOpenSettings { openSettings() }
             }
-            .task {
-                microphones.startMonitoring()
-                defer { microphones.stopMonitoring() }
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(86_400))
-                }
-            }
-            .task {
-                while !Task.isCancelled {
-                    state.history.prune()
-                    try? await Task.sleep(for: .seconds(3_600))
-                }
-            }
-            .task(id: state.settings.speechModelIdleTimeout) {
-                guard let interval = state.settings.speechModelIdleTimeout.interval else { return }
-                state.unloadIdleSpeechModels(after: interval)
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(60), tolerance: .seconds(10))
-                    guard !Task.isCancelled else { break }
-                    state.unloadIdleSpeechModels(after: interval)
-                }
-            }
+    }
+}
+
+private struct OpenSettingsRegistrar: ViewModifier {
+    @Environment(\.openSettings) private var openSettings
+    let onRegister: (@escaping @MainActor () -> Void) -> Void
+
+    func body(content: Content) -> some View {
+        content.onAppear {
+            onRegister { openSettings() }
+        }
     }
 }
 
 struct SyrupApp: App {
     @NSApplicationDelegateAdaptor(SyrupAppDelegate.self) private var appDelegate
     @State private var appState: AppState
-    @State private var microphones = MicrophoneList()
-    @State private var settingsNavigation = SettingsNavigation()
+    @State private var microphones: MicrophoneList
+    @State private var settingsNavigation: SettingsNavigation
     private let speechModels: SpeechModelCatalog
     private let updates: UpdateController
     private let mishearingSuggestions: MishearingSuggestionModel
+    private let lifecycle: AppLifecycleCoordinator
     private let showsOnboardingAtLaunch: Bool
 
     init() {
@@ -126,7 +115,11 @@ struct SyrupApp: App {
             speechModels: speechModels.installed
         )
         appState.restoreOutputVolumeAfterCrash()
+        let microphones = MicrophoneList()
+        let settingsNavigation = SettingsNavigation()
         _appState = State(initialValue: appState)
+        _microphones = State(initialValue: microphones)
+        _settingsNavigation = State(initialValue: settingsNavigation)
         self.speechModels = speechModels
         mishearingSuggestions = MishearingSuggestionModel(
             settings: appState.settings,
@@ -138,6 +131,12 @@ struct SyrupApp: App {
         )
         let updates = UpdateController(isRunActive: { appState.pipelineState.allowsCancelShortcut })
         self.updates = updates
+        self.lifecycle = AppLifecycleCoordinator(
+            state: appState,
+            microphones: microphones,
+            updates: updates,
+            settingsNavigation: settingsNavigation
+        )
         appState.foregroundActivityChanged = { [mishearingSuggestions, updates] active in
             if !active {
                 Task { @MainActor in updates.resumeDeferredInstallation() }
@@ -155,8 +154,16 @@ struct SyrupApp: App {
         }
     }
 
+    private var menuBarExtraInserted: Binding<Bool> {
+        Binding(
+            get: { appState.settings.menuBarLeftClickRecords == false },
+            set: { _ in }
+        )
+    }
+
     var body: some Scene {
-        MenuBarExtra {
+        let _ = lifecycle.bind(delegate: appDelegate)
+        MenuBarExtra(isInserted: menuBarExtraInserted) {
             MenuBarView(
                 updates: updates,
                 state: appState,
@@ -164,7 +171,9 @@ struct SyrupApp: App {
                 settingsNavigation: settingsNavigation
             )
         } label: {
-            MenuBarLabel(state: appState, delegate: appDelegate, microphones: microphones)
+            MenuBarLabel(state: appState) { action in
+                lifecycle.registerOpenSettings(action)
+            }
         }
 
         Settings {
@@ -184,6 +193,9 @@ struct SyrupApp: App {
                 }
             )
             .environment(mishearingSuggestions)
+            .modifier(OpenSettingsRegistrar { action in
+                lifecycle.registerOpenSettings(action)
+            })
         }
 
         Window("Welcome to Syrup", id: OnboardingWindow.id) {

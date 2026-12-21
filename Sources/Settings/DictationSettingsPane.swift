@@ -218,6 +218,14 @@ struct DictationSettingsPane: View {
                 }
                 .font(.callout)
             }
+
+            LabeledContent {
+                Toggle("Click menu bar icon to record", isOn: $settings.menuBarLeftClickRecords)
+                    .labelsHidden()
+            } label: {
+                Text("Click menu bar icon to record")
+                Text("Left-click the menu bar icon to start or stop recording. Right-click to open the menu.")
+            }
         } header: {
             Text("Shortcuts")
         } footer: {

@@ -159,6 +159,10 @@ struct MenuBarView: View {
     private var controls: ActiveWorkflowBindings { ActiveWorkflowBindings(state: state) }
 
     private var statusText: String {
+        Self.statusText(for: state)
+    }
+
+    static func statusText(for state: AppState) -> String {
         if state.isHotkeyPaused, state.pipelineState == .idle {
             return "Paused"
         }
@@ -194,7 +198,7 @@ struct MenuBarView: View {
         openSettings()
     }
 
-    private static func glossaryDraftFromClipboard() -> String {
+    static func glossaryDraftFromClipboard() -> String {
         guard let clipboardText = NSPasteboard.general.string(forType: .string) else {
             return ""
         }
@@ -217,7 +221,7 @@ struct MenuBarView: View {
         }
     }
 
-    private static func recordTitle(for record: DictationRecord) -> String {
+    static func recordTitle(for record: DictationRecord) -> String {
         let marker: String
         if case .failed = record.outcome {
             marker = "Failed: "

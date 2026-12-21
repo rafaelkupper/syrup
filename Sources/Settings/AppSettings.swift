@@ -32,6 +32,8 @@ final class AppSettings {
     @ObservationIgnored var onShowRecordingCueChanged: (() -> Void)?
     @ObservationIgnored var onInteractiveRecordingCueChanged: (() -> Void)?
     @ObservationIgnored var onAutomationAccessChanged: (() -> Void)?
+    @ObservationIgnored var onMenuBarLeftClickRecordsChanged: (() -> Void)?
+    @ObservationIgnored var onSpeechModelIdleTimeoutChanged: (() -> Void)?
     /// The only way to change `persistHistory`.
     @ObservationIgnored private(set) lazy var privacyOptIns = PrivacyOptIns(settings: self)
 
@@ -219,7 +221,12 @@ final class AppSettings {
         didSet { userDefaults.set(transformsOnPause, forKey: Self.transformsOnPauseKey) }
     }
     var speechModelIdleTimeout: SpeechModelIdleTimeout {
-        didSet { userDefaults.set(speechModelIdleTimeout.rawValue, forKey: Self.speechModelIdleMinutesKey) }
+        didSet {
+            userDefaults.set(speechModelIdleTimeout.rawValue, forKey: Self.speechModelIdleMinutesKey)
+            if speechModelIdleTimeout != oldValue {
+                onSpeechModelIdleTimeoutChanged?()
+            }
+        }
     }
     var enhanceBatchAudio: Bool {
         didSet { userDefaults.set(enhanceBatchAudio, forKey: Self.enhanceBatchAudioKey) }
@@ -270,6 +277,14 @@ final class AppSettings {
             userDefaults.set(interactiveRecordingCue, forKey: Self.interactiveRecordingCueKey)
             if interactiveRecordingCue != oldValue {
                 onInteractiveRecordingCueChanged?()
+            }
+        }
+    }
+    var menuBarLeftClickRecords: Bool {
+        didSet {
+            userDefaults.set(menuBarLeftClickRecords, forKey: Self.menuBarLeftClickRecordsKey)
+            if menuBarLeftClickRecords != oldValue {
+                onMenuBarLeftClickRecordsChanged?()
             }
         }
     }
@@ -449,6 +464,10 @@ final class AppSettings {
             forKey: Self.interactiveRecordingCueKey,
             in: userDefaults
         ) ?? false
+        self.menuBarLeftClickRecords = Self.storedStrictBool(
+            forKey: Self.menuBarLeftClickRecordsKey,
+            in: userDefaults
+        ) ?? false
         self.allowDeepLinks = Self.storedStrictBool(
             forKey: Self.allowDeepLinksKey,
             in: userDefaults
@@ -539,6 +558,7 @@ final class AppSettings {
     private static let historyRetentionDaysKey = "historyRetentionDays"
     private static let showRecordingCueKey = "showRecordingCue"
     private static let interactiveRecordingCueKey = "interactiveRecordingCue"
+    private static let menuBarLeftClickRecordsKey = "menuBarLeftClickRecords"
     private static let allowDeepLinksKey = "allowDeepLinks"
     private static let allowDeepLinksToStartDictationKey = "allowDeepLinksToStartDictation"
     private static let allowCommandLineKey = "allowCommandLine"

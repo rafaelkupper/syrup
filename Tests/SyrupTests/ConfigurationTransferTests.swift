@@ -121,6 +121,7 @@ struct ConfigurationTransferTests {
         source.interactiveRecordingCue = true
         source.raiseMicrophoneVolumeWhileRecording = true
         source.typeInsteadOfPaste = true
+        source.menuBarLeftClickRecords = true
         source.starMicrophone(uid: "source-starred-uid", name: "Source Star Mic")
         source.excludeMicrophone(uid: "source-excluded-uid", name: "Source Excluded Mic")
 
@@ -139,6 +140,7 @@ struct ConfigurationTransferTests {
         #expect(exportedText.contains("interactiveRecordingCue") == false)
         #expect(exportedText.contains("raiseMicrophoneVolumeWhileRecording") == false)
         #expect(exportedText.contains("typeInsteadOfPaste") == false)
+        #expect(exportedText.contains("menuBarLeftClickRecords") == false)
         #expect(exportedText.contains("microphonePreferencesV1") == false)
         #expect(exportedText.contains("source-starred-uid") == false)
         #expect(exportedText.contains("source-excluded-uid") == false)
@@ -170,6 +172,7 @@ struct ConfigurationTransferTests {
         target.interactiveRecordingCue = false
         target.raiseMicrophoneVolumeWhileRecording = false
         target.typeInsteadOfPaste = false
+        target.menuBarLeftClickRecords = false
         target.starMicrophone(uid: "target-starred-uid", name: "Target Star Mic")
         let proposal = GlossaryProposal(id: UUID(), term: "KeepProposal", mishearings: ["kp"], confidence: 0.9, createdAt: .now)
         target.addGlossaryProposal(proposal)
@@ -245,6 +248,7 @@ struct ConfigurationTransferTests {
             #expect(instance.interactiveRecordingCue == false)
             #expect(instance.raiseMicrophoneVolumeWhileRecording == false)
             #expect(instance.typeInsteadOfPaste == false)
+            #expect(instance.menuBarLeftClickRecords == false)
             #expect(instance.microphonePreferences.starredUIDs == ["target-starred-uid"])
             #expect(instance.microphonePreferences.excluded.isEmpty)
             #expect(instance.glossaryProposals.proposals == [proposal])
