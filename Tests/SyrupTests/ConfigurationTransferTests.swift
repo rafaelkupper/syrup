@@ -599,4 +599,71 @@ struct ConfigurationTransferTests {
         #expect(targetDefaults.string(forKey: "backgroundAudioMode") == "keepPlaying")
         #expect(targetDefaults.bool(forKey: "lowerOtherAudioWhileRecording") == false)
     }
+
+    @Test
+    func conditionalSchema4ExportsAndImportsRoundTripExamplesAndCategoryRoutingCorrectly() throws {
+        let (sourceDefaults, sourceSuite) = try makeDefaults("ConfigSchema4Source")
+        let (targetDefaults, targetSuite) = try makeDefaults("ConfigSchema4Target")
+        let (targetKeychain, targetSecretDir) = makeKeychain("ConfigSchema4TargetSecrets")
+        defer {
+            sourceDefaults.removePersistentDomain(forName: sourceSuite)
+            targetDefaults.removePersistentDomain(forName: targetSuite)
+            try? FileManager.default.removeItem(at: targetSecretDir)
+        }
+
+        let source = AppSettings(userDefaults: sourceDefaults, defaultMicrophoneIDProvider: { "" })
+        let target = AppSettings(userDefaults: targetDefaults, defaultMicrophoneIDProvider: { "" })
+
+        // Without examples or categoryRouting, export stays at Schema 1 with no examples/categoryRouting keys.
+        let baselineData = try source.exportConfigurationData()
+        let baselineJSON = try #require(JSONSerialization.jsonObject(with: baselineData) as? [String: Any])
+        #expect(baselineJSON["schemaVersion"] as? Int == 1)
+        let baselineWL = try #require(baselineJSON["workflowList"] as? [String: Any])
+        #expect(baselineWL["categoryRouting"] == nil)
+
+        // Adding examples and categoryRouting promotes export to Schema 4 and round-trips through apply + reload.
+        let examples = [
+            FewShotExample(input: "ship v2", output: "Release v2 is ready."),
+            FewShotExample(input: "draft only", output: ""),
+        ]
+        let customWF = Workflow(
+            id: UUID(),
+            name: "Status Update",
+            kind: .custom(instruction: "Write a status bullet.", enforceOutputContract: true),
+            dictationLocaleID: "en-US",
+            translationProvider: nil,
+            examples: examples
+        )
+        source.workflowList = WorkflowList(
+            workflows: [source.activeWorkflow, customWF],
+            activeWorkflowID: source.activeWorkflow.id,
+            appRouting: ["com.apple.mail": customWF.id],
+            categoryRouting: [.coding: customWF.id, .terminal: source.activeWorkflow.id]
+        )
+
+        let schema4Config = try source.portableConfiguration()
+        #expect(schema4Config.schemaVersion == 4)
+        #expect(schema4Config.preferences.modifierTrigger == "off")
+        #expect(schema4Config.preferences.backgroundAudioMode == "keepPlaying")
+
+        let exportedData = try source.exportConfigurationData()
+        let decoded = try ConfigurationCodec.decode(exportedData)
+        #expect(decoded.schemaVersion == 4)
+        _ = try target.applyConfiguration(decoded, keychainStore: targetKeychain)
+
+        let reloaded = AppSettings(userDefaults: targetDefaults, defaultMicrophoneIDProvider: { "" })
+        for instance in [target, reloaded] {
+            #expect(instance.workflowList == source.workflowList)
+            let importedCustom = try #require(instance.workflowList.workflows.first { $0.id == customWF.id })
+            #expect(importedCustom.examples == examples)
+            #expect(instance.workflowList.categoryRouting == [.coding: customWF.id, .terminal: source.activeWorkflow.id])
+        }
+
+        // Importing a Schema 1 configuration over a Schema 4 target cleanly clears examples & categoryRouting.
+        let decodedBaseline = try ConfigurationCodec.decode(baselineData)
+        #expect(decodedBaseline.schemaVersion == 1)
+        _ = try target.applyConfiguration(decodedBaseline, keychainStore: targetKeychain)
+        #expect(target.workflowList.categoryRouting.isEmpty)
+        #expect(target.workflowList.workflows.allSatisfy { $0.examples.isEmpty })
+    }
 }

@@ -1001,7 +1001,10 @@ final class AppSettings {
         guard hasAnyNewerVersionBlob == false else {
             throw ConfigurationTransferError.protectedByNewerVersion
         }
-        let requiresSchema3 = backgroundAudioMode == .mute
+        let requiresSchema4 = workflowList.categoryRouting.isEmpty == false
+            || workflowList.workflows.contains { $0.examples.isEmpty == false }
+        let requiresSchema3 = requiresSchema4
+            || backgroundAudioMode == .mute
             || workflowList.workflows.contains { $0.backgroundAudio != nil }
         let requiresSchema2 = requiresSchema3
             || hotkeyMode == .hybrid

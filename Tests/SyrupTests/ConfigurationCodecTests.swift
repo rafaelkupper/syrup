@@ -284,7 +284,7 @@ struct ConfigurationCodecTests {
 
         // Future schemaVersion -> .newerVersion even with unknown body shape.
         #expect(throws: ConfigurationCodecError.newerVersion) {
-            _ = try ConfigurationCodec.decode(Data(#"{"format":"syrup-configuration","schemaVersion":4,"future":"shape"}"#.utf8))
+            _ = try ConfigurationCodec.decode(Data(#"{"format":"syrup-configuration","schemaVersion":5,"future":"shape"}"#.utf8))
         }
 
         // Future child versions -> .newerVersion even when body shape is completely unknown.
@@ -342,7 +342,7 @@ struct ConfigurationCodecTests {
         }
         #expect(throws: ConfigurationCodecError.invalidDocument) {
             _ = try ConfigurationCodec.encode(PortableConfiguration(
-                schemaVersion: 4,
+                schemaVersion: 5,
                 workflowList: valid.workflowList,
                 glossaryList: valid.glossaryList,
                 replacementList: valid.replacementList,
@@ -1174,6 +1174,196 @@ struct ConfigurationCodecTests {
         selectionOverride["workflowList"] = selWL
         #expect(throws: ConfigurationCodecError.invalidDocument) {
             _ = try ConfigurationCodec.decode(try encodeJSON(selectionOverride))
+        }
+    }
+
+    @Test
+    func schema4RulesEnforceExamplesAndCategoryRoutingSymmetricallyWhileKeepingLowerSchemasUnchanged() throws {
+        let base = sampleConfiguration()
+
+        // requiredSchemaVersion picks 1 when examples & categoryRouting are empty, 4 when either is non-empty.
+        var s1Prefs = base.preferences
+        s1Prefs.hotkeyMode = "hold"
+        s1Prefs.modifierTrigger = nil
+        s1Prefs.backgroundAudioMode = nil
+        #expect(PortableConfiguration.requiredSchemaVersion(for: s1Prefs, workflows: base.workflowList.workflows, categoryRouting: [:]) == 1)
+
+        var customWithExamples = base.workflowList.workflows[2]
+        let exampleA = FewShotExample(input: "deploy api", output: "Deploy the API.")
+        let emptyDraft = FewShotExample(input: "", output: "")
+        customWithExamples.examples = [exampleA, emptyDraft]
+        #expect(PortableConfiguration.requiredSchemaVersion(for: s1Prefs, workflows: [customWithExamples], categoryRouting: [:]) == 4)
+        #expect(PortableConfiguration.requiredSchemaVersion(
+            for: s1Prefs,
+            workflows: base.workflowList.workflows,
+            categoryRouting: [.coding: customWithExamples.id]
+        ) == 4)
+
+        // Valid schema 4 round-trips examples (including empty drafts) and categoryRouting cleanly.
+        var s4Prefs = s1Prefs
+        s4Prefs.modifierTrigger = "off"
+        s4Prefs.dictateWithFnKey = false
+        s4Prefs.backgroundAudioMode = "keepPlaying"
+        s4Prefs.lowerOtherAudioWhileRecording = false
+        let s4WorkflowList = WorkflowList(
+            workflows: [base.workflowList.workflows[0], customWithExamples],
+            activeWorkflowID: base.workflowList.workflows[0].id,
+            appRouting: ["com.apple.mail": base.workflowList.workflows[0].id],
+            categoryRouting: [.mail: base.workflowList.workflows[0].id, .coding: customWithExamples.id]
+        )
+        let s4Config = PortableConfiguration(
+            workflowList: s4WorkflowList,
+            glossaryList: base.glossaryList,
+            replacementList: base.replacementList,
+            providerProfiles: base.providerProfiles,
+            preferences: s4Prefs
+        )
+        #expect(s4Config.schemaVersion == 4)
+        let s4Data = try ConfigurationCodec.encode(s4Config)
+        let s4Obj = try #require(JSONSerialization.jsonObject(with: s4Data) as? [String: Any])
+        #expect(s4Obj["schemaVersion"] as? Int == 4)
+        let decodedS4 = try ConfigurationCodec.decode(s4Data)
+        #expect(decodedS4 == s4Config)
+        #expect(decodedS4.workflowList.workflows[1].examples == [exampleA, emptyDraft])
+        #expect(decodedS4.workflowList.categoryRouting == [.mail: base.workflowList.workflows[0].id, .coding: customWithExamples.id])
+        try ConfigurationCodec.validate(decodedS4)
+
+        // Schema 1, 2, and 3 reject workflow examples and categoryRouting symmetrically on encode and decode (including explicit empty/null keys).
+        for version in [1, 2, 3] {
+            var prefs = s1Prefs
+            prefs.dictateWithFnKey = false
+            prefs.modifierTrigger = version >= 2 ? "off" : nil
+            prefs.backgroundAudioMode = version >= 3 ? "keepPlaying" : nil
+            prefs.lowerOtherAudioWhileRecording = false
+
+            let withExamples = PortableConfiguration(
+                schemaVersion: version,
+                workflowList: WorkflowList(workflows: [customWithExamples]),
+                glossaryList: base.glossaryList,
+                replacementList: base.replacementList,
+                providerProfiles: base.providerProfiles,
+                preferences: prefs
+            )
+            #expect(throws: ConfigurationCodecError.invalidDocument) {
+                _ = try ConfigurationCodec.encode(withExamples)
+            }
+            #expect(throws: ConfigurationCodecError.invalidDocument) {
+                _ = try ConfigurationCodec.decode(try JSONEncoder().encode(withExamples))
+            }
+
+            let withCategories = PortableConfiguration(
+                schemaVersion: version,
+                workflowList: WorkflowList(workflows: base.workflowList.workflows, categoryRouting: [.mail: base.workflowList.workflows[0].id]),
+                glossaryList: base.glossaryList,
+                replacementList: base.replacementList,
+                providerProfiles: base.providerProfiles,
+                preferences: prefs
+            )
+            #expect(throws: ConfigurationCodecError.invalidDocument) {
+                _ = try ConfigurationCodec.encode(withCategories)
+            }
+            #expect(throws: ConfigurationCodecError.invalidDocument) {
+                _ = try ConfigurationCodec.decode(try JSONEncoder().encode(withCategories))
+            }
+
+            // Explicit empty/null keys in raw JSON under schemas 1-3 are also rejected.
+            let clean = PortableConfiguration(
+                schemaVersion: version,
+                workflowList: base.workflowList,
+                glossaryList: base.glossaryList,
+                replacementList: base.replacementList,
+                providerProfiles: base.providerProfiles,
+                preferences: prefs
+            )
+            var rawWithEmptyCat = try jsonObject(from: clean)
+            var rawWL = try #require(rawWithEmptyCat["workflowList"] as? [String: Any])
+            rawWL["categoryRouting"] = [:]
+            rawWithEmptyCat["workflowList"] = rawWL
+            #expect(throws: ConfigurationCodecError.invalidDocument) {
+                _ = try ConfigurationCodec.decode(try encodeJSON(rawWithEmptyCat))
+            }
+
+            var rawWithEmptyExamples = try jsonObject(from: clean)
+            var rawWLEx = try #require(rawWithEmptyExamples["workflowList"] as? [String: Any])
+            var rawWFs = try #require(rawWLEx["workflows"] as? [[String: Any]])
+            rawWFs[2]["examples"] = []
+            rawWLEx["workflows"] = rawWFs
+            rawWithEmptyExamples["workflowList"] = rawWLEx
+            #expect(throws: ConfigurationCodecError.invalidDocument) {
+                _ = try ConfigurationCodec.decode(try encodeJSON(rawWithEmptyExamples))
+            }
+        }
+
+        // Schema 4 rejects unknown category raw value, dangling category workflow UUID, examples on non-custom workflow,
+        // duplicate example IDs within a workflow, and >20 examples per workflow (.tooManyRecords).
+        let s4JSON = try jsonObject(from: s4Config)
+
+        do {
+            var doc = s4JSON
+            var wl = try #require(doc["workflowList"] as? [String: Any])
+            wl["categoryRouting"] = ["unknownCategory": base.workflowList.workflows[0].id.uuidString]
+            doc["workflowList"] = wl
+            #expect(throws: ConfigurationCodecError.invalidDocument) {
+                _ = try ConfigurationCodec.decode(try encodeJSON(doc))
+            }
+        }
+        do {
+            var doc = s4JSON
+            var wl = try #require(doc["workflowList"] as? [String: Any])
+            wl["categoryRouting"] = ["mail": UUID().uuidString]
+            doc["workflowList"] = wl
+            #expect(throws: ConfigurationCodecError.invalidDocument) {
+                _ = try ConfigurationCodec.decode(try encodeJSON(doc))
+            }
+        }
+        do {
+            // Non-custom workflow with examples in raw JSON is rejected before normalization can strip them.
+            var doc = s4JSON
+            var wl = try #require(doc["workflowList"] as? [String: Any])
+            var wfs = try #require(wl["workflows"] as? [[String: Any]])
+            wfs[0]["examples"] = [["id": UUID().uuidString, "input": "hi", "output": "hello"]]
+            wl["workflows"] = wfs
+            doc["workflowList"] = wl
+            #expect(throws: ConfigurationCodecError.invalidDocument) {
+                _ = try ConfigurationCodec.decode(try encodeJSON(doc))
+            }
+        }
+        do {
+            // Duplicate example UUIDs within one workflow are rejected on both encode and decode.
+            let dupID = UUID()
+            var dupCustom = customWithExamples
+            dupCustom.examples = [
+                FewShotExample(id: dupID, input: "a", output: "b"),
+                FewShotExample(id: dupID, input: "c", output: "d"),
+            ]
+            let dupConfig = PortableConfiguration(
+                schemaVersion: 4,
+                workflowList: WorkflowList(workflows: [dupCustom]),
+                glossaryList: base.glossaryList,
+                replacementList: base.replacementList,
+                providerProfiles: base.providerProfiles,
+                preferences: s4Prefs
+            )
+            #expect(throws: ConfigurationCodecError.invalidDocument) {
+                _ = try ConfigurationCodec.encode(dupConfig)
+            }
+            #expect(throws: ConfigurationCodecError.invalidDocument) {
+                _ = try ConfigurationCodec.decode(try JSONEncoder().encode(dupConfig))
+            }
+        }
+        do {
+            // 21 examples in raw JSON throws .tooManyRecords before Workflow.normalizeInput can truncate them.
+            var doc = s4JSON
+            var wl = try #require(doc["workflowList"] as? [String: Any])
+            var wfs = try #require(wl["workflows"] as? [[String: Any]])
+            wfs[1]["examples"] = (0...FewShotExample.maximumPerWorkflow).map { i in
+                ["id": UUID().uuidString, "input": "in \(i)", "output": "out \(i)"]
+            }
+            wl["workflows"] = wfs
+            doc["workflowList"] = wl
+            #expect(throws: ConfigurationCodecError.tooManyRecords) {
+                _ = try ConfigurationCodec.decode(try encodeJSON(doc))
+            }
         }
     }
 }

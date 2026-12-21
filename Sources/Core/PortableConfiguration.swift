@@ -69,19 +69,24 @@ struct PortablePreferences: Equatable, Sendable, Codable {
 }
 
 /// Non-secret portable snapshot of Syrup's workflows, glossary, replacements, provider profiles,
-/// and portable preferences (schema 1, schema 2, or schema 3).
+/// and portable preferences (schema 1, schema 2, schema 3, or schema 4).
 struct PortableConfiguration: Equatable, Sendable, Codable {
     static let formatIdentifier = "syrup-configuration"
     static let baseSchemaVersion = 1
-    static let currentSchemaVersion = 3
+    static let currentSchemaVersion = 4
 
     static func requiredSchemaVersion(
         for preferences: PortablePreferences,
-        workflows: [Workflow] = []
+        workflows: [Workflow] = [],
+        categoryRouting: [AppCategory: UUID] = [:]
     ) -> Int {
+        if categoryRouting.isEmpty == false
+            || workflows.contains(where: { $0.examples.isEmpty == false }) {
+            return currentSchemaVersion
+        }
         if preferences.backgroundAudioMode != nil
             || workflows.contains(where: { $0.backgroundAudio != nil }) {
-            return currentSchemaVersion
+            return 3
         }
         if preferences.hotkeyMode == "hybrid" || preferences.modifierTrigger != nil {
             return 2
@@ -109,7 +114,8 @@ struct PortableConfiguration: Equatable, Sendable, Codable {
         self.format = format
         self.schemaVersion = schemaVersion ?? Self.requiredSchemaVersion(
             for: preferences,
-            workflows: workflowList.workflows
+            workflows: workflowList.workflows,
+            categoryRouting: workflowList.categoryRouting
         )
         self.workflowList = workflowList
         self.glossaryList = glossaryList

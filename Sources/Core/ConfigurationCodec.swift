@@ -6,10 +6,12 @@ enum ConfigurationCodec {
     static let maximumBytes = 4_194_304
     static let maximumWorkflows = 500
     static let maximumAppRoutes = 2_000
+    static let maximumCategoryRoutes = 2_000
     static let maximumProfiles = ProviderProfileList.maximumProfiles
     static let maximumGlossaryTerms = 5_000
     static let maximumReplacements = 5_000
     static let maximumWorkflowCorrections = 5_000
+    static let maximumWorkflowExamplesPerWorkflow = FewShotExample.maximumPerWorkflow
     static let maximumMishearings = 20_000
 
     static func validate(_ configuration: PortableConfiguration) throws {
@@ -22,10 +24,12 @@ enum ConfigurationCodec {
         try validateCounts(
             workflowCount: configuration.workflowList.workflows.count,
             appRouteCount: configuration.workflowList.appRouting.count,
+            categoryRouteCount: configuration.workflowList.categoryRouting.count,
             profileCount: configuration.providerProfiles.profiles.count,
             termCount: configuration.glossaryList.terms.count,
             replacementCount: configuration.replacementList.replacements.count,
             workflowCorrectionCount: configuration.workflowList.workflows.reduce(0) { $0 + $1.corrections.count },
+            maxWorkflowExamples: configuration.workflowList.workflows.map(\.examples.count).max() ?? 0,
             mishearingCount: configuration.glossaryList.terms.reduce(0) { $0 + $1.mishearings.count }
         )
         try validate(
@@ -34,6 +38,9 @@ enum ConfigurationCodec {
             workflows: configuration.workflowList.workflows,
             activeWorkflowID: configuration.workflowList.activeWorkflowID,
             appRouting: configuration.workflowList.appRouting,
+            categoryRouting: configuration.workflowList.categoryRouting,
+            hasCategoryRoutingKey: configuration.workflowList.categoryRouting.isEmpty == false,
+            hasExamplesKey: configuration.workflowList.workflows.contains { $0.examples.isEmpty == false },
             glossaryVersion: configuration.glossaryList.version,
             terms: configuration.glossaryList.terms,
             replacementVersion: configuration.replacementList.version,
@@ -120,12 +127,24 @@ enum ConfigurationCodec {
         try validateCounts(
             workflowCount: raw.workflowList.workflows.count,
             appRouteCount: raw.workflowList.appRouting.count,
+            categoryRouteCount: raw.workflowList.categoryRouting?.count ?? 0,
             profileCount: raw.providerProfiles.profiles.count,
             termCount: raw.glossaryList.terms.count,
             replacementCount: raw.replacementList.replacements.count,
             workflowCorrectionCount: raw.workflowList.workflows.reduce(0) { $0 + ($1.corrections?.count ?? 0) },
+            maxWorkflowExamples: raw.workflowList.workflows.map { $0.examples?.count ?? 0 }.max() ?? 0,
             mishearingCount: raw.glossaryList.terms.reduce(0) { $0 + $1.mishearings.count }
         )
+
+        var parsedCategoryRouting: [AppCategory: UUID] = [:]
+        if let rawCategoryRouting = raw.workflowList.categoryRouting {
+            for (rawCategory, workflowID) in rawCategoryRouting {
+                guard let category = AppCategory(rawValue: rawCategory) else {
+                    throw ConfigurationCodecError.invalidDocument
+                }
+                parsedCategoryRouting[category] = workflowID
+            }
+        }
 
         let workflows = try raw.workflowList.workflows.map(parseRawWorkflow)
         try validate(
@@ -134,6 +153,9 @@ enum ConfigurationCodec {
             workflows: workflows,
             activeWorkflowID: raw.workflowList.activeWorkflowID,
             appRouting: raw.workflowList.appRouting,
+            categoryRouting: parsedCategoryRouting,
+            hasCategoryRoutingKey: raw.workflowList.hasCategoryRoutingKey,
+            hasExamplesKey: raw.workflowList.workflows.contains(where: \.hasExamplesKey),
             glossaryVersion: raw.glossaryList.version,
             terms: raw.glossaryList.terms,
             replacementVersion: raw.replacementList.version,
@@ -148,7 +170,8 @@ enum ConfigurationCodec {
         var workflowList = WorkflowList(
             workflows: workflows,
             activeWorkflowID: raw.workflowList.activeWorkflowID,
-            appRouting: raw.workflowList.appRouting
+            appRouting: raw.workflowList.appRouting,
+            categoryRouting: parsedCategoryRouting
         )
         workflowList.version = raw.workflowList.version
 
@@ -320,6 +343,13 @@ enum ConfigurationCodec {
             }
         }
 
+        let examples = raw.examples ?? []
+        if examples.isEmpty == false {
+            guard kind.isCustom else {
+                throw ConfigurationCodecError.invalidDocument
+            }
+        }
+
         guard speechEngine.supports(localeID: raw.dictationLocaleID) else {
             throw ConfigurationCodecError.invalidDocument
         }
@@ -336,7 +366,8 @@ enum ConfigurationCodec {
             speechEngine: speechEngine,
             corrections: raw.corrections ?? [],
             deliveryOverride: deliveryOverride,
-            backgroundAudio: backgroundAudio
+            backgroundAudio: backgroundAudio,
+            examples: examples
         )
     }
 
@@ -345,18 +376,22 @@ enum ConfigurationCodec {
     private static func validateCounts(
         workflowCount: Int,
         appRouteCount: Int,
+        categoryRouteCount: Int,
         profileCount: Int,
         termCount: Int,
         replacementCount: Int,
         workflowCorrectionCount: Int,
+        maxWorkflowExamples: Int,
         mishearingCount: Int
     ) throws {
         guard workflowCount <= maximumWorkflows,
               appRouteCount <= maximumAppRoutes,
+              categoryRouteCount <= maximumCategoryRoutes,
               profileCount <= maximumProfiles,
               termCount <= maximumGlossaryTerms,
               replacementCount <= maximumReplacements,
               workflowCorrectionCount <= maximumWorkflowCorrections,
+              maxWorkflowExamples <= maximumWorkflowExamplesPerWorkflow,
               mishearingCount <= maximumMishearings
         else {
             throw ConfigurationCodecError.tooManyRecords
@@ -369,6 +404,9 @@ enum ConfigurationCodec {
         workflows: [Workflow],
         activeWorkflowID: UUID,
         appRouting: [String: UUID],
+        categoryRouting: [AppCategory: UUID],
+        hasCategoryRoutingKey: Bool,
+        hasExamplesKey: Bool,
         glossaryVersion: Int,
         terms: [GlossaryTerm],
         replacementVersion: Int,
@@ -389,8 +427,17 @@ enum ConfigurationCodec {
         else {
             throw ConfigurationCodecError.invalidDocument
         }
-        if schemaVersion < PortableConfiguration.currentSchemaVersion {
+        if schemaVersion < 3 {
             guard workflows.contains(where: { $0.backgroundAudio != nil }) == false else {
+                throw ConfigurationCodecError.invalidDocument
+            }
+        }
+        if schemaVersion < 4 {
+            guard hasExamplesKey == false,
+                  hasCategoryRoutingKey == false,
+                  workflows.contains(where: { $0.examples.isEmpty == false }) == false,
+                  categoryRouting.isEmpty
+            else {
                 throw ConfigurationCodecError.invalidDocument
             }
         }
@@ -423,6 +470,17 @@ enum ConfigurationCodec {
                     throw ConfigurationCodecError.invalidDocument
                 }
             }
+            if workflow.examples.isEmpty == false {
+                guard workflow.kind.isCustom else {
+                    throw ConfigurationCodecError.invalidDocument
+                }
+                var exampleIDs: Set<UUID> = []
+                for example in workflow.examples {
+                    guard exampleIDs.insert(example.id).inserted else {
+                        throw ConfigurationCodecError.invalidDocument
+                    }
+                }
+            }
         }
 
         guard workflowIDs.contains(activeWorkflowID) else {
@@ -432,6 +490,11 @@ enum ConfigurationCodec {
             guard bundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
                   workflowIDs.contains(workflowID)
             else {
+                throw ConfigurationCodecError.invalidDocument
+            }
+        }
+        for (_, workflowID) in categoryRouting {
+            guard workflowIDs.contains(workflowID) else {
                 throw ConfigurationCodecError.invalidDocument
             }
         }
@@ -597,7 +660,27 @@ enum ConfigurationCodec {
         let version: Int
         let workflows: [RawWorkflow]
         let appRouting: [String: UUID]
+        let categoryRouting: [String: UUID]?
+        let hasCategoryRoutingKey: Bool
         let activeWorkflowID: UUID
+
+        private enum CodingKeys: String, CodingKey {
+            case version
+            case workflows
+            case appRouting
+            case categoryRouting
+            case activeWorkflowID
+        }
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            version = try container.decode(Int.self, forKey: .version)
+            workflows = try container.decode([RawWorkflow].self, forKey: .workflows)
+            appRouting = try container.decode([String: UUID].self, forKey: .appRouting)
+            hasCategoryRoutingKey = container.contains(.categoryRouting)
+            categoryRouting = try container.decodeIfPresent([String: UUID].self, forKey: .categoryRouting)
+            activeWorkflowID = try container.decode(UUID.self, forKey: .activeWorkflowID)
+        }
     }
 
     private struct RawWorkflow: Decodable {
@@ -613,6 +696,42 @@ enum ConfigurationCodec {
         let corrections: [Correction]?
         let deliveryOverride: String?
         let backgroundAudio: String?
+        let examples: [FewShotExample]?
+        let hasExamplesKey: Bool
+
+        private enum CodingKeys: String, CodingKey {
+            case id
+            case name
+            case kind
+            case dictationLocaleID
+            case translationProvider
+            case openAIProfileID
+            case input
+            case includeSelectionContext
+            case speechEngine
+            case corrections
+            case deliveryOverride
+            case backgroundAudio
+            case examples
+        }
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            id = try container.decode(UUID.self, forKey: .id)
+            name = try container.decode(String.self, forKey: .name)
+            kind = try container.decode(RawWorkflowKind.self, forKey: .kind)
+            dictationLocaleID = try container.decode(String.self, forKey: .dictationLocaleID)
+            translationProvider = try container.decodeIfPresent(String.self, forKey: .translationProvider)
+            openAIProfileID = try container.decodeIfPresent(UUID.self, forKey: .openAIProfileID)
+            input = try container.decodeIfPresent(String.self, forKey: .input)
+            includeSelectionContext = try container.decodeIfPresent(Bool.self, forKey: .includeSelectionContext)
+            speechEngine = try container.decodeIfPresent(String.self, forKey: .speechEngine)
+            corrections = try container.decodeIfPresent([Correction].self, forKey: .corrections)
+            deliveryOverride = try container.decodeIfPresent(String.self, forKey: .deliveryOverride)
+            backgroundAudio = try container.decodeIfPresent(String.self, forKey: .backgroundAudio)
+            hasExamplesKey = container.contains(.examples)
+            examples = try container.decodeIfPresent([FewShotExample].self, forKey: .examples)
+        }
     }
 
     private enum RawWorkflowKind: Decodable {
