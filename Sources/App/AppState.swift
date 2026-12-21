@@ -111,6 +111,7 @@ final class AppState {
     @ObservationIgnored let delivery: DeliveryCoordinator
     @ObservationIgnored let speech: SpeechReadiness
     @ObservationIgnored let outputVolume: OutputVolumeChain
+    @ObservationIgnored let inputVolume: InputVolumeChain
 
     // MARK: - Services
 
@@ -195,6 +196,7 @@ final class AppState {
         workflowSwitcher: (any WorkflowSwitcherPresenting)? = nil,
         automation: AutomationRuntime? = nil,
         outputDucker: OutputDucker?,
+        inputVolumeBooster: InputVolumeBooster?,
         frontmostApplication: @escaping @MainActor (Bool) -> (bundleID: String?, processID: pid_t?),
         captureDeliveryTarget: @escaping @MainActor (pid_t?) async -> DeliveryTarget?,
         errorResetDelayNanoseconds: UInt64 = 4_000_000_000,
@@ -273,6 +275,7 @@ final class AppState {
         self.automation = automation
         settings.privacyOptIns.attach(history: history)
         self.outputVolume = OutputVolumeChain(ducker: outputDucker)
+        self.inputVolume = InputVolumeChain(booster: inputVolumeBooster)
 
         status.source = self
         results.host = self
@@ -667,7 +670,7 @@ final class AppState {
             cancelActiveRun()
         }
         // Runs still unwinding get a bounded wait so quitting never hangs.
-        let pending = Array(runTasks.values) + [outputVolume.pending].compactMap { $0 }
+        let pending = Array(runTasks.values) + [outputVolume.pending, inputVolume.pending].compactMap { $0 }
         if pending.isEmpty == false {
             _ = try? await withOperationTimeout(.seconds(2), error: CancellationError()) {
                 for task in pending { await task.value }
@@ -947,7 +950,7 @@ final class AppState {
     func waitForPendingWork() async {
         var finished: Set<Task<Void, Never>> = []
         while true {
-            let pending = (Array(runTasks.values) + [outputVolume.pending].compactMap { $0 })
+            let pending = (Array(runTasks.values) + [outputVolume.pending, inputVolume.pending].compactMap { $0 })
                 .filter { finished.contains($0) == false }
             guard pending.isEmpty == false else { return }
             for task in pending {
@@ -1214,6 +1217,9 @@ final class AppState {
         if run.changesOtherAudio {
             outputVolume.restore()
         }
+        if run.raisesMicrophoneVolume {
+            inputVolume.restore()
+        }
         activeRun = nil
         isHybridRecordingLatched = false
         foregroundActivityChanged?(false)
@@ -1222,6 +1228,7 @@ final class AppState {
 
     func restoreOutputVolumeAfterCrash() {
         outputVolume.restoreAfterCrash()
+        inputVolume.restoreAfterCrash()
     }
 
     private func cancelActiveStreamingTypist() {

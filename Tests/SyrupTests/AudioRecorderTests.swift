@@ -253,6 +253,65 @@ struct AudioRecorderTests {
         #expect(createdSession == false)
     }
 
+    @Test @MainActor
+    func activeInputDeviceUIDReflectsExplicitDefaultAndClosedLidAndClearsOnStopOrFinish() async throws {
+        let (settings, suiteName) = try makeSettings()
+        defer { TestDefaults.removeSuite(suiteName) }
+
+        let builtIn = AudioInputDevice(id: AudioInputDevice.builtInMicrophoneID, name: "Built-in", sampleRate: 48_000, channelCount: 1)
+        let usb = AudioInputDevice(id: "usb-mic", name: "USB", sampleRate: 48_000, channelCount: 1)
+        let catalog = FakeAudioInputDeviceCatalog(devices: [builtIn, usb], defaultDevice: builtIn)
+
+        // System default -> resolves default device UID, cleared on stop.
+        settings.selectedMicrophoneID = ""
+        let defaultRecorder = AudioRecorder(
+            settings: settings,
+            deviceCatalog: catalog,
+            lidStateReader: FixedLidStateReader(state: .open),
+            microphonePermissionRequester: { true },
+            captureSessionFactory: { _, _ in FakeAudioCaptureSession() }
+        )
+        #expect(defaultRecorder.activeInputDeviceUID == nil)
+        _ = try await defaultRecorder.start()
+        #expect(defaultRecorder.activeInputDeviceUID == AudioInputDevice.builtInMicrophoneID)
+        defaultRecorder.stop()
+        #expect(defaultRecorder.activeInputDeviceUID == nil)
+
+        // Explicit device -> resolves selected UID, cleared on finish.
+        settings.selectedMicrophoneID = "usb-mic"
+        _ = try await defaultRecorder.start()
+        #expect(defaultRecorder.activeInputDeviceUID == "usb-mic")
+        try await defaultRecorder.finish()
+        #expect(defaultRecorder.activeInputDeviceUID == nil)
+
+        // Closed-lid replacement -> resolves replacement UID.
+        settings.selectedMicrophoneID = AudioInputDevice.builtInMicrophoneID
+        let closedRecorder = AudioRecorder(
+            settings: settings,
+            deviceCatalog: catalog,
+            lidStateReader: FixedLidStateReader(state: .closed),
+            microphonePermissionRequester: { true },
+            captureSessionFactory: { _, _ in FakeAudioCaptureSession() }
+        )
+        _ = try await closedRecorder.start()
+        #expect(closedRecorder.activeInputDeviceUID == "usb-mic")
+        closedRecorder.stop()
+        #expect(closedRecorder.activeInputDeviceUID == nil)
+
+        // Failed start leaves activeInputDeviceUID nil.
+        let failingRecorder = AudioRecorder(
+            settings: settings,
+            deviceCatalog: catalog,
+            lidStateReader: FixedLidStateReader(state: .open),
+            microphonePermissionRequester: { true },
+            captureSessionFactory: { _, _ in FakeAudioCaptureSession(startError: AudioRecordingError.microphoneStartFailed) }
+        )
+        await #expect(throws: AudioRecordingError.microphoneStartFailed) {
+            _ = try await failingRecorder.start()
+        }
+        #expect(failingRecorder.activeInputDeviceUID == nil)
+    }
+
     @MainActor
     private func makeSettings() throws -> (AppSettings, String) {
         let suiteName = testDomainName("SyrupTests")

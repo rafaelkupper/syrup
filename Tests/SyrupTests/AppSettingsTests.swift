@@ -1085,6 +1085,35 @@ struct AppSettingsTests {
         #expect(futureOn.backgroundAudioMode == .lower)
         #expect(defaults.string(forKey: "backgroundAudioMode") == "futureMode")
     }
+
+    @Test
+    func raiseMicrophoneVolumeWhileRecordingUsesStrictBoolWithoutWritingBackNonBooleans() throws {
+        let suiteName = testDomainName("RaiseMicVolumeSetting")
+        let defaults = try #require(TestDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let initial = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+        #expect(initial.raiseMicrophoneVolumeWhileRecording == false)
+
+        initial.raiseMicrophoneVolumeWhileRecording = true
+        #expect(defaults.object(forKey: "raiseMicrophoneVolumeWhileRecording") as? Bool == true)
+        #expect(AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" }).raiseMicrophoneVolumeWhileRecording)
+
+        initial.raiseMicrophoneVolumeWhileRecording = false
+        #expect(defaults.object(forKey: "raiseMicrophoneVolumeWhileRecording") as? Bool == false)
+        #expect(AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" }).raiseMicrophoneVolumeWhileRecording == false)
+
+        // Non-Bool values read false and are not written back.
+        defaults.set(1, forKey: "raiseMicrophoneVolumeWhileRecording")
+        let intLoaded = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+        #expect(intLoaded.raiseMicrophoneVolumeWhileRecording == false)
+        #expect((defaults.object(forKey: "raiseMicrophoneVolumeWhileRecording") as? Int) == 1)
+
+        defaults.set("true", forKey: "raiseMicrophoneVolumeWhileRecording")
+        let stringLoaded = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+        #expect(stringLoaded.raiseMicrophoneVolumeWhileRecording == false)
+        #expect(defaults.string(forKey: "raiseMicrophoneVolumeWhileRecording") == "true")
+    }
 }
 
 private struct FrozenVersionHeaderMirror: Decodable {

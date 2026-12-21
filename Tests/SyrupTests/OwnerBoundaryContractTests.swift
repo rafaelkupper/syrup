@@ -27,6 +27,25 @@ struct OwnerBoundaryContractTests {
         #expect(report["volumeErrors"] as? [String] == ["output_volume_failed error=writeFailed(123)"])
     }
 
+    @Test func inputVolumeFailuresLogTheirCode() throws {
+        let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let scratch = FileManager.default.temporaryDirectory.appending(path: "SyrupInputVolumeProbe-\(UUID())")
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let executable = scratch.appending(path: "probe")
+        let compilation = try run("/usr/bin/xcrun", [
+            "swiftc", "-swift-version", "6", "-parse-as-library",
+            root.appending(path: "Sources/App/InputVolumeChain.swift").path,
+            root.appending(path: "Tests/OwnerBoundaryProbe/InputVolumeDoubles.swift").path,
+            "-o", executable.path
+        ])
+        try #require(compilation.status == 0, "\(compilation.output)")
+        let probe = try run(executable.path, [])
+        try #require(probe.status == 0, "\(probe.output)")
+        let report = try #require(JSONSerialization.jsonObject(with: Data(probe.output.utf8)) as? [String: Any])
+        #expect(report["inputVolumeErrors"] as? [String] == ["input_volume_failed error=writeFailed(321)"])
+    }
+
     private func run(_ executable: String, _ arguments: [String]) throws -> (status: Int32, output: String) {
         let process = Process(), pipe = Pipe()
         process.executableURL = URL(filePath: executable)

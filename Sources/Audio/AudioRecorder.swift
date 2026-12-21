@@ -13,6 +13,7 @@ enum AudioRecordingError: Error, Equatable {
 @MainActor
 protocol AudioRecording: AnyObject {
     var onFailure: (@MainActor (any Error) -> Void)? { get set }
+    var activeInputDeviceUID: String? { get }
     func start() async throws -> AudioBufferSequence
     func stop()
     func finish() async throws
@@ -20,6 +21,7 @@ protocol AudioRecording: AnyObject {
 
 extension AudioRecording {
     var onFailure: (@MainActor (any Error) -> Void)? { get { nil } set {} }
+    var activeInputDeviceUID: String? { nil }
     func finish() async throws { stop() }
 }
 
@@ -44,6 +46,7 @@ typealias AudioCaptureSessionFactory = @MainActor (
 @MainActor
 final class AudioRecorder: AudioRecording {
     var onFailure: (@MainActor (any Error) -> Void)?
+    private(set) var activeInputDeviceUID: String?
     private let settings: AppSettings
     private let deviceCatalog: any AudioInputDeviceCataloging
     private let lidStateReader: any LidStateReading
@@ -94,6 +97,7 @@ final class AudioRecorder: AudioRecording {
         captureSession = nil
         continuation?.finish()
         continuation = nil
+        activeInputDeviceUID = nil
     }
 
     func finish() async throws {
@@ -101,6 +105,7 @@ final class AudioRecorder: AudioRecording {
         let output = continuation
         captureSession = nil
         continuation = nil
+        activeInputDeviceUID = nil
         defer { output?.finish() }
         try await Task.detached(priority: .userInitiated) { try session?.finish() }.value
         try Task.checkCancellation()
@@ -138,6 +143,7 @@ final class AudioRecorder: AudioRecording {
 
         self.captureSession = captureSession
         self.continuation = continuation
+        self.activeInputDeviceUID = selectedDeviceUID ?? deviceCatalog.defaultInputDevice()?.id
         return stream.stream
     }
 

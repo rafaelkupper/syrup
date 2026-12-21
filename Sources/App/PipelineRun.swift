@@ -59,6 +59,7 @@ final class PipelineRun {
     let pinsDeliveryTarget: Bool
     let backgroundAudio: BackgroundAudioMode
     var changesOtherAudio: Bool { backgroundAudio != .keepPlaying }
+    let raisesMicrophoneVolume: Bool
     /// Opt-ins frozen at the trigger, so turning one on mid-run never applies to that run. Turning one
     /// off mid-run still wins: the run checks the live setting again before it keeps anything.
     let keepsUsageStats: Bool
@@ -135,6 +136,7 @@ final class PipelineRun {
         protectedTerms = settings.glossaryList.terms.map(\.term)
         pinsDeliveryTarget = settings.pinDeliveryTarget
         backgroundAudio = isVoiceInput ? (configuration.backgroundAudio ?? settings.backgroundAudioMode) : .keepPlaying
+        raisesMicrophoneVolume = isVoiceInput && settings.raiseMicrophoneVolumeWhileRecording
         keepsUsageStats = settings.keepsUsageStats
         self.startedByDeepLink = startedByDeepLink
         self.forcesMemoryOnlyHistory = forcesMemoryOnlyHistory

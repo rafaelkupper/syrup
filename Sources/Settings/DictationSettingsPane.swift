@@ -221,6 +221,14 @@ struct DictationSettingsPane: View {
             }
 
             LabeledContent {
+                Toggle("Raise microphone volume while recording", isOn: $settings.raiseMicrophoneVolumeWhileRecording)
+                    .labelsHidden()
+            } label: {
+                Text("Raise microphone volume while recording")
+                Text("Sets the recording microphone's input volume to 100%, then restores it. On this Mac.")
+            }
+
+            LabeledContent {
                 Toggle("Enhance quiet audio and trim silence", isOn: $settings.enhanceBatchAudio)
                     .labelsHidden()
             } label: {

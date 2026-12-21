@@ -91,6 +91,9 @@ extension AppState {
         }
         metrics.end(.hotkeyToRecordingStarted, runID: runID)
         outputVolume.begin(run.backgroundAudio)
+        if run.raisesMicrophoneVolume, let uid = audioRecorder.activeInputDeviceUID {
+            inputVolume.raise(deviceUID: uid)
+        }
         try Task.checkCancellation()
         playStartCueIfEnabled(for: run)
         return audio
@@ -233,6 +236,9 @@ extension AppState {
         metrics.end(.releaseToRecorderStopped, runID: runID)
         if run.changesOtherAudio {
             outputVolume.restore()
+        }
+        if run.raisesMicrophoneVolume {
+            inputVolume.restore()
         }
         if run.failure == nil, !Task.isCancelled,
            let volume = SoundGating.volumeIfEnabled(settings.playStopSound, volume: settings.soundVolume) {

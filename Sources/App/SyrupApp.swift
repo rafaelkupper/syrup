@@ -242,6 +242,10 @@ extension AppState {
                 muteController: CoreAudioOutputMuteController(hardware: audioHardware),
                 userDefaults: .standard
             ),
+            inputVolumeBooster: InputVolumeBooster(
+                controller: CoreAudioInputVolumeController(hardware: audioHardware),
+                userDefaults: .standard
+            ),
             frontmostApplication: { includeBundleID in
                 let app = NSWorkspace.shared.frontmostApplication
                 return (includeBundleID ? app?.bundleIdentifier : nil, app?.processIdentifier)

@@ -181,6 +181,7 @@ final class FakeRecorder: AudioRecording {
     var startCallCount = 0
     var stopCallCount = 0
     var startError: (any Error)?
+    var activeInputDeviceUID: String?
     private var continuation: AudioBufferSequence.Continuation?
 
     func start() async throws -> AudioBufferSequence {
@@ -875,6 +876,7 @@ extension AppState {
         workflowSwitcher: (any WorkflowSwitcherPresenting)? = nil,
         automation: AutomationRuntime? = nil,
         outputDucker: OutputDucker? = nil,
+        inputVolumeBooster: InputVolumeBooster? = nil,
         frontmostApplication: @escaping @MainActor (Bool) -> (bundleID: String?, processID: pid_t?) = { _ in (nil, nil) },
         captureDeliveryTarget: @escaping @MainActor (pid_t?) async -> DeliveryTarget? = { _ in nil }
     ) -> AppState {
@@ -908,6 +910,7 @@ extension AppState {
             workflowSwitcher: workflowSwitcher,
             automation: automation,
             outputDucker: outputDucker,
+            inputVolumeBooster: inputVolumeBooster,
             frontmostApplication: frontmostApplication,
             captureDeliveryTarget: captureDeliveryTarget,
             errorResetDelayNanoseconds: errorResetDelayNanoseconds,

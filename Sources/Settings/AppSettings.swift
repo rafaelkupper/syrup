@@ -141,6 +141,14 @@ final class AppSettings {
     var avoidBluetoothMicrophone: Bool {
         didSet { userDefaults.set(avoidBluetoothMicrophone, forKey: Self.avoidBluetoothMicrophoneKey) }
     }
+    var raiseMicrophoneVolumeWhileRecording: Bool {
+        didSet {
+            userDefaults.set(
+                raiseMicrophoneVolumeWhileRecording,
+                forKey: Self.raiseMicrophoneVolumeWhileRecordingKey
+            )
+        }
+    }
     var selectedMicrophoneID: String {
         didSet {
             userDefaults.set(selectedMicrophoneID, forKey: Self.selectedMicrophoneIDKey)
@@ -376,6 +384,10 @@ final class AppSettings {
             userDefaults.set(normalizedMaximumRecordingDuration, forKey: Self.maximumRecordingDurationSecondsKey)
         }
         self.avoidBluetoothMicrophone = userDefaults.object(forKey: Self.avoidBluetoothMicrophoneKey) as? Bool ?? true
+        self.raiseMicrophoneVolumeWhileRecording = Self.storedStrictBool(
+            forKey: Self.raiseMicrophoneVolumeWhileRecordingKey,
+            in: userDefaults
+        ) ?? false
         // The app passes the audio catalog's default; Settings itself never queries Core Audio.
         self.selectedMicrophoneID = userDefaults.string(forKey: Self.selectedMicrophoneIDKey)
             ?? defaultMicrophoneIDProvider?()
@@ -517,6 +529,7 @@ final class AppSettings {
     private static let includeCommonTechTermsKey = "includeCommonTechTerms"
     private static let showLiveTranscriptKey = "showLiveTranscript"
     private static let avoidBluetoothMicrophoneKey = "avoidBluetoothMicrophone"
+    private static let raiseMicrophoneVolumeWhileRecordingKey = "raiseMicrophoneVolumeWhileRecording"
     private static let modifierTriggerKey = "modifierTrigger"
     private static let dictateWithFnKeyKey = "dictateWithFnKey"
     private static let handlesSelfCorrectionsKey = "handlesSelfCorrections"
