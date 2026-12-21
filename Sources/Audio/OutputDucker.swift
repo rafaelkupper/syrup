@@ -19,6 +19,7 @@ enum OutputVolumeError: Error {
 
 actor OutputDucker {
     private static let restoreKey = "outputVolumeRestore"
+    private static let changedKey = "lowered"
     /// Devices round the level they are given. This stays below the smallest keyboard volume step (1/64), so a real user change still wins.
     private static let unchangedLevelTolerance: Float32 = 0.015
     private let controller: any OutputVolumeControlling
@@ -38,7 +39,11 @@ actor OutputDucker {
               original.channels.isEmpty == false else { return }
         let lowered = OutputVolume(deviceUID: original.deviceUID,
             channels: original.channels.mapValues { $0 * 0.3 })
-        try save(RestoreRecord(original: original, lowered: lowered))
+        try save(LevelRestoreRecord(
+            deviceUID: original.deviceUID,
+            original: original.channels,
+            changed: lowered.channels
+        ))
         do {
             try controller.setVolume(lowered)
         } catch {
@@ -49,13 +54,13 @@ actor OutputDucker {
 
     func restore() throws {
         guard let record = restoreRecord() else { return }
-        if let current = try controller.volume(for: record.original.deviceUID) {
-            let unchanged = record.original.channels.filter { channel, _ in
-                guard let level = current.channels[channel], let lowered = record.lowered.channels[channel] else { return false }
-                return abs(level - lowered) < Self.unchangedLevelTolerance
-            }
+        if let current = try controller.volume(for: record.deviceUID) {
+            let unchanged = record.untouchedOriginals(
+                current: current.channels,
+                tolerance: Self.unchangedLevelTolerance
+            )
             if unchanged.isEmpty == false {
-                try controller.setVolume(OutputVolume(deviceUID: record.original.deviceUID, channels: unchanged))
+                try controller.setVolume(OutputVolume(deviceUID: record.deviceUID, channels: unchanged))
             }
         }
         userDefaults.removeObject(forKey: Self.restoreKey)
@@ -66,44 +71,20 @@ actor OutputDucker {
         try restore()
     }
 
-    private struct RestoreRecord {
-        let original: OutputVolume
-        let lowered: OutputVolume
-    }
-
-    private func save(_ record: RestoreRecord) throws {
-        userDefaults.set([
-            "deviceUID": record.original.deviceUID,
-            "original": Dictionary(uniqueKeysWithValues: record.original.channels.map { (String($0.key), $0.value) }),
-            "lowered": Dictionary(uniqueKeysWithValues: record.lowered.channels.map { (String($0.key), $0.value) })
-        ], forKey: Self.restoreKey)
+    private func save(_ record: LevelRestoreRecord) throws {
+        userDefaults.set(record.propertyList(changedKey: Self.changedKey), forKey: Self.restoreKey)
         guard userDefaults.synchronize() else {
             userDefaults.removeObject(forKey: Self.restoreKey)
             throw OutputVolumeError.restoreRecordNotSaved
         }
     }
 
-    private func restoreRecord() -> RestoreRecord? {
+    private func restoreRecord() -> LevelRestoreRecord? {
         guard let raw = userDefaults.dictionary(forKey: Self.restoreKey) else { return nil }
-        guard let uid = raw["deviceUID"] as? String, uid.isEmpty == false,
-              let original = Self.channels(raw["original"]),
-              let lowered = Self.channels(raw["lowered"]),
-              original.keys.sorted() == lowered.keys.sorted() else {
+        guard let record = LevelRestoreRecord(propertyList: raw, changedKey: Self.changedKey) else {
             userDefaults.removeObject(forKey: Self.restoreKey)
             return nil
         }
-        return RestoreRecord(original: OutputVolume(deviceUID: uid, channels: original),
-            lowered: OutputVolume(deviceUID: uid, channels: lowered))
-    }
-
-    private static func channels(_ raw: Any?) -> [UInt32: Float32]? {
-        guard let values = raw as? [String: NSNumber], values.isEmpty == false else { return nil }
-        var channels: [UInt32: Float32] = [:]
-        for (key, value) in values {
-            guard let channel = UInt32(key), value.floatValue.isFinite,
-                  (0...1).contains(value.floatValue) else { return nil }
-            channels[channel] = value.floatValue
-        }
-        return channels
+        return record
     }
 }
