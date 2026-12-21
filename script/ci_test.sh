@@ -6,6 +6,7 @@ set -eu
 python3 -I "$(dirname "$0")/provider-corpus/generate.py" --check
 python3 -I "$(dirname "$0")/test_mutation.py"
 python3 -I "$(dirname "$0")/test_release.py"
+python3 -I "$(dirname "$0")/test_integrations.py"
 xcodegen
 # Compile Debug and Release builds without requiring a distribution certificate,
 # and verify the APFS-safe embedded CLI helper layout in Release.

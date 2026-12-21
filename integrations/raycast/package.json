@@ -1,0 +1,102 @@
+{
+  "$schema": "https://www.raycast.com/schemas/extension.json",
+  "name": "syrup",
+  "title": "Syrup",
+  "description": "Control Syrup voice dictation, switch workflows, pause shortcuts, and transform text through Syrup's local command-line helper.",
+  "icon": "icon.png",
+  "author": "syrup",
+  "categories": [
+    "Productivity",
+    "Communication"
+  ],
+  "license": "MIT",
+  "platforms": [
+    "macOS"
+  ],
+  "preferences": [
+    {
+      "name": "syrupBinaryPath",
+      "type": "textfield",
+      "required": false,
+      "title": "Syrup CLI Path",
+      "description": "Optional path to the syrup command-line helper. Leave empty to search PATH, ~/.local/bin, Homebrew, and /Applications/Syrup.app.",
+      "placeholder": "/Applications/Syrup.app/Contents/Helpers/syrup"
+    }
+  ],
+  "commands": [
+    {
+      "name": "toggle-dictation",
+      "title": "Toggle Dictation",
+      "subtitle": "Syrup",
+      "description": "Start voice dictation with the active workflow, or stop recording and deliver if already active.",
+      "mode": "no-view"
+    },
+    {
+      "name": "start-dictation",
+      "title": "Start Dictation",
+      "subtitle": "Syrup",
+      "description": "Start voice dictation using the active Syrup workflow.",
+      "mode": "no-view"
+    },
+    {
+      "name": "stop-dictation",
+      "title": "Stop Dictation",
+      "subtitle": "Syrup",
+      "description": "Stop recording and process the active Syrup dictation.",
+      "mode": "no-view"
+    },
+    {
+      "name": "cancel-dictation",
+      "title": "Cancel Dictation",
+      "subtitle": "Syrup",
+      "description": "Cancel the active Syrup dictation without writing to the clipboard.",
+      "mode": "no-view"
+    },
+    {
+      "name": "switch-workflow",
+      "title": "Switch Workflow",
+      "subtitle": "Syrup",
+      "description": "Browse Syrup workflows, switch the active workflow, or start dictation with a specific workflow.",
+      "mode": "view"
+    },
+    {
+      "name": "transform-text",
+      "title": "Transform Text",
+      "subtitle": "Syrup",
+      "description": "Transform selected text or custom input with a Syrup workflow via standard input.",
+      "mode": "view"
+    },
+    {
+      "name": "toggle-pause",
+      "title": "Toggle Pause Shortcuts",
+      "subtitle": "Syrup",
+      "description": "Pause or resume Syrup's global keyboard shortcuts.",
+      "mode": "no-view"
+    },
+    {
+      "name": "open-settings",
+      "title": "Open Settings",
+      "subtitle": "Syrup",
+      "description": "Open the Syrup Settings window.",
+      "mode": "no-view"
+    }
+  ],
+  "dependencies": {
+    "@raycast/api": "^1.83.0"
+  },
+  "devDependencies": {
+    "@raycast/eslint-config": "^1.0.8",
+    "@types/node": "^22.10.0",
+    "@types/react": "^18.3.12",
+    "eslint": "^8.57.0",
+    "prettier": "^3.3.3",
+    "typescript": "^5.7.2"
+  },
+  "scripts": {
+    "build": "ray build -e dist",
+    "dev": "ray develop",
+    "fix-lint": "ray lint --fix",
+    "lint": "ray lint",
+    "publish": "npx @raycast/api@latest publish"
+  }
+}

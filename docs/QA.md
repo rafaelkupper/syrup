@@ -545,3 +545,20 @@ Use disposable, non-private media samples, approved local models, and an isolate
   - With global **Paste into the active app**, **Type instead of pasting**, **Streaming delivery**, **Match the sentence at the cursor**, **Raise microphone volume**, and **Other audio: Mute** all enabled, confirm file transcription writes the clipboard once copy-only with zero audio-hardware changes, zero editor reads/pastes, and zero **Usage Stats** increments or Finder attribution.
   - Verify History off/on across relaunch (`duration` omitted, no path/filename stored). Force a transformation failure on a file run, then trigger **Retry** from both the failure notification and the menu bar while another editor is focused: confirm Retry stays strictly copy-only and never pastes into the focused app.
   - Inspect Console diagnostics (`org.syrup.SyrupApp`) and confirm complete absence of file paths, filenames, URLs, transcripts, prompts, or results. Remove only test-created fixtures afterward.
+
+## Launcher integrations (Raycast & Alfred, `J2`)
+
+Run `python3 -I script/test_integrations.py` first to verify manifest/plist schemas, CLI subcommand/flag parity, stdin piping, and `.alfredworkflow` packaging. Then check live launcher behavior against a running Syrup build with **Settings → General → Automation → Allow the syrup command** enabled:
+
+- **CLI discovery & opt-out guidance:**
+  - Test with `syrup` symlinked into `~/.local/bin/syrup` (via **Copy Install Command**), with `syrup` unlinked while installed in `/Applications/Syrup.app`, and with a custom path override (Raycast **Syrup CLI Path** preference / Alfred `SYRUP_CLI` variable).
+  - Turn **Allow the syrup command** off (or quit Syrup) and invoke both Raycast commands and Alfred `syrup` / `syrup-wf`: confirm clean, actionable guidance pointing to **Settings → General → Automation** with zero crashes or raw tracebacks.
+- **Raycast extension (`integrations/raycast/`):**
+  - Import via `cd integrations/raycast && npm install && npm run dev` (do not commit `node_modules/`).
+  - Verify all 8 commands: **Toggle Dictation**, **Start Dictation**, **Stop Dictation**, **Cancel Dictation** (confirm clipboard stays untouched on cancel), **Switch Workflow** (Active badge, input/Transcribe/Reads Selection tags, switching active workflow, and `⌘⇧↩` / `⌘T` dictation start/toggle on eligible voice workflows), **Transform Text** (selected-text prefill and manual text entry, workflow dropdown excluding Transcribe-only workflows, **Copy to Clipboard** and **Paste into Active App** actions, and special shell characters / multiline text handled safely via stdin), **Toggle Pause Shortcuts** (pause/resume plus accurate message when a Focus filter holds pause), and **Open Settings**.
+- **Alfred 5 workflow (`integrations/alfred/`):**
+  - Build with `./integrations/alfred/build-workflow.sh` and import `Syrup.alfredworkflow` into Alfred 5.
+  - Test `syrup` (quick actions + dynamic Pause/Resume + workflows) and `syrup-wf` (active `✓` marker, multi-token filtering, `↩` switch, `⌘↩` start dictation, `⌥↩` toggle dictation, and disabled `⌘↩` on selection-reading workflows).
+  - Test `syrup-transform` and Universal Action **Transform with Syrup** with multiline text and shell metacharacters (optionally with `SYRUP_TRANSFORM_WORKFLOW` set): confirm transformed text copies cleanly on success, and confirm a failed transform (e.g., Transcribe-only workflow or CLI disabled) notifies failure without modifying the clipboard.
+- **Privacy & permissions:**
+  - Confirm neither integration triggers any new TCC permission prompt on Syrup, no user text or workflow names appear in logs, and `syrup transform` does not append to Syrup History.
