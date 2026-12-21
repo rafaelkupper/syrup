@@ -51,6 +51,86 @@ struct MenuInputTests {
         ])
     }
 
+    @Test func microphoneChoicesOrderStarredFirstHideExcludedAndDetectAllExcluded() {
+        let bt = AudioInputDevice(id: "bt-mic", name: "AirPods", sampleRate: 16_000, channelCount: 1)
+        let zero = AudioInputDevice(id: "out-only", name: "Output", sampleRate: 48_000, channelCount: 0)
+        var prefs = MicrophonePreferences()
+        prefs.star(uid: "unplugged-star", name: "Studio")
+        prefs.star(uid: "usb-mic", name: "Old USB")
+        prefs.exclude(uid: "bt-mic", name: "AirPods")
+
+        let choices = MicrophoneChoices.choices(
+            devices: [Self.builtIn, bt, Self.usbMic],
+            selectedID: "",
+            preferences: prefs
+        )
+        #expect(choices == [
+            MenuChoice(value: "", title: MicrophoneChoices.starredAutomaticTitle),
+            MenuChoice(value: "usb-mic", title: "★ USB Condenser"),
+            MenuChoice(value: "built-in", title: "MacBook Pro Microphone"),
+        ])
+        #expect(MicrophoneChoices.accessibilityLabel(for: choices[1]) == "USB Condenser, starred")
+        #expect(MicrophoneChoices.accessibilityLabel(for: choices[2]) == "MacBook Pro Microphone")
+
+        // All connected excluded indicator.
+        #expect(MicrophoneChoices.allConnectedExcluded(devices: nil, preferences: prefs) == false)
+        #expect(MicrophoneChoices.allConnectedExcluded(devices: [], preferences: prefs) == false)
+        #expect(MicrophoneChoices.allConnectedExcluded(devices: [zero], preferences: prefs) == false)
+        #expect(MicrophoneChoices.allConnectedExcluded(devices: [Self.builtIn, bt], preferences: prefs) == false)
+        #expect(MicrophoneChoices.allConnectedExcluded(devices: [bt, zero], preferences: prefs) == true)
+    }
+
+    @Test func microphoneRowsOrderStarredConnectedAndExcludedWithAccessibilityAndButtons() {
+        let bt = AudioInputDevice(id: "bt-mic", name: "AirPods Live", sampleRate: 16_000, channelCount: 1)
+        var prefs = MicrophonePreferences()
+        prefs.star(uid: "usb-mic", name: "Old USB")
+        prefs.star(uid: "unplugged-star", name: "Shure MV7")
+        prefs.exclude(uid: "bt-mic", name: "Old AirPods")
+        prefs.exclude(uid: "unplugged-excl", name: "Continuity Mic")
+
+        let rows = MicrophoneRows.rows(
+            devices: [
+                AudioInputDevice(id: "", name: "Ignored", sampleRate: 48_000, channelCount: 1),
+                Self.builtIn,
+                Self.builtIn,
+                Self.usbMic,
+                bt,
+            ],
+            preferences: prefs
+        )
+        #expect(rows == [
+            MicrophoneRow(uid: "usb-mic", name: "USB Condenser", isConnected: true, state: .starred(rank: 1, canMoveUp: false, canMoveDown: true)),
+            MicrophoneRow(uid: "unplugged-star", name: "Shure MV7", isConnected: false, state: .starred(rank: 2, canMoveUp: true, canMoveDown: false)),
+            MicrophoneRow(uid: "built-in", name: "MacBook Pro Microphone", isConnected: true, state: .normal),
+            MicrophoneRow(uid: "bt-mic", name: "AirPods Live", isConnected: true, state: .excluded),
+            MicrophoneRow(uid: "unplugged-excl", name: "Continuity Mic", isConnected: false, state: .excluded),
+        ])
+
+        #expect(rows[0].statusText == nil)
+        #expect(rows[0].accessibilityValue == "Starred, priority 1")
+        #expect(rows[0].starButtonLabel == "Remove star from USB Condenser")
+        #expect(rows[0].moveUpLabel == "Move USB Condenser up")
+        #expect(rows[0].moveDownLabel == "Move USB Condenser down")
+        #expect(rows[0].excludeButtonLabel == "Exclude USB Condenser")
+
+        #expect(rows[1].statusText == "Not connected")
+        #expect(rows[1].accessibilityValue == "Starred, priority 2, not connected")
+
+        #expect(rows[2].accessibilityValue == "")
+        #expect(rows[2].starButtonLabel == "Star MacBook Pro Microphone")
+
+        #expect(rows[3].accessibilityValue == "Excluded")
+        #expect(rows[3].excludeButtonLabel == "Include AirPods Live")
+
+        #expect(rows[4].statusText == "Not connected")
+        #expect(rows[4].accessibilityValue == "Excluded, not connected")
+
+        // Before first scan (devices == nil), remembered entries still render as Not connected.
+        let beforeScan = MicrophoneRows.rows(devices: nil, preferences: prefs)
+        #expect(beforeScan.map(\.uid) == ["usb-mic", "unplugged-star", "bt-mic", "unplugged-excl"])
+        #expect(beforeScan.allSatisfy { $0.isConnected == false })
+    }
+
     // MARK: - ActiveWorkflowBindings visibility & microphone binding
 
     @Test func activeWorkflowBindingsShowDictationForAllVoiceWorkflowsAndSplitTargetIntensityAndTone() {

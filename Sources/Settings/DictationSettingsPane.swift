@@ -87,7 +87,17 @@ struct DictationSettingsPane: View {
             limitsSection
         }
         .formStyle(.grouped)
-        .onAppear { microphones.refresh() }
+        .onAppear {
+            if let devices = microphones.devices {
+                settings.refreshRememberedMicrophoneNames(from: devices)
+            }
+            microphones.refresh()
+        }
+        .onChange(of: microphones.devices) { _, devices in
+            if let devices {
+                settings.refreshRememberedMicrophoneNames(from: devices)
+            }
+        }
         .onChange(of: settings.modifierTrigger) { shortcutChangeHandler() }
     }
 
@@ -185,15 +195,24 @@ struct DictationSettingsPane: View {
     // MARK: - Microphone
 
     private var microphoneSection: some View {
-        Section("Microphone") {
+        let rows = MicrophoneRows.rows(
+            devices: microphones.devices,
+            preferences: settings.microphonePreferences
+        )
+        return Section {
             LabeledContent {
                 HStack(spacing: 8) {
                     Picker("Input", selection: $settings.selectedMicrophoneID) {
                         ForEach(
-                            MicrophoneChoices.choices(devices: microphones.devices, selectedID: settings.selectedMicrophoneID),
+                            MicrophoneChoices.choices(
+                                devices: microphones.devices,
+                                selectedID: settings.selectedMicrophoneID,
+                                preferences: settings.microphonePreferences
+                            ),
                             id: \.value
                         ) { choice in
                             Text(choice.title)
+                                .accessibilityLabel(MicrophoneChoices.accessibilityLabel(for: choice))
                                 .tag(choice.value)
                         }
                     }
@@ -212,12 +231,22 @@ struct DictationSettingsPane: View {
                 Text("Input")
             }
 
+            if rows.isEmpty == false {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Microphones")
+                        .font(.callout.weight(.medium))
+                    ForEach(rows) { row in
+                        microphoneManagementRow(row)
+                    }
+                }
+            }
+
             LabeledContent {
                 Toggle("Avoid Bluetooth microphones", isOn: $settings.avoidBluetoothMicrophone)
                     .labelsHidden()
             } label: {
                 Text("Avoid Bluetooth microphones")
-                Text("With System default, uses the built-in or another non-Bluetooth mic when there is one. A Bluetooth mic picked above is kept.")
+                Text("With System default, uses the built-in or another non-Bluetooth mic when there is one. A Bluetooth mic you picked or starred is kept.")
             }
 
             LabeledContent {
@@ -235,7 +264,83 @@ struct DictationSettingsPane: View {
                 Text("Enhance quiet audio and trim silence")
                 Text("Boosts quiet speech and trims silence at the edges for downloaded models without live text. Apple speech and live-text models stay unchanged.")
             }
+        } header: {
+            Text("Microphone")
+        } footer: {
+            Text("Excluded microphones are never used. If every available microphone is excluded, dictation stops with a message.")
+                .font(.caption)
         }
+    }
+
+    @ViewBuilder
+    private func microphoneManagementRow(_ row: MicrophoneRow) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(row.name)
+                    .foregroundStyle(row.state == .excluded ? .secondary : .primary)
+                if let status = row.statusText {
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 8)
+            if case .starred(_, let canMoveUp, let canMoveDown) = row.state {
+                Button {
+                    settings.moveStarredMicrophone(uid: row.uid, by: -1)
+                } label: {
+                    Image(systemName: "chevron.up")
+                }
+                .buttonStyle(.borderless)
+                .disabled(canMoveUp == false)
+                .help(row.moveUpLabel)
+                .accessibilityLabel(row.moveUpLabel)
+
+                Button {
+                    settings.moveStarredMicrophone(uid: row.uid, by: 1)
+                } label: {
+                    Image(systemName: "chevron.down")
+                }
+                .buttonStyle(.borderless)
+                .disabled(canMoveDown == false)
+                .help(row.moveDownLabel)
+                .accessibilityLabel(row.moveDownLabel)
+            }
+
+            Button {
+                if case .starred = row.state {
+                    settings.unstarMicrophone(uid: row.uid)
+                } else {
+                    settings.starMicrophone(uid: row.uid, name: row.name)
+                }
+            } label: {
+                if case .starred = row.state {
+                    Image(systemName: "star.fill")
+                        .foregroundStyle(.yellow)
+                } else {
+                    Image(systemName: "star")
+                }
+            }
+            .buttonStyle(.borderless)
+            .help(row.starButtonLabel)
+            .accessibilityLabel(row.starButtonLabel)
+
+            Button {
+                if row.state == .excluded {
+                    settings.includeMicrophone(uid: row.uid)
+                } else {
+                    settings.excludeMicrophone(uid: row.uid, name: row.name)
+                }
+            } label: {
+                Image(systemName: row.state == .excluded ? "mic.slash.fill" : "mic.slash")
+                    .foregroundStyle(row.state == .excluded ? .red : .secondary)
+            }
+            .buttonStyle(.borderless)
+            .help(row.excludeButtonLabel)
+            .accessibilityLabel(row.excludeButtonLabel)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityValue(row.accessibilityValue)
     }
 
     // MARK: - While you speak

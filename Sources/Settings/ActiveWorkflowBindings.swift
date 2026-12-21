@@ -193,10 +193,17 @@ struct ActiveWorkflowBindings {
 /// Builds deduplicated microphone picker choices shared by the menu bar and Settings.
 enum MicrophoneChoices {
     static let systemDefaultTitle = "System default"
+    static let starredAutomaticTitle = "Starred, then system default"
     static let checkingTitle = "Checking microphone…"
     static let missingTitle = "Missing microphone"
+    static let allExcludedTitle = "All microphones excluded"
+    static let starPrefix = "★ "
 
-    static func choices(devices: [AudioInputDevice]?, selectedID: String) -> [MenuChoice<String>] {
+    static func choices(
+        devices: [AudioInputDevice]?,
+        selectedID: String,
+        preferences: MicrophonePreferences = MicrophonePreferences()
+    ) -> [MenuChoice<String>] {
         var uniqueDevices: [AudioInputDevice] = []
         var seenIDs: Set<String> = []
         for device in devices ?? [] {
@@ -204,14 +211,43 @@ enum MicrophoneChoices {
             uniqueDevices.append(device)
         }
 
-        var result = [MenuChoice(value: "", title: systemDefaultTitle)]
-        if selectedID.isEmpty == false, seenIDs.contains(selectedID) == false {
+        let excluded = preferences.excludedUIDs
+        let allowed = uniqueDevices.filter { excluded.contains($0.id) == false }
+        let allowedByID = Dictionary(uniqueKeysWithValues: allowed.map { ($0.id, $0) })
+
+        let automaticTitle = preferences.starred.isEmpty ? systemDefaultTitle : starredAutomaticTitle
+        var result = [MenuChoice(value: "", title: automaticTitle)]
+        if selectedID.isEmpty == false, allowedByID[selectedID] == nil {
             result.append(MenuChoice(
                 value: selectedID,
                 title: devices == nil ? checkingTitle : missingTitle
             ))
         }
-        result.append(contentsOf: uniqueDevices.map { MenuChoice(value: $0.id, title: $0.name) })
+
+        var placed: Set<String> = []
+        for starred in preferences.starred {
+            guard let device = allowedByID[starred.uid] else { continue }
+            placed.insert(device.id)
+            result.append(MenuChoice(value: device.id, title: "\(starPrefix)\(device.name)"))
+        }
+        for device in allowed where placed.contains(device.id) == false {
+            result.append(MenuChoice(value: device.id, title: device.name))
+        }
         return result
+    }
+
+    static func accessibilityLabel(for choice: MenuChoice<String>) -> String {
+        guard choice.title.hasPrefix(starPrefix) else { return choice.title }
+        return "\(choice.title.dropFirst(starPrefix.count)), starred"
+    }
+
+    static func allConnectedExcluded(
+        devices: [AudioInputDevice]?,
+        preferences: MicrophonePreferences
+    ) -> Bool {
+        guard let devices else { return false }
+        let connected = devices.filter { $0.id.isEmpty == false && $0.channelCount > 0 }
+        guard connected.isEmpty == false else { return false }
+        return connected.allSatisfy { preferences.excludedUIDs.contains($0.id) }
     }
 }

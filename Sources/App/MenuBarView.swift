@@ -22,12 +22,24 @@ struct MenuBarView: View {
 
         Picker("Microphone", selection: controls.microphone) {
             ForEach(
-                MicrophoneChoices.choices(devices: microphones.devices, selectedID: state.settings.selectedMicrophoneID),
+                MicrophoneChoices.choices(
+                    devices: microphones.devices,
+                    selectedID: state.settings.selectedMicrophoneID,
+                    preferences: state.settings.microphonePreferences
+                ),
                 id: \.value
             ) { choice in
                 Text(choice.title)
+                    .accessibilityLabel(MicrophoneChoices.accessibilityLabel(for: choice))
                     .tag(choice.value)
             }
+        }
+
+        if MicrophoneChoices.allConnectedExcluded(
+            devices: microphones.devices,
+            preferences: state.settings.microphonePreferences
+        ) {
+            Text(MicrophoneChoices.allExcludedTitle)
         }
 
         if microphones.isMonitoringDeviceChanges == false {
