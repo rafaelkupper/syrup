@@ -65,7 +65,7 @@ struct SystemAudioHardware: AudioHardwareAccessing {
         var value: CFString?
         var size = UInt32(MemoryLayout<CFString?>.size)
         let status = withUnsafeMutablePointer(to: &value) {
-            AudioObjectGetPropertyData(object, &address, 0, nil, &size, $0)
+            return AudioObjectGetPropertyData(object, &address, 0, nil, &size, $0)
         }
         return (status, value as String?)
     }

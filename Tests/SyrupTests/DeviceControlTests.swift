@@ -73,9 +73,10 @@ struct DeviceControlTests {
         try controller.setVolume(InputVolume(deviceUID: "missing", channels: [0: 1.0]))
         #expect(hw.floatWriteElements.isEmpty)
 
-        // Zero stream config size -> nil.
+        // Zero stream config size -> nil (even if channel properties exist behind the stream config).
         hw.registerDevice(uid: "zero-size", id: 21)
         hw.setStreamChannels(object: 21, scope: kAudioDevicePropertyScopeInput, byteSize: 0, count: 2)
+        hw.setFloat32Property(object: 21, selector: kAudioDevicePropertyVolumeScalar, scope: kAudioDevicePropertyScopeInput, element: 1, value: 0.5, settable: true)
         #expect(try controller.volume(for: "zero-size") == nil)
 
         // Zero channels -> nil.

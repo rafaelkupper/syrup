@@ -150,6 +150,16 @@
       "before": "var pending: [Float] = []",
       "after": "var texts: [String] = []",
       "reason": "In ParakeetTranscriber.transcribe. Array.reserveCapacity only pre-allocates backing storage to reduce reallocations while appending PCM samples; removing it leaves the sequence of buffered samples, segmentation boundaries, and returned transcript identical."
+    },
+    {
+      "file": "Sources/Audio/AudioHardware.swift",
+      "scope": "struct SystemAudioHardware: AudioHardwareAccessing > func isSettable(_ object: AudioObjectID, _ address: AudioObjectPropertyAddress) -> (status: OSStatus, settable: Bool)",
+      "original": "var settable = DarwinBoolean(false)",
+      "mutated": "var settable = DarwinBoolean(true)",
+      "occurrence": 1,
+      "before": "var address = address",
+      "after": "let status = AudioObjectIsPropertySettable(object, &address, &settable)",
+      "reason": "In SystemAudioHardware.isSettable. This local out-parameter seed is overwritten by AudioObjectIsPropertySettable when it returns noErr, and DeviceControl.isSettable throws readFailed(status) and discards settable whenever status != noErr, so seeding false vs true cannot change observable behavior."
     }
   ]
 }

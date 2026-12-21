@@ -39,24 +39,33 @@ struct MicrophonePreferencesTests {
         prefs.moveStarred(uid: "u1", by: 2)
         #expect(prefs.starredUIDs == ["u3", "u2", "u1"])
 
-        // Excluding a starred mic removes it from starred; re-excluding updates name in place.
+        // Excluding a starred mic removes only that mic from starred; re-excluding updates name in place.
         prefs.exclude(uid: "u2", name: "USB Two")
+        prefs.exclude(uid: "e-keep", name: "Keep Excluded")
         #expect(prefs.starredUIDs == ["u3", "u1"])
-        #expect(prefs.excluded == [RememberedMicrophone(uid: "u2", name: "USB Two")])
-        #expect(prefs.excludedUIDs == ["u2"])
+        #expect(prefs.excluded == [
+            RememberedMicrophone(uid: "u2", name: "USB Two"),
+            RememberedMicrophone(uid: "e-keep", name: "Keep Excluded"),
+        ])
+        #expect(prefs.excludedUIDs == ["u2", "e-keep"])
         prefs.exclude(uid: "u2", name: "USB Two Renamed")
-        #expect(prefs.excluded == [RememberedMicrophone(uid: "u2", name: "USB Two Renamed")])
+        #expect(prefs.excluded == [
+            RememberedMicrophone(uid: "u2", name: "USB Two Renamed"),
+            RememberedMicrophone(uid: "e-keep", name: "Keep Excluded"),
+        ])
 
-        // Starring an excluded mic moves it out of excluded and appends to starred.
+        // Starring an excluded mic moves only that mic out of excluded and appends to starred.
         prefs.star(uid: "u2", name: "USB Back")
-        #expect(prefs.excluded.isEmpty)
+        #expect(prefs.excluded == [RememberedMicrophone(uid: "e-keep", name: "Keep Excluded")])
         #expect(prefs.starredUIDs == ["u3", "u1", "u2"])
 
-        // Unstar and include remove entries cleanly.
+        // Unstar and include remove only the targeted entry cleanly.
         prefs.unstar(uid: "u1")
         #expect(prefs.starredUIDs == ["u3", "u2"])
         prefs.exclude(uid: "u2", name: "USB 2")
         prefs.include(uid: "u2")
+        #expect(prefs.excluded == [RememberedMicrophone(uid: "e-keep", name: "Keep Excluded")])
+        prefs.include(uid: "e-keep")
         #expect(prefs.excluded.isEmpty)
 
         // 200-entry cap on both starred and excluded, including updating existing entry at cap
@@ -215,6 +224,7 @@ struct MicrophonePriorityResolutionTests {
     static let H = AudioInputDevice(id: "H", name: "Bluetooth H", sampleRate: 16_000, channelCount: 1, transportType: kAudioDeviceTransportTypeBluetooth)
     static let V = AudioInputDevice(id: "V", name: "Virtual V", sampleRate: 48_000, channelCount: 1, transportType: kAudioDeviceTransportTypeVirtual)
     static let zeroChannel = AudioInputDevice(id: "Z", name: "Output Only", sampleRate: 48_000, channelCount: 0, transportType: kAudioDeviceTransportTypeUSB)
+    static let builtInZero = AudioInputDevice(id: AudioInputDevice.builtInMicrophoneID, name: "Built-in Zero", sampleRate: 48_000, channelCount: 0, transportType: kAudioDeviceTransportTypeBuiltIn)
 
     enum Outcome: Equatable, Sendable {
         case device(String?)
@@ -292,6 +302,12 @@ struct MicrophonePriorityResolutionTests {
         Row(31, devices: [B, V, U, W], excluded: ["U"], default: "U", lid: .closed, expected: .device("W")),
         Row(32, devices: [B, H, U], excluded: ["U"], default: "U", lid: .closed, expected: .device("H")),
         Row(33, devices: [B, zeroChannel], excluded: ["Z"], default: B.id, lid: .closed, expected: .throwsClosedLid),
+        Row(34, devices: [U, zeroChannel], excluded: ["U"], default: nil, expected: .throwsOnlyExcluded),
+        Row(35, devices: [builtInZero, H, U], default: "H", expected: .device("U")),
+        Row(36, devices: [B, H, U], excluded: [B.id], default: "H", expected: .device("U")),
+        Row(37, devices: [builtInZero, V, H, U, W], excluded: ["U"], default: "U", expected: .device("W")),
+        Row(38, devices: [zeroChannel, B, H, U], excluded: ["U"], default: "U", lid: .closed, expected: .device("H")),
+        Row(39, devices: [B, U], starred: [B.id], default: "U", lid: .open, expected: .device(B.id)),
     ]
 
     @Test(arguments: rows)
