@@ -499,3 +499,25 @@ Automated evidence is in `docs/verification/2026-11-01-workflows.md`. These manu
   - Delete a workflow with routed categories and confirm the confirmation mentions apps and categories and its category routes clear cleanly.
 - **Portable configuration compatibility (K1 schema 4):**
   - Export with empty examples and empty category routing (confirm schema 1, 2, or 3 with no `examples` or `categoryRouting` keys in JSON). Add custom workflow examples or a category route, export again, confirm `"schemaVersion": 4`, and import onto a fresh settings store to verify full round-trip persistence.
+
+## Direct typing, Dictate & Send, rebindable Cancel, and left-click menu bar mode (F6, F7, G4, G6)
+
+- **Type instead of pasting (`F6`):**
+  - In **Delivery > The result**, confirm **Type instead of pasting** defaults **Off**, disables when no workflow pastes, and shows `"Types characters directly instead of pressing ⌘V. Always skips password fields."`. Export configuration in **General > Configuration** and verify `typeInsteadOfPaste` is excluded.
+  - Enable **Paste into the active app** and **Type instead of pasting**, grant Accessibility, focus a normal editor (e.g., TextEdit or Notes), and run a dictation (including accented Portuguese characters and multiline text): confirm characters type directly without pressing `⌘V`, the clipboard still receives the complete result, and toggling the switch mid-recording takes effect only on the next run.
+  - Focus a macOS password / Secure Event Input field with **Type instead of pasting** on: confirm zero characters are typed into the password field, the clipboard receives the result, and the secure-input notice appears.
+- **Dedicated Dictate & Send shortcut (`F7`):**
+  - In **Dictation > Shortcuts**, verify **Dictate & Send** starts unassigned with its safety caption explaining it pastes into the same active app and presses Return (requires auto-paste + Accessibility). Assign a shortcut (e.g., `⌥⌃↩`) and test it across **Holding**, **Pressing twice**, and **Hybrid** modes in a chat app (e.g., Messages or Slack): confirm the text pastes (or types when `F6`/streaming is on) and sends with a single unshifted Return.
+  - Turn **Stay in the original editor** (`pinDeliveryTarget`) **Off**, start **Dictate & Send** in App A, then switch to App B before release/delivery: confirm Return is **never** sent to App B even when pinning is off.
+  - Run **Dictate & Send** with auto-paste off (or on a Copy-only workflow), without Accessibility trust, or into a Secure Event Input field: confirm Return is **never** sent. Run the regular **Dictate** shortcut and confirm it never presses Return.
+- **Rebindable Cancel shortcut (`G4`):**
+  - In **Dictation > Shortcuts**, verify **Cancel** defaults to **Esc** (`Default: Esc` beside the recorder). Confirm default behavior cancels active runs on `Esc` (and arms the >30 s double-Esc confirmation with `"Esc twice to cancel"` / `"Press Esc again to cancel"`).
+  - Bind **Cancel** to a custom shortcut (e.g., `⌘.`), then start a dictation while Vim or Terminal is frontmost: press `Esc` and confirm `Esc` passes straight through to Vim/Terminal without cancelling Syrup! Confirm the recording cue shows `"⌘. to cancel"`, past 30 s shows `"⌘. twice to cancel"`, pressing `⌘.` once past 30 s shows `"Press ⌘. again to cancel"`, and pressing `⌘.` again within 4 s cancels cleanly. Confirm `⌘.` works normally in other apps whenever Syrup is idle or paused.
+  - Clear the **Cancel** recorder (`×`) and confirm it immediately returns to `Default: Esc` and restores scoped `Esc` cancellation.
+- **Optional left-click menu bar icon to record (`G6`):**
+  - In **Dictation > Shortcuts**, verify **Click menu bar icon to record** defaults **Off** and is excluded from portable configuration export.
+  - Toggle **Click menu bar icon to record** **On** and **Off** several times: confirm there is **never** a duplicate Syrup icon in the menu bar, and verify **Open Syrup…** / reopening the app, microphone hot-plug monitoring, history pruning, idle speech-model unloading, and **Quit** cleanup continue working seamlessly.
+  - With **Click menu bar icon to record** **On** (including after quitting and cold-launching Syrup while it is **On**):
+    - Left-click the menu bar icon from another app (e.g., TextEdit): confirm Syrup does not steal focus, starts recording (updating the status item icon reactively), and left-clicking again stops recording and delivers the result (even when global hotkey mode is **Holding**).
+    - Right-click (and Control-click) the menu bar icon: confirm the full native menu opens (Status, Workflow, Switch workflow…, Microphone, active workflow pickers, Pause Shortcuts, Copy/Paste/Revise, Recent, Show History…, Add Glossary Term…, Open Syrup…, Check for Updates…, Quit), and verify left-click still records after closing the menu.
+    - Pause Shortcuts from the right-click menu, then left-click the menu bar icon: confirm left-click is ignored while paused.
