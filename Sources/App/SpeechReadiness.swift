@@ -51,7 +51,7 @@ final class SpeechReadiness {
 
     private func boundWorkflows() -> [Workflow] {
         settings.workflowList.workflows
-            .filter { (HotkeyController.hasShortcut(forWorkflow: $0.id) || settings.workflowList.appRouting.values.contains($0.id)) && $0.input == .voice }
+            .filter { (HotkeyController.hasShortcut(forWorkflow: $0.id) || settings.workflowList.isRouted(workflowID: $0.id)) && $0.input == .voice }
             + [settings.activeWorkflow]
     }
 

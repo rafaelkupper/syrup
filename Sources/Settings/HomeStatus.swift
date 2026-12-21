@@ -292,6 +292,19 @@ enum HomeStatus {
     static func durationLabel(_ seconds: TimeInterval) -> String {
         "\(seconds.formatted(.number.precision(.fractionLength(1)))) s"
     }
+
+    /// Compact summary of app categories routed to `workflowID`, for the Workflows list.
+    static func routedCategoriesBadge(
+        for workflowID: UUID,
+        in workflowList: WorkflowList
+    ) -> String? {
+        let categories = workflowList.routedCategories(for: workflowID)
+        guard categories.isEmpty == false else { return nil }
+        if categories.count <= 2 {
+            return categories.map(\.displayName).joined(separator: ", ")
+        }
+        return "\(categories[0].displayName), +\(categories.count - 1)"
+    }
 }
 
 extension Workflow {

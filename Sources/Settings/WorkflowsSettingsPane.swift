@@ -61,13 +61,19 @@ struct WorkflowsSettingsPane: View {
     private func row(_ workflow: Workflow) -> some View {
         HStack(spacing: 9) {
             WorkflowTile(style: WorkflowStyle(workflow.kind), size: 26)
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(workflow.name.isEmpty ? "Untitled" : workflow.name)
                     .lineLimit(1)
                 Text(subtitle(workflow))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                if let categoriesBadge = HomeStatus.routedCategoriesBadge(
+                    for: workflow.id,
+                    in: settings.workflowList
+                ) {
+                    TagBadge(text: categoriesBadge, color: .secondary)
+                }
             }
             Spacer(minLength: 4)
             if workflow.id == settings.workflowList.activeWorkflowID {
@@ -162,7 +168,7 @@ struct WorkflowsSettingsPane: View {
         guard settings.workflowList.workflows.count > 1,
               confirmDestructiveAction(
                   message: "Delete “\(workflow.name)”?",
-                  detail: "Apps assigned to it go back to the active workflow, and its shortcut stops working. This can't be undone.",
+                  detail: "Apps and categories assigned to it go back to the active workflow, and its shortcut stops working. This can't be undone.",
                   confirmTitle: "Delete Workflow"
               ) else { return }
         settings.deleteWorkflow(id: workflow.id)

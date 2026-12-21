@@ -33,7 +33,7 @@ extension AppState {
 
     private func openWorkflowSwitcher() {
         guard canToggleWorkflowSwitcher, let workflowSwitcher else { return }
-        let foreground = frontmostApplication(settings.workflowList.appRouting.isEmpty == false)
+        let foreground = frontmostApplication(settings.workflowList.hasAnyRouting)
         let routedWorkflowID = settings.workflowList.routedWorkflowID(for: foreground.bundleID)
         guard let switcherState = WorkflowSwitcherState(
             workflows: settings.workflowList.workflows,

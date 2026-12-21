@@ -260,17 +260,36 @@ struct WorkflowList: Equatable, Sendable, Codable {
     var version: Int
     private(set) var workflows: [Workflow]
     private(set) var appRouting: [String: UUID]
+    private(set) var categoryRouting: [AppCategory: UUID]
     var activeWorkflowID: UUID
 
     var activeWorkflow: Workflow {
         workflows.first { $0.id == activeWorkflowID } ?? workflows[0]
     }
 
-    init(workflows: [Workflow], activeWorkflowID: UUID? = nil, appRouting: [String: UUID] = [:]) {
+    var hasAnyRouting: Bool {
+        appRouting.isEmpty == false || categoryRouting.isEmpty == false
+    }
+
+    func isRouted(workflowID: UUID) -> Bool {
+        appRouting.values.contains(workflowID) || categoryRouting.values.contains(workflowID)
+    }
+
+    func routedCategories(for workflowID: UUID) -> [AppCategory] {
+        AppCategory.allCases.filter { categoryRouting[$0] == workflowID }
+    }
+
+    init(
+        workflows: [Workflow],
+        activeWorkflowID: UUID? = nil,
+        appRouting: [String: UUID] = [:],
+        categoryRouting: [AppCategory: UUID] = [:]
+    ) {
         precondition(workflows.isEmpty == false, "WorkflowList requires at least one workflow")
         self.version = Self.requiredVersion(for: workflows)
         self.workflows = workflows
         self.appRouting = appRouting
+        self.categoryRouting = categoryRouting
         self.activeWorkflowID = activeWorkflowID ?? workflows[0].id
         normalize()
     }
@@ -285,8 +304,30 @@ struct WorkflowList: Equatable, Sendable, Codable {
             )
         }
         appRouting = try container.decodeIfPresent([String: UUID].self, forKey: .appRouting) ?? [:]
+        let rawCategoryRouting = try container.decodeIfPresent([String: UUID].self, forKey: .categoryRouting) ?? [:]
+        var decodedCategories: [AppCategory: UUID] = [:]
+        for (rawCategory, workflowID) in rawCategoryRouting {
+            if let category = AppCategory(rawValue: rawCategory) {
+                decodedCategories[category] = workflowID
+            }
+        }
+        categoryRouting = decodedCategories
         activeWorkflowID = try container.decode(UUID.self, forKey: .activeWorkflowID)
         normalize()
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(version, forKey: .version)
+        try container.encode(workflows, forKey: .workflows)
+        try container.encode(appRouting, forKey: .appRouting)
+        if categoryRouting.isEmpty == false {
+            let rawCategoryRouting = Dictionary(
+                uniqueKeysWithValues: categoryRouting.map { ($0.key.rawValue, $0.value) }
+            )
+            try container.encode(rawCategoryRouting, forKey: .categoryRouting)
+        }
+        try container.encode(activeWorkflowID, forKey: .activeWorkflowID)
     }
 
     mutating func setActiveWorkflowID(_ id: UUID) {
@@ -324,12 +365,24 @@ struct WorkflowList: Equatable, Sendable, Codable {
     }
 
     func routedWorkflowID(for bundleID: String?) -> UUID? {
-        guard appRouting.isEmpty == false, let bundleID else { return nil }
-        return appRouting[bundleID]
+        guard hasAnyRouting, let bundleID else { return nil }
+        if let exact = appRouting[bundleID] {
+            return exact
+        }
+        if categoryRouting.isEmpty == false,
+           let category = AppCategory.category(forBundleID: bundleID) {
+            return categoryRouting[category]
+        }
+        return nil
     }
 
     mutating func routeApplication(_ bundleID: String, to workflowID: UUID?) {
         appRouting[bundleID] = workflowID
+        normalize()
+    }
+
+    mutating func routeCategory(_ category: AppCategory, to workflowID: UUID?) {
+        categoryRouting[category] = workflowID
         normalize()
     }
 
@@ -351,6 +404,7 @@ struct WorkflowList: Equatable, Sendable, Codable {
     private mutating func normalize() {
         for index in workflows.indices { workflows[index].normalizeInput() }
         appRouting = appRouting.filter { entry in workflows.contains { $0.id == entry.value } }
+        categoryRouting = categoryRouting.filter { entry in workflows.contains { $0.id == entry.value } }
         if workflows.isEmpty == false, workflows.contains(where: { $0.id == activeWorkflowID }) == false {
             activeWorkflowID = workflows[0].id
         }
@@ -360,6 +414,7 @@ struct WorkflowList: Equatable, Sendable, Codable {
         case version
         case workflows
         case appRouting
+        case categoryRouting
         case activeWorkflowID
     }
 }

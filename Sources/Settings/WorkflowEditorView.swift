@@ -559,6 +559,63 @@ struct WorkflowEditorView: View {
                 }
                 .padding(.leading, 12)
             }
+
+            LabeledContent {
+                EmptyView()
+            } label: {
+                Text("In these app categories")
+                Text("Dictate uses this workflow in apps of that category. Specific apps above take priority.")
+            }
+            ForEach(AppCategory.allCases) { category in
+                let otherWorkflowName = otherRoutedWorkflowName(for: category)
+                LabeledContent {
+                    Toggle(category.displayName, isOn: categoryRoutingBinding(for: category))
+                        .labelsHidden()
+                } label: {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: category.systemImage)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 18, height: 18)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(category.displayName)
+                            if let otherWorkflowName {
+                                Text("Currently routed to \(otherWorkflowName) — turning on moves it here")
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                            } else {
+                                Text(category.exampleAppsSummary)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                .padding(.leading, 12)
+            }
+        }
+    }
+
+    private func otherRoutedWorkflowName(for category: AppCategory) -> String? {
+        guard let routedID = settings.workflowList.categoryRouting[category],
+              routedID != workflow.id,
+              let other = settings.workflowList.workflows.first(where: { $0.id == routedID }) else {
+            return nil
+        }
+        return other.name.isEmpty ? "Untitled" : other.name
+    }
+
+    private func categoryRoutingBinding(for category: AppCategory) -> Binding<Bool> {
+        Binding {
+            settings.workflowList.categoryRouting[category] == workflow.id
+        } set: { isOn in
+            if isOn {
+                settings.workflowList.routeCategory(category, to: workflow.id)
+                shortcutChangeHandler()
+            } else if settings.workflowList.categoryRouting[category] == workflow.id {
+                settings.workflowList.routeCategory(category, to: nil)
+                shortcutChangeHandler()
+            }
         }
     }
 

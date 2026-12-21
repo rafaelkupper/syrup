@@ -733,7 +733,7 @@ final class AppState {
     }
 
     func resolvedWorkflow(workflowID: UUID? = nil) -> (workflow: Workflow, foregroundPID: pid_t?) {
-        let foreground = frontmostApplication(workflowID == nil && settings.workflowList.appRouting.isEmpty == false)
+        let foreground = frontmostApplication(workflowID == nil && settings.workflowList.hasAnyRouting)
         let resolvedID = workflowID ?? settings.workflowList.routedWorkflowID(for: foreground.bundleID)
         let workflow = resolvedID.flatMap { id in
             settings.workflowList.workflows.first { $0.id == id }
