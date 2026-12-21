@@ -338,6 +338,11 @@ final class AppSettings {
             persistProviderProfileList()
         }
     }
+    var microphonePreferences: MicrophonePreferences {
+        didSet {
+            persistMicrophonePreferences()
+        }
+    }
     var configurationImportGeneration: Int = 0
 
     init(
@@ -454,6 +459,7 @@ final class AppSettings {
         self.replacementList = Self.resolvedReplacementList(in: userDefaults)
         self.glossaryProposals = Self.resolvedGlossaryProposals(in: userDefaults)
         self.providerProfileList = Self.resolvedProviderProfileList(in: userDefaults)
+        self.microphonePreferences = Self.resolvedMicrophonePreferences(in: userDefaults)
         if userDefaults.object(forKey: Self.selectedMicrophoneIDKey) == nil,
            selectedMicrophoneID.isEmpty == false {
             userDefaults.set(selectedMicrophoneID, forKey: Self.selectedMicrophoneIDKey)
@@ -550,6 +556,7 @@ final class AppSettings {
     private static let replacementListKey = "replacementsV1"
     private static let glossaryProposalsKey = "glossaryProposalsV1"
     private static let providerProfilesKey = "providerProfilesV1"
+    private static let microphonePreferencesKey = "microphonePreferencesV1"
     private static let logger = Logger(
         subsystem: "org.syrup.SyrupApp",
         category: "Settings"
@@ -682,6 +689,55 @@ final class AppSettings {
 
     func deleteWorkflow(id: UUID) {
         workflowList.deleteWorkflow(id: id)
+    }
+
+    func starMicrophone(uid: String, name: String) {
+        var updated = microphonePreferences
+        updated.star(uid: uid, name: name)
+        if updated != microphonePreferences {
+            microphonePreferences = updated
+        }
+    }
+
+    func unstarMicrophone(uid: String) {
+        var updated = microphonePreferences
+        updated.unstar(uid: uid)
+        if updated != microphonePreferences {
+            microphonePreferences = updated
+        }
+    }
+
+    func moveStarredMicrophone(uid: String, by offset: Int) {
+        var updated = microphonePreferences
+        updated.moveStarred(uid: uid, by: offset)
+        if updated != microphonePreferences {
+            microphonePreferences = updated
+        }
+    }
+
+    func excludeMicrophone(uid: String, name: String) {
+        var updated = microphonePreferences
+        updated.exclude(uid: uid, name: name)
+        if updated != microphonePreferences {
+            microphonePreferences = updated
+        }
+        if selectedMicrophoneID == uid, microphonePreferences.excludedUIDs.contains(uid) {
+            selectedMicrophoneID = ""
+        }
+    }
+
+    func includeMicrophone(uid: String) {
+        var updated = microphonePreferences
+        updated.include(uid: uid)
+        if updated != microphonePreferences {
+            microphonePreferences = updated
+        }
+    }
+
+    func refreshRememberedMicrophoneNames(from devices: [AudioInputDevice]) {
+        var updated = microphonePreferences
+        guard updated.refreshNames(from: devices) else { return }
+        microphonePreferences = updated
     }
 
     func moveWorkflows(fromOffsets source: IndexSet, toOffset destination: Int) {
@@ -917,6 +973,15 @@ final class AppSettings {
             version: ProviderProfileList.currentVersion,
             forKey: Self.providerProfilesKey,
             name: "provider_profiles"
+        )
+    }
+
+    private func persistMicrophonePreferences() {
+        persistVersioned(
+            microphonePreferences,
+            version: MicrophonePreferences.currentVersion,
+            forKey: Self.microphonePreferencesKey,
+            name: "microphone_preferences"
         )
     }
 
@@ -1243,6 +1308,24 @@ final class AppSettings {
             in: userDefaults
         )
         return ProviderProfileList()
+    }
+
+    private static func resolvedMicrophonePreferences(in userDefaults: UserDefaults) -> MicrophonePreferences {
+        guard let data = userDefaults.data(forKey: microphonePreferencesKey) else {
+            return MicrophonePreferences()
+        }
+        if let decoded = try? JSONDecoder().decode(MicrophonePreferences.self, from: data),
+           decoded.version == MicrophonePreferences.currentVersion {
+            return decoded
+        }
+        preserveUnusableBlob(
+            data,
+            forKey: microphonePreferencesKey,
+            currentVersion: MicrophonePreferences.currentVersion,
+            name: "microphone_preferences",
+            in: userDefaults
+        )
+        return MicrophonePreferences()
     }
 
     /// Copies a blob this build cannot use (an older version, or data that does not decode) to a backup

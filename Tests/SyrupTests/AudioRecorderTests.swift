@@ -312,6 +312,55 @@ struct AudioRecorderTests {
         #expect(failingRecorder.activeInputDeviceUID == nil)
     }
 
+    @Test @MainActor
+    func starredAndExcludedReachResolutionAndAllExcludedNeverCreatesCaptureSession() async throws {
+        let (settings, suiteName) = try makeSettings()
+        defer { TestDefaults.removeSuite(suiteName) }
+
+        let builtIn = AudioInputDevice(id: AudioInputDevice.builtInMicrophoneID, name: "Built-in", sampleRate: 48_000, channelCount: 1)
+        let usb = AudioInputDevice(id: "usb-star", name: "USB Star", sampleRate: 48_000, channelCount: 1)
+        let catalog = FakeAudioInputDeviceCatalog(devices: [builtIn, usb], defaultDevice: builtIn)
+
+        settings.selectedMicrophoneID = ""
+        settings.starMicrophone(uid: "usb-star", name: "USB Star")
+
+        let session = FakeAudioCaptureSession()
+        let recorder = AudioRecorder(
+            settings: settings,
+            deviceCatalog: catalog,
+            lidStateReader: FixedLidStateReader(state: .open),
+            microphonePermissionRequester: { true },
+            captureSessionFactory: { _, _ in session }
+        )
+        _ = try await recorder.start()
+        #expect(session.selectedDeviceUID == "usb-star")
+        #expect(recorder.activeInputDeviceUID == "usb-star")
+        recorder.stop()
+
+        // Exclude every connected mic -> throws .onlyExcludedMicrophonesAvailable without creating a session.
+        settings.excludeMicrophone(uid: builtIn.id, name: builtIn.name)
+        settings.excludeMicrophone(uid: usb.id, name: usb.name)
+        var createdSession = false
+        let blockedRecorder = AudioRecorder(
+            settings: settings,
+            deviceCatalog: catalog,
+            lidStateReader: FixedLidStateReader(state: .open),
+            microphonePermissionRequester: { true },
+            captureSessionFactory: { _, _ in
+                createdSession = true
+                return FakeAudioCaptureSession()
+            }
+        )
+        await #expect(throws: AudioRecordingError.onlyExcludedMicrophonesAvailable) {
+            _ = try await blockedRecorder.start()
+        }
+        #expect(createdSession == false)
+        #expect(
+            userMessage(for: AudioRecordingError.onlyExcludedMicrophonesAvailable)
+                == "Every available microphone is excluded. Include one in Dictation settings."
+        )
+    }
+
     @MainActor
     private func makeSettings() throws -> (AppSettings, String) {
         let suiteName = testDomainName("SyrupTests")

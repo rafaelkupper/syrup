@@ -120,6 +120,8 @@ struct ConfigurationTransferTests {
         source.enhanceBatchAudio = true
         source.interactiveRecordingCue = true
         source.raiseMicrophoneVolumeWhileRecording = true
+        source.starMicrophone(uid: "source-starred-uid", name: "Source Star Mic")
+        source.excludeMicrophone(uid: "source-excluded-uid", name: "Source Excluded Mic")
 
         let exportedData = try source.exportConfigurationData()
         let document = ConfigurationExportDocument(data: exportedData)
@@ -135,6 +137,9 @@ struct ConfigurationTransferTests {
         #expect(exportedText.contains("enhanceBatchAudio") == false)
         #expect(exportedText.contains("interactiveRecordingCue") == false)
         #expect(exportedText.contains("raiseMicrophoneVolumeWhileRecording") == false)
+        #expect(exportedText.contains("microphonePreferencesV1") == false)
+        #expect(exportedText.contains("source-starred-uid") == false)
+        #expect(exportedText.contains("source-excluded-uid") == false)
 
         let sourceDump = String(describing: sourceDefaults.dictionaryRepresentation())
         let defaultsHaveDefaultCanary = sourceDump.contains(defaultCanary)
@@ -162,6 +167,7 @@ struct ConfigurationTransferTests {
         target.enhanceBatchAudio = false
         target.interactiveRecordingCue = false
         target.raiseMicrophoneVolumeWhileRecording = false
+        target.starMicrophone(uid: "target-starred-uid", name: "Target Star Mic")
         let proposal = GlossaryProposal(id: UUID(), term: "KeepProposal", mishearings: ["kp"], confidence: 0.9, createdAt: .now)
         target.addGlossaryProposal(proposal)
         targetDefaults.set("done", forKey: "onboardingState")
@@ -235,6 +241,8 @@ struct ConfigurationTransferTests {
             #expect(instance.enhanceBatchAudio == false)
             #expect(instance.interactiveRecordingCue == false)
             #expect(instance.raiseMicrophoneVolumeWhileRecording == false)
+            #expect(instance.microphonePreferences.starredUIDs == ["target-starred-uid"])
+            #expect(instance.microphonePreferences.excluded.isEmpty)
             #expect(instance.glossaryProposals.proposals == [proposal])
         }
         #expect(targetDefaults.string(forKey: "onboardingState") == "done")

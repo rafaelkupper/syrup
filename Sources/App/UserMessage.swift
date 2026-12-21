@@ -26,6 +26,8 @@ func userMessage(for error: Error) -> String {
         case .microphoneAccessDenied:
             return "Microphone access denied - enable Syrup in System Settings > Privacy & Security > Microphone."
         case .builtInMicrophoneUnavailableWithClosedLid: return "The built-in microphone is off while the lid is closed. Connect or select another microphone."
+        case .onlyExcludedMicrophonesAvailable:
+            return "Every available microphone is excluded. Include one in Dictation settings."
         case .microphoneStartFailed:
             return "Microphone could not start"
         case .audioBufferOverflow:

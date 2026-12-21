@@ -6,6 +6,7 @@ import Dispatch
 enum AudioRecordingError: Error, Equatable {
     case microphoneAccessDenied
     case builtInMicrophoneUnavailableWithClosedLid
+    case onlyExcludedMicrophonesAvailable
     case microphoneStartFailed
     case audioBufferOverflow
 }
@@ -157,7 +158,9 @@ final class AudioRecorder: AudioRecording {
             savedUID: settings.selectedMicrophoneID,
             defaultUID: deviceCatalog.defaultInputDevice()?.id,
             lidState: lidStateReader.lidState(),
-            avoidBluetoothMicrophone: settings.avoidBluetoothMicrophone
+            avoidBluetoothMicrophone: settings.avoidBluetoothMicrophone,
+            starredUIDs: settings.microphonePreferences.starredUIDs,
+            excludedUIDs: settings.microphonePreferences.excludedUIDs
         )
     }
 
