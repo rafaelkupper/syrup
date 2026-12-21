@@ -23,6 +23,10 @@ struct WebsiteRoutingTests {
         #expect(WebsiteRoutePattern.normalize("not a domain") == nil)
         #expect(WebsiteRoutePattern.normalize("singlelabel") == nil)
         #expect(WebsiteRoutePattern.normalize("bad..example.com") == nil)
+        #expect(WebsiteRoutePattern.normalize("bad_host!.example.com") == nil)
+        #expect(WebsiteRoutePattern.normalize("my-valid-host.example.com") == "my-valid-host.example.com")
+        // Active browser URLs never accept wildcard prefixes.
+        #expect(WebsiteRoutePattern.parseActiveURL("*.linear.app") == nil)
     }
 
     @Test func matchingHandlesSubdomainsPathBoundariesAndSpecificityRanking() {
@@ -49,6 +53,12 @@ struct WebsiteRoutingTests {
         #expect(WebsiteRoutePattern.bestMatchingWorkflowID(for: "https://notgithub.com/acme", in: routes) == nil)
         #expect(WebsiteRoutePattern.bestMatchingWorkflowID(for: "file:///github.com/acme", in: routes) == nil)
         #expect(WebsiteRoutePattern.bestMatchingWorkflowID(for: "chrome://extensions", in: routes) == nil)
+
+        // MatchRank enforces strict weak ordering (irreflexivity + deterministic tie-breaking).
+        let rankA = WebsiteRoutePattern.MatchRank(pathLength: 5, hostLength: 10, isExactHost: true, pattern: "a.example.com/path")
+        let rankB = WebsiteRoutePattern.MatchRank(pathLength: 5, hostLength: 10, isExactHost: true, pattern: "b.example.com/path")
+        #expect((rankA < rankA) == false)
+        #expect(rankB < rankA)
     }
 
     @Test func workflowListPrecedencePlacesWebsiteAboveAppAboveCategoryAboveDefault() {

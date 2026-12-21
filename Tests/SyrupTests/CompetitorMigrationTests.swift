@@ -25,6 +25,14 @@ struct CompetitorMigrationTests {
         let typelessDir = home.appending(path: "Library/Application Support/Typeless", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: typelessDir, withIntermediateDirectories: true)
 
+        // Unreadable Aqua Voice folder must NOT be detected.
+        let aquaDir = home.appending(path: "Library/Application Support/Aqua Voice", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: aquaDir, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: aquaDir.path(percentEncoded: false))
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: aquaDir.path(percentEncoded: false))
+        }
+
         let detected = CompetitorApp.detectInstalled(homeDirectory: home)
         #expect(detected.map(\.app) == [.superwhisper, .wisprFlow])
     }
@@ -130,13 +138,13 @@ struct CompetitorMigrationTests {
             );
             """,
             "CREATE TABLE Dictionary (word TEXT, aliases TEXT);",
-            "INSERT INTO Dictionary VALUES ('Anthropic', 'an tropic, anthropick');",
+            "INSERT INTO Dictionary VALUES ('Anthropic', 'an tropic, anthropick; an-tropic\nanthropik');",
             "CREATE TABLE Snippets (trigger TEXT, expansion TEXT);",
             "INSERT INTO Snippets VALUES ('my email', 'hello@example.com');",
         ])
 
         let vocab = try CompetitorMigrationImporter.importVocabulary(from: .wisprFlow, at: root)
-        #expect(vocab.terms == [ImportedTerm(term: "Anthropic", mishearings: ["an tropic", "anthropick"])])
+        #expect(vocab.terms == [ImportedTerm(term: "Anthropic", mishearings: ["an tropic", "anthropick", "an-tropic", "anthropik"])])
         #expect(vocab.replacements == [Correction(heard: "my email", replacement: "hello@example.com")])
 
         let history = try CompetitorMigrationImporter.importHistory(from: .wisprFlow, at: root)
@@ -176,10 +184,23 @@ struct CompetitorMigrationTests {
         #expect(typelessHistory.records.count == 1)
         #expect(typelessHistory.records[0].output == "Check the pull request.")
 
-        // Aqua Voice & Willow Voice JSON history/vocab fixtures.
+        // Aqua Voice SQLite table with ONLY formatted_text (no raw or edited columns) + JSON fixture.
+        let aquaDB = root.appending(path: "aqua.sqlite")
+        try createSQLiteDB(at: aquaDB, statements: [
+            "CREATE TABLE dictations (id TEXT, formatted_text TEXT, timestamp INTEGER);",
+            "INSERT INTO dictations VALUES ('aq-sql-1', 'Formatted only entry.', 1765001000);",
+        ])
+        let aquaSQLHistory = try CompetitorMigrationImporter.importHistory(from: .aquaVoice, at: aquaDB)
+        #expect(aquaSQLHistory.records.count == 1)
+        #expect(aquaSQLHistory.records[0].transcript == "Formatted only entry.")
+
         let aquaFile = root.appending(path: "aqua-history.json")
         try Data(#"{"history":[{"id":"aq-1","transcript":"aqua test","output":"Aqua test.","timestamp":1765000000}]}"#.utf8)
             .write(to: aquaFile)
+        // Exact-boundary JSON read succeeds at byte count == maximumBytes and rejects byte count > maximumBytes.
+        let exactBytes = try Data(contentsOf: aquaFile).count
+        #expect(CompetitorMigrationImporter.readBoundedJSON(from: aquaFile, maximumBytes: exactBytes) != nil)
+        #expect(CompetitorMigrationImporter.readBoundedJSON(from: aquaFile, maximumBytes: exactBytes - 1) == nil)
         let aquaHistory = try CompetitorMigrationImporter.importHistory(from: .aquaVoice, at: aquaFile)
         #expect(aquaHistory.records.count == 1)
         #expect(aquaHistory.records[0].output == "Aqua test.")
@@ -188,8 +209,13 @@ struct CompetitorMigrationTests {
         try FileManager.default.createDirectory(at: willowDir, withIntermediateDirectories: true)
         try Data(#"{"dictionary":[{"word":"GraphQL","aliases":["graph cue el"]}]}"#.utf8)
             .write(to: willowDir.appending(path: "dictionary.json"))
+        try Data(#"[{"id":"wl-1","transcript":"willow hello","output":"Willow hello.","timestamp":1765002000}]"#.utf8)
+            .write(to: willowDir.appending(path: "history.json"))
         let willowVocab = try CompetitorMigrationImporter.importVocabulary(from: .willowVoice, at: willowDir)
         #expect(willowVocab.terms == [ImportedTerm(term: "GraphQL", mishearings: ["graph cue el"])])
+        let willowHistory = try CompetitorMigrationImporter.importHistory(from: .willowVoice, at: willowDir)
+        #expect(willowHistory.records.count == 1)
+        #expect(willowHistory.records[0].output == "Willow hello.")
 
         // HistoryStore.importRecords respects persistence-off (memory-only) and deduplicates on re-import.
         let storeDir = try makeTemporaryDirectory(prefix: "SyrupHistStore")

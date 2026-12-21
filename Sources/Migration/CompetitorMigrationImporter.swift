@@ -454,7 +454,7 @@ enum CompetitorMigrationImporter {
             return
         }
         var metaInspected = 0
-        for folder in folders.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) {
+        for folder in folders.sorted(using: KeyPathComparator(\.lastPathComponent, order: .reverse)) {
             guard metaInspected < maximumRecordingMetaFiles else { break }
             guard (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
                 continue
@@ -668,7 +668,7 @@ enum CompetitorMigrationImporter {
 
     // MARK: - Helpers
 
-    private static func readBoundedJSON(from url: URL, maximumBytes: Int) -> Any? {
+    static func readBoundedJSON(from url: URL, maximumBytes: Int) -> Any? {
         guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
               values.isRegularFile == true,
               (values.fileSize ?? 0) <= maximumBytes

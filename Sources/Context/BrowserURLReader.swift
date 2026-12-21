@@ -63,10 +63,9 @@ enum BrowserURLReader {
             }
 
             guard current.depth < maximumTraversalDepth else { continue }
-            for child in childElements(of: current.element, copyAttribute: copyAttribute) {
-                if queue.count >= maximumVisitedElements {
-                    break
-                }
+            let remainingCapacity = maximumVisitedElements - queue.count
+            guard remainingCapacity > 0 else { continue }
+            for child in childElements(of: current.element, copyAttribute: copyAttribute).prefix(remainingCapacity) {
                 queue.append((child, current.depth + 1, isToolbar))
             }
         }

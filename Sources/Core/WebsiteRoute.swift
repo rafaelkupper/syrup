@@ -11,23 +11,15 @@ enum WebsiteRoutePattern {
         let path: String
     }
 
-    private struct MatchRank: Comparable {
+    struct MatchRank: Comparable {
         let pathLength: Int
         let hostLength: Int
         let isExactHost: Bool
         let pattern: String
 
         static func < (lhs: MatchRank, rhs: MatchRank) -> Bool {
-            if lhs.pathLength != rhs.pathLength {
-                return lhs.pathLength < rhs.pathLength
-            }
-            if lhs.hostLength != rhs.hostLength {
-                return lhs.hostLength < rhs.hostLength
-            }
-            if lhs.isExactHost != rhs.isExactHost {
-                return lhs.isExactHost == false && rhs.isExactHost == true
-            }
-            return lhs.pattern > rhs.pattern
+            (lhs.pathLength, lhs.hostLength, lhs.isExactHost ? 1 : 0, rhs.pattern)
+                < (rhs.pathLength, rhs.hostLength, rhs.isExactHost ? 1 : 0, lhs.pattern)
         }
     }
 
