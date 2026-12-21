@@ -102,6 +102,10 @@ struct WorkflowBindings {
         Binding { workflow.includeSelectionContext } set: { isOn in update { $0.includeSelectionContext = isOn } }
     }
 
+    var backgroundAudio: Binding<BackgroundAudioMode?> {
+        Binding { workflow.backgroundAudio } set: { mode in update { $0.backgroundAudio = mode } }
+    }
+
     var dictationLocale: Binding<String> {
         Binding {
             workflow.dictationLocaleID

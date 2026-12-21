@@ -134,6 +134,22 @@ struct WorkflowEditorView: View {
                         Text("So you can say “reply to this”. It goes to this workflow's AI provider.")
                     }
                 }
+
+                LabeledContent {
+                    Picker("Other audio", selection: bindings.backgroundAudio) {
+                        Text(BackgroundAudioCopy.defaultTitle(global: settings.backgroundAudioMode))
+                            .tag(BackgroundAudioMode?.none)
+                        Divider()
+                        ForEach(BackgroundAudioMode.allCases) { mode in
+                            Text(mode.displayName).tag(Optional(mode))
+                        }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                } label: {
+                    Text("Other audio")
+                    Text(BackgroundAudioCopy.workflowCaption)
+                }
             case .selection:
                 LabeledContent {
                     EmptyView()

@@ -1211,7 +1211,7 @@ final class AppState {
         run.releaseTailDeadline?.cancel()
         run.resumeStopWaiter()
         run.endActivity()
-        if run.lowersOtherAudio {
+        if run.changesOtherAudio {
             outputVolume.restore()
         }
         activeRun = nil

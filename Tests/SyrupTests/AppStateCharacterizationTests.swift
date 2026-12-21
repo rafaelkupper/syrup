@@ -355,7 +355,7 @@ struct OutputVolumeCharacterizationTests {
         let volume = VolumeControllerFake(channels: Self.original)
         defer { volume.cleanUp() }
         let settings = makeTestSettings()
-        settings.lowerOtherAudioWhileRecording = true
+        settings.backgroundAudioMode = .lower
         let transcriber = FakeTranscriber(.suspended)
         let state = characterizedState(settings: settings, transcriber: transcriber, outputDucker: volume.makeDucker())
         state.triggerPressed()
@@ -387,7 +387,7 @@ struct OutputVolumeCharacterizationTests {
         let volume = VolumeControllerFake(channels: Self.original, holdsFirstWrite: true)
         defer { volume.cleanUp() }
         let settings = makeTestSettings()
-        settings.lowerOtherAudioWhileRecording = true
+        settings.backgroundAudioMode = .lower
         let recorder = FakeRecorder()
         let state = characterizedState(settings: settings, recorder: recorder, transcriber: FakeTranscriber(.suspended),
                               outputDucker: volume.makeDucker())

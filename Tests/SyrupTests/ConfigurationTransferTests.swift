@@ -88,7 +88,7 @@ struct ConfigurationTransferTests {
         source.maximumRecordingDurationSeconds = 300
         source.avoidBluetoothMicrophone = false
         source.dictateWithFnKey = true
-        source.lowerOtherAudioWhileRecording = true
+        source.backgroundAudioMode = .lower
         source.preferFastTranscription = true
         source.showRecordingCue = false
         source.showLiveTranscript = false

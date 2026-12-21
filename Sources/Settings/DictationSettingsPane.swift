@@ -235,11 +235,17 @@ struct DictationSettingsPane: View {
     private var whileSpeakingSection: some View {
         Section("While you speak") {
             LabeledContent {
-                Toggle("Lower other audio", isOn: $settings.lowerOtherAudioWhileRecording)
-                    .labelsHidden()
+                Picker("Other audio", selection: $settings.backgroundAudioMode) {
+                    ForEach(BackgroundAudioMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
             } label: {
-                Text("Lower other audio")
-                Text("Turns the Mac down to 30%, then restores it")
+                Text("Other audio")
+                Text(BackgroundAudioCopy.caption(settings.backgroundAudioMode))
             }
 
             LabeledContent {

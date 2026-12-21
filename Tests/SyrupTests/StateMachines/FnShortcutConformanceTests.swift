@@ -257,7 +257,7 @@ final class FnShortcutHarness {
         settings.autoPasteEnabled = false
         settings.streamingDeliveryEnabled = false
         settings.transformsOnPause = false
-        settings.lowerOtherAudioWhileRecording = false
+        settings.backgroundAudioMode = .keepPlaying
         settings.showRecordingCue = true
         settings.interactiveRecordingCue = true
         self.settings = settings

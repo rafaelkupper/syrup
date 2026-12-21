@@ -43,7 +43,7 @@ extension AppState {
             try await deliverTranscript(transcript, configuration: configuration, run: run, work: work)
             work.transformer = nil
             recordUsage(rawTranscript: transcript.raw, transcript: transcript.text, configuration: configuration, run: run)
-            if run.lowersOtherAudio, let pendingVolumeChange = outputVolume.pending {
+            if run.changesOtherAudio, let pendingVolumeChange = outputVolume.pending {
                 _ = try? await withOperationTimeout(.seconds(1), error: CancellationError()) {
                     await pendingVolumeChange.value
                 }
@@ -90,9 +90,7 @@ extension AppState {
             throw CancellationError()
         }
         metrics.end(.hotkeyToRecordingStarted, runID: runID)
-        if run.lowersOtherAudio {
-            outputVolume.lower()
-        }
+        outputVolume.begin(run.backgroundAudio)
         try Task.checkCancellation()
         playStartCueIfEnabled(for: run)
         return audio
@@ -233,7 +231,7 @@ extension AppState {
         try await audioRecorder.finish()
         guard isCurrentRun(runID) else { throw CancellationError() }
         metrics.end(.releaseToRecorderStopped, runID: runID)
-        if run.lowersOtherAudio {
+        if run.changesOtherAudio {
             outputVolume.restore()
         }
         if run.failure == nil, !Task.isCancelled,

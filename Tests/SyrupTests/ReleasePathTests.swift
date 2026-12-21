@@ -494,7 +494,7 @@ struct OutputDuckingTests {
         await fixture.startSpeaking()
         await waitUntil { volume.writes == [Self.lowered] }
 
-        settings.lowerOtherAudioWhileRecording = false
+        settings.backgroundAudioMode = .keepPlaying
         fixture.release()
         fixture.recorder.yield(dBFS: silence)
 
@@ -544,7 +544,7 @@ struct OutputDuckingTests {
 
     private static func loweringSettings() -> AppSettings {
         let settings = makeRecordingSettings()
-        settings.lowerOtherAudioWhileRecording = true
+        settings.backgroundAudioMode = .lower
         return settings
     }
 }

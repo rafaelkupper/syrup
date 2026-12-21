@@ -174,10 +174,7 @@ final class AppSettings {
             userDefaults.set(backgroundAudioMode != .keepPlaying, forKey: Self.lowerOtherAudioWhileRecordingKey)
         }
     }
-    var lowerOtherAudioWhileRecording: Bool {
-        get { backgroundAudioMode != .keepPlaying }
-        set { backgroundAudioMode = newValue ? .lower : .keepPlaying }
-    }
+    var lowerOtherAudioWhileRecording: Bool { backgroundAudioMode != .keepPlaying }
     var autoPasteEnabled: Bool {
         didSet {
             userDefaults.set(autoPasteEnabled, forKey: Self.autoPasteEnabledKey)

@@ -212,6 +212,7 @@ extension AppState {
     ) -> AppState {
         let transcriberAssetManager = TranscriberAssetManager()
         let keychainStore = KeychainStore()
+        let audioHardware = SystemAudioHardware()
         return AppState(
             settings: settings,
             transcriberAssetManager: transcriberAssetManager,
@@ -236,7 +237,11 @@ extension AppState {
             recordingCue: RecordingCueController(),
             workflowSwitcher: WorkflowSwitcherController(),
             automation: .shared,
-            outputDucker: OutputDucker(),
+            outputDucker: OutputDucker(
+                controller: CoreAudioOutputVolumeController(),
+                muteController: CoreAudioOutputMuteController(hardware: audioHardware),
+                userDefaults: .standard
+            ),
             frontmostApplication: { includeBundleID in
                 let app = NSWorkspace.shared.frontmostApplication
                 return (includeBundleID ? app?.bundleIdentifier : nil, app?.processIdentifier)

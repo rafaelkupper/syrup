@@ -115,7 +115,7 @@ struct AppSettingsTests {
         settings.codexPath = "/example/bin/codex"
         settings.codexModel = "gpt-5.4-mini"
         settings.playSounds = false
-        settings.lowerOtherAudioWhileRecording = true
+        settings.backgroundAudioMode = .lower
         settings.autoPasteEnabled = true
         settings.markClipboardTransient = true
         settings.streamingDeliveryEnabled = true

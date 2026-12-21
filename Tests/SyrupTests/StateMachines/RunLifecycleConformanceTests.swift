@@ -167,7 +167,7 @@ final class RunLifecycleHarness {
         settings.matchesSentenceAtCaret = false
         settings.pinDeliveryTarget = false
         settings.transformsOnPause = false
-        settings.lowerOtherAudioWhileRecording = false
+        settings.backgroundAudioMode = .keepPlaying
         settings.playSounds = true
         settings.showRecordingCue = true
         settings.interactiveRecordingCue = true

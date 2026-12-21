@@ -27,7 +27,7 @@ final class OutputVolumeChain {
         enqueue { try await $0.restoreAfterCrash() }
     }
 
-    private func enqueue(_ change: @escaping @Sendable (OutputDucker) async throws -> Void) {
+    func enqueue(_ change: @escaping @Sendable (OutputDucker) async throws -> Void) {
         guard let ducker else { return }
         let previous = pending
         pending = Task {

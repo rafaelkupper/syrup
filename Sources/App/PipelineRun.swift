@@ -57,7 +57,8 @@ final class PipelineRun {
     let matchesSentenceAtCaret: Bool
     let protectedTerms: [String]
     let pinsDeliveryTarget: Bool
-    let lowersOtherAudio: Bool
+    let backgroundAudio: BackgroundAudioMode
+    var changesOtherAudio: Bool { backgroundAudio != .keepPlaying }
     /// Opt-ins frozen at the trigger, so turning one on mid-run never applies to that run. Turning one
     /// off mid-run still wins: the run checks the live setting again before it keeps anything.
     let keepsUsageStats: Bool
@@ -133,7 +134,7 @@ final class PipelineRun {
         matchesSentenceAtCaret = settings.matchesSentenceAtCaret && holdsPaste == false
         protectedTerms = settings.glossaryList.terms.map(\.term)
         pinsDeliveryTarget = settings.pinDeliveryTarget
-        lowersOtherAudio = settings.lowerOtherAudioWhileRecording
+        backgroundAudio = isVoiceInput ? (configuration.backgroundAudio ?? settings.backgroundAudioMode) : .keepPlaying
         keepsUsageStats = settings.keepsUsageStats
         self.startedByDeepLink = startedByDeepLink
         self.forcesMemoryOnlyHistory = forcesMemoryOnlyHistory
