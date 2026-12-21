@@ -59,8 +59,7 @@ enum InputResolution {
                     $0.id == AudioInputDevice.builtInMicrophoneID && $0.channelCount > 0 && lidClosed == false
                 }
                 let alternative = allowed.first {
-                    $0.isRealInput && !$0.isBluetooth
-                        && (lidClosed == false || $0.id != AudioInputDevice.builtInMicrophoneID)
+                    $0.isRealInput && !$0.isBluetooth && $0.id != AudioInputDevice.builtInMicrophoneID
                 }
                 selectedUID = builtIn?.id ?? alternative?.id ?? defaultUID
             }
@@ -90,12 +89,10 @@ enum InputResolution {
             $0.id == AudioInputDevice.builtInMicrophoneID && $0.channelCount > 0 && lidClosed == false
         }
         let realNonBluetooth = allowed.first {
-            $0.isRealInput && !$0.isBluetooth
-                && (lidClosed == false || $0.id != AudioInputDevice.builtInMicrophoneID)
+            $0.isRealInput && !$0.isBluetooth && $0.id != AudioInputDevice.builtInMicrophoneID
         }
         let anyInput = allowed.first {
-            $0.channelCount > 0
-                && (lidClosed == false || $0.id != AudioInputDevice.builtInMicrophoneID)
+            $0.channelCount > 0 && $0.id != AudioInputDevice.builtInMicrophoneID
         }
         return builtIn?.id ?? realNonBluetooth?.id ?? anyInput?.id
     }

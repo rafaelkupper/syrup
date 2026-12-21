@@ -308,6 +308,7 @@ struct MicrophonePriorityResolutionTests {
         Row(37, devices: [builtInZero, V, H, U, W], excluded: ["U"], default: "U", expected: .device("W")),
         Row(38, devices: [zeroChannel, B, H, U], excluded: ["U"], default: "U", lid: .closed, expected: .device("H")),
         Row(39, devices: [B, U], starred: [B.id], default: "U", lid: .open, expected: .device(B.id)),
+        Row(40, devices: [B], excluded: ["U"], default: "U", lid: .closed, expected: .throwsOnlyExcluded),
     ]
 
     @Test(arguments: rows)
@@ -349,5 +350,15 @@ struct MicrophonePriorityResolutionTests {
                 )
             }
         }
+    }
+
+    @Test func resolveDefaultsToAvoidingBluetooth() throws {
+        let resolved = try InputResolution.resolve(
+            devices: [Self.B, Self.H],
+            savedUID: "",
+            defaultUID: Self.H.id,
+            lidState: .open
+        )
+        #expect(resolved == Self.B.id)
     }
 }
