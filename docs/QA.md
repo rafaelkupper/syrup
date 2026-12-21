@@ -481,3 +481,21 @@ Automated evidence is in `docs/verification/2026-11-01-workflows.md`. These manu
   - Test closed-clamshell dictation with a starred external microphone, verify Menu Bar and Settings stay synchronized across hot-plug events, and navigate the Microphones list with VoiceOver to verify priority, connection status, and per-device button labels.
 - **Portable configuration compatibility (K1 schema 3):**
   - Export configuration with global **Keep playing** / **Lower** and no workflow audio overrides (confirm schema 1 or 2, clean import into older builds), then export with global **Mute** or a workflow audio override (confirm schema 3, 33 preference keys, refused as newer version by older builds, and clean round-trip on this build). Confirm `raiseMicrophoneVolumeWhileRecording` and `microphonePreferencesV1` (and hardware UIDs) never appear in exported JSON.
+
+## Few-shot examples, prompt inspection, and category routing (C5, C7, D3)
+
+- **Structured few-shot examples on custom workflows (C5):**
+  - In **Workflows**, select or create a **Custom instruction** workflow and confirm the **Examples** section appears beneath **Output** (and is hidden on Translate, Polish, and Transcribe workflows).
+  - Add several **Spoken input** / **Expected output** pairs plus one incomplete draft (only one field filled), confirm the incomplete-rows caption appears, duplicate the workflow (confirm examples copy over), and run a dictation: confirm the model follows the valid examples while skipping the incomplete row, and verify zero example text appears in Console logs.
+  - Add up to 20 examples and confirm **Add Example** disables at the cap; switch the workflow action to **Translate** or **Polish** and confirm examples clear cleanly.
+  - Trigger a provider failure on a custom workflow with examples, edit your glossary, and **Retry**: confirm the retried prompt includes both the saved examples and the updated glossary.
+- **Inspect & copy composed prompt in History detail (C7):**
+  - Complete Translate, Polish, Custom (with examples), Revision, Voice + selected text, Selected text, Transcribe-only, and failed AI runs, then expand each row in **History** and **Home > Recent**.
+  - Confirm **Prompt sent** appears collapsed by default on every AI-transformed row (including failures) and is absent on Transcribe-only rows. Expand it and confirm selectable monospaced text matches the exact composed prompt, click **Copy prompt** (and right-click **Copy Prompt**), and verify the prompt lands on the clipboard without pasting or appending a history entry.
+  - On Voice + selected text and Selected text rows, confirm **Prompt sent** displays `"Captured selection context was omitted and is never saved."` and neither the UI nor `Application Support/Syrup/History/history.json` (with Persist history on) contains the highlighted selection text.
+- **App-category automatic workflow routing (D3):**
+  - In **Workflows > When it runs**, toggle **Mail**, **Messaging**, **Coding**, **Terminal**, **Browsers**, and **Notes & Docs** across workflows with Accessibility/Input Monitoring off (verifying zero new macOS permission prompts). Confirm routed categories appear as compact badges in the Workflows sidebar, and confirm a category routed to another workflow shows `"Currently routed to <Workflow> — turning on moves it here"` and reassigns cleanly when toggled on.
+  - Route **Coding** to Workflow A and add Xcode (`com.apple.dt.Xcode`) as an individual app on Workflow B: dictate in Xcode (confirm Workflow B runs), in VS Code or Cursor (confirm Workflow A runs), and in an unmatched app (confirm the active default workflow runs). Open the **Workflow Switcher HUD** while in a category-routed app and confirm the route note names the category-routed workflow.
+  - Delete a workflow with routed categories and confirm the confirmation mentions apps and categories and its category routes clear cleanly.
+- **Portable configuration compatibility (K1 schema 4):**
+  - Export with empty examples and empty category routing (confirm schema 1, 2, or 3 with no `examples` or `categoryRouting` keys in JSON). Add custom workflow examples or a category route, export again, confirm `"schemaVersion": 4`, and import onto a fresh settings store to verify full round-trip persistence.
