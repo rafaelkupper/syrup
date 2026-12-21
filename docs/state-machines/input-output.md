@@ -20,7 +20,8 @@ Checked against the source on 2026-11-14, branch `state-machines` at `c339c8b`; 
 | [Bounded audio handoff](#bounded-audio-handoff) | `AudioBufferStream` | Implicit | Medium | Not formally validated |
 | [Audio fan-out](#audio-fan-out) | `AudioFanOut` | Implicit | Medium | Not formally validated |
 | [Level tap](#level-tap) | `AudioLevelTap` | Implicit | Medium | Not formally validated |
-| [Output ducking and the restore record](#output-ducking-and-the-restore-record) | `OutputDucker` | Implicit | High | Not formally validated |
+| [Output ducking, muting, and the restore records](#output-ducking-muting-and-the-restore-records) | `OutputDucker`, `LevelRestoreRecord` | Implicit | High | Unit-tested against fakes |
+| [Input volume raising and the restore record](#input-volume-raising-and-the-restore-record) | `InputVolumeBooster`, `LevelRestoreRecord` | Implicit | High | Unit-tested against fakes |
 | [Recording cue panel](#recording-cue-panel) | `RecordingCueController`, `RecordingCueModel`, `RecordingCueControls`, `FirstMouseButton` | Mixed | Medium | Policy model-checked in `RunLifecycleModel`; panel tested offscreen |
 | [Workflow switcher HUD](#workflow-switcher-hud) | `WorkflowSwitcherController`, `WorkflowSwitcherState`, `AppState+WorkflowSwitcher` | Mixed | Medium | Unit and offscreen panel tests |
 | [Cue typewriter task](#cue-typewriter-task) | `RecordingCueController` | Implicit | Low | Not formally validated |
@@ -615,32 +616,40 @@ Open questions:
 
 - No test cancels the tap's output and checks that the producer stops reading its source.
 
-### Output ducking and the restore record
+### Output ducking, muting, and the restore records
 
-`OutputDucker` lowers the default output device to 30 percent of each channel while recording, and puts it back. Before touching the volume it saves the original and lowered levels under `outputVolumeRestore` and synchronizes UserDefaults, so a crash at any point leaves a record the next launch restores. Restoring touches only channels still within 0.015 of the lowered level, so a change the person made meanwhile wins.
+`OutputDucker` either lowers the default output device to 30 percent of each channel (`lower()`) or mutes it (`mute()`) while recording, and puts it back. Before touching the hardware it saves and synchronizes either `outputVolumeRestore` (via `LevelRestoreRecord` with `changedKey: "lowered"`, used by `lower()` and by `mute()`'s volume-0 fallback when no settable mute control exists) or `outputMuteRestore` (`{deviceUID, elements}`, used when native `kAudioDevicePropertyMute` is settable). At most one output restore record exists at a time: both `lower()` and `mute()` guard on both keys, and already-muted devices are zero-write no-ops. Restoring touches only channels still within `0.015` of the lowered level, or recorded elements that are still muted, so a change the person made meanwhile wins.
 
-State: the saved record under [`restoreKey`](../../Sources/Audio/OutputDucker.swift#L21) (device UID, original, and lowered levels), written by [`save`](../../Sources/Audio/OutputDucker.swift#L74) and read and validated by [`restoreRecord()`](../../Sources/Audio/OutputDucker.swift#L86); the tolerance [`unchangedLevelTolerance`](../../Sources/Audio/OutputDucker.swift#L23); and the device volumes themselves. There is no in-memory flag. The caller's ordering is in [run-pipeline.md](run-pipeline.md#output-volume).
+State: the saved records under [`restoreKey`](../../Sources/Audio/OutputDucker.swift#L21) (`outputVolumeRestore`) and [`muteRestoreKey`](../../Sources/Audio/OutputDucker.swift#L22) (`outputMuteRestore`), parsed via `LevelRestoreRecord` and `muteRestoreRecord()`; the tolerance [`unchangedLevelTolerance`](../../Sources/Audio/OutputDucker.swift#L25); and the device volumes/mute flags themselves. There is no in-memory flag. The caller's ordering is in [run-pipeline.md](run-pipeline.md#output-volume-and-mute).
 
 ```mermaid
 stateDiagram-v2
     state "No restore record" as NoRecord
-    state "Record saved, volume untouched" as Saved
-    state "Lowered" as Lowered
+    state "Volume record saved" as SavedVolume
+    state "Mute record saved" as SavedMute
+    state "Lowered or volume-0 muted" as Lowered
+    state "Natively muted" as Muted
     state "Record kept after a failed restore" as Pending
     state RestoreChoice <<choice>>
     [*] --> NoRecord
-    NoRecord --> NoRecord: lower without a settable default output / no-op
-    NoRecord --> NoRecord: lower, synchronize fails / remove the record, throw
-    NoRecord --> Saved: lower / save original and lowered levels, synchronize
-    Saved --> Lowered: every channel write succeeds
-    Saved --> RestoreChoice: a channel write fails / restore what was written, rethrow
-    Saved --> RestoreChoice: crash before or during the writes, next launch
-    Lowered --> Lowered: lower again / no-op, the original is kept
-    Lowered --> RestoreChoice: restore, or the next launch after a crash
-    Pending --> Pending: lower / no-op, the original is kept
-    Pending --> RestoreChoice: restore, or the next launch
+    NoRecord --> NoRecord: lower or mute without settable control, or already muted / no-op
+    NoRecord --> NoRecord: synchronize fails / remove the record, throw
+    NoRecord --> SavedVolume: lower, or mute without settable mute control / save outputVolumeRestore, synchronize
+    NoRecord --> SavedMute: mute with settable mute control / save outputMuteRestore, synchronize
+    SavedVolume --> Lowered: every channel write succeeds
+    SavedMute --> Muted: every mute element write succeeds
+    SavedVolume --> RestoreChoice: a channel write fails / restore what was written, rethrow
+    SavedMute --> RestoreChoice: a mute write fails / restore what was written, rethrow
+    SavedVolume --> RestoreChoice: crash before or during writes, next launch
+    SavedMute --> RestoreChoice: crash before or during writes, next launch
+    Lowered --> Lowered: lower or mute again / no-op, original kept
+    Muted --> Muted: lower or mute again / no-op, original kept
+    Lowered --> RestoreChoice: restore, or next launch after crash
+    Muted --> RestoreChoice: restore, or next launch after crash
+    Pending --> Pending: lower or mute / no-op, original kept
+    Pending --> RestoreChoice: restore, or next launch
     RestoreChoice --> NoRecord: recorded device gone / remove the record
-    RestoreChoice --> NoRecord: restore channels within 0.015 of the lowered level, keep the rest / remove the record
+    RestoreChoice --> NoRecord: restore unchanged channels or still-muted elements / remove the record
     RestoreChoice --> Pending: read or write fails / keep the record
     note right of Pending
         A record that fails validation when read
@@ -650,20 +659,53 @@ stateDiagram-v2
 
 Invariants:
 
-- The original is saved and synchronized before any write. Enforced: `save` throws when synchronizing fails, and `lower` writes only after it ([L41-43](../../Sources/Audio/OutputDucker.swift#L41), [L80-83](../../Sources/Audio/OutputDucker.swift#L80)).
-- A second lower never overwrites the saved original. Enforced: `lower` returns while a valid record exists ([L36](../../Sources/Audio/OutputDucker.swift#L36)).
-- Restore addresses the recorded device, not today's default. Enforced ([L52](../../Sources/Audio/OutputDucker.swift#L52), [L58](../../Sources/Audio/OutputDucker.swift#L58)).
-- A change the person made survives restore, per channel. Enforced by the tolerance ([L53-56](../../Sources/Audio/OutputDucker.swift#L53)). A change back to within 0.015 of the lowered level cannot be told apart and is restored, by design.
-- The record goes only after a restore that did not throw, or when the device is gone. Enforced ([L51-62](../../Sources/Audio/OutputDucker.swift#L51)). The removal's synchronize result is ignored; a removal lost in a crash causes a second restore that finds the original levels and changes nothing.
-- A corrupt record is deleted when read. Enforced ([L86-108](../../Sources/Audio/OutputDucker.swift#L86)).
-- One writer for the key. Assumed: actor isolation covers one `OutputDucker`, and production makes one, used through `OutputVolumeChain`.
+- The original is saved and synchronized before any write. Enforced: `save` and `saveMute` throw when synchronizing fails, and writes run only after.
+- At most one output restore record exists, and a second `lower` or `mute` never overwrites the saved original. Enforced by checking both keys on entry.
+- An already-muted device is never touched and never unmuted by Syrup. Enforced: `mute()` writes nothing when all settable elements are already muted.
+- Restore addresses the recorded device, not today's default.
+- A change the person made survives restore, per channel (tolerance `0.015`) or per mute element (still muted).
+- The record goes only after a restore that did not throw, or when the device is gone. A corrupt record is deleted when read.
+- One writer for the keys. Assumed: actor isolation covers one `OutputDucker`, used through `OutputVolumeChain`.
 
-Tests: `OutputDuckerTests`: `loweringTwiceRestoresOriginalLevelsExactly`, `restoreWithoutLoweringDoesNothing`, `userChangesSurviveRestore`, `restoresWhenTheDeviceRoundsTheLoweredLevel`, `theSmallestKeyboardVolumeStepCountsAsAUserChange`, `aChangedChannelIsPreservedWhileOtherChannelRestores`, `devicesWithoutSettableVolumeAreSilentNoOps`, `crashRecoveryRestoresRecordedDeviceDespiteDefaultChangeAndRunsOnce`, `crashRecoveryPreservesUserVolumeChange`, `missingRecordedDeviceClearsRecoveryRecord`, `savesOriginalAndLoweredValuesBeforeTouchingVolume`, `virtualMainVolumeAndZeroVolumeRestore`, `partiallyFailedLowerRestoresChangedChannel`, `recoveryAfterCrashBeforeLoweringLeavesOriginalVolumeAlone`, `failedRestoreRetainsRecordForRecovery`; `OutputVolumeCharacterizationTests.crashRecoveryRestoresThroughTheChainThatPendingWorkAwaits`, `OutputVolumeCharacterizationTests.quittingWaitsForACancelledRunsVolumeRestore`. All use a fake controller; none mutates a real device.
+Tests: `OutputDuckerTests`, `OutputDuckerMuteTests`, `LevelRestoreRecordTests`, `DeviceControlTests`, `BackgroundAudioRunTests`, `OutputDuckingTests`, `OutputVolumeCharacterizationTests`. All use fake controllers; none mutates a real device.
 
-Open questions:
+### Input volume raising and the restore record
 
-- This is the best next candidate for a model: a crash action after each channel write would check that every crash state leads back to the original levels or keeps the person's change, which AGENTS.md's restore rule asks for.
-- While a record is kept after a failed restore, later runs do not lower the volume until a restore succeeds. That protects the original; whether a notice is wanted is a product question.
+`InputVolumeBooster` raises channels `< 1.0` on the resolved active recording microphone (`kAudioDevicePropertyScopeInput`) to `1.0` when `raiseMicrophoneVolumeWhileRecording` is enabled, and restores them afterward. Before writing it saves and synchronizes `inputVolumeRestore` via `LevelRestoreRecord(changedKey: "raised")`. Already-full (`>= 1.0`) and non-settable microphones are zero-write no-ops. Restore puts original levels back per channel only while `abs(current - 1.0) < 1.0 / 64.0` (`0.015625`, exact IEEE-754 power of two), so a single keyboard/slider step made mid-recording wins.
+
+State: the saved record under [`restoreKey`](../../Sources/Audio/InputVolumeBooster.swift#L4) (`inputVolumeRestore`), the tolerance [`unchangedLevelTolerance`](../../Sources/Audio/InputVolumeBooster.swift#L8) (`1.0 / 64.0`), and the device's input channel volumes. There is no in-memory flag. Ordered by `InputVolumeChain`.
+
+```mermaid
+stateDiagram-v2
+    state "No restore record" as NoRecord
+    state "Record saved, volume untouched" as Saved
+    state "Raised to 1.0" as Raised
+    state "Record kept after a failed restore" as Pending
+    state RestoreChoice <<choice>>
+    [*] --> NoRecord
+    NoRecord --> NoRecord: raise on non-settable device or all channels >= 1.0 / no-op
+    NoRecord --> NoRecord: raise, synchronize fails / remove record, throw
+    NoRecord --> Saved: raise / save original and raised channels, synchronize
+    Saved --> Raised: every channel write succeeds
+    Saved --> RestoreChoice: a channel write fails / restore what was written, rethrow
+    Saved --> RestoreChoice: crash before or during writes, next launch
+    Raised --> Raised: raise again / no-op, original kept
+    Raised --> RestoreChoice: restore, or next launch after crash
+    Pending --> Pending: raise / no-op, original kept
+    Pending --> RestoreChoice: restore, or next launch
+    RestoreChoice --> NoRecord: recorded device gone / remove record
+    RestoreChoice --> NoRecord: restore channels within 1/64 of 1.0, keep the rest / remove record
+    RestoreChoice --> Pending: read or write fails / keep record
+```
+
+Invariants:
+
+- The original is saved and synchronized before any write; a failed write restores partial changes and rethrows.
+- A second raise never overwrites the saved original; already-full and non-settable devices produce zero writes and no record.
+- Restore addresses the recorded device UID and preserves mid-recording user edits at or beyond `1/64` (`0.015625`).
+- Recording start and delivery never wait on `InputVolumeChain`; `AppState.prepareForTermination()` and `restoreOutputVolumeAfterCrash()` ensure restore completes on quit or next launch.
+
+Tests: `InputVolumeBoosterTests`, `MicrophoneVolumeRunTests`, `DeviceControlTests`, `OwnerBoundaryContractTests.inputVolumeFailuresLogTheirCode`. All use fake controllers and `FakeAudioHardware`; `SystemAudioHardware` is constructed only in `SyrupApp.swift`.
 
 ## Recording cue
 
@@ -955,8 +997,8 @@ The inventory's one suspicion, turning the Fn option off during an ordinary Fn h
 | --- | --- | --- |
 | Typing step planner | locals of [`TypingStep.plan`](../../Sources/Paste/StreamingTypist.swift#L10) | Splits text into chunks of at most 20 UTF-16 units without splitting a grapheme, and turns each line break into Shift-Return; a single grapheme over the limit goes whole. Tests: `unicodeChunksNeverSplitSurrogatePairsOrGraphemes`, `surrogateAtChunkBoundaryStaysIntact`, `mixedTextUsesExplicitLineBreaks`, `splitCRLFDeltasProduceOneLineBreak`. |
 | Paste gate and strategy | none between calls: [`AutoPaster.paste`](../../Sources/Paste/AutoPaster.swift#L86), [`PasteStrategy.choose`](../../Sources/Paste/PasteStrategy.swift#L8), [`PasteKeyResolver.resolve`](../../Sources/Paste/PasteKeyResolver.swift#L8) | Each paste checks trust, then Secure Event Input, then posts Command with the V key of the current layout; apps on Chromium 155 or 156 get typed text instead. The target check and paste delay live in `DeliveryCoordinator`. Tests: `AutoPasterTests`, `PasteStrategyTests`, `PasteKeyResolverTests`. |
-| Output volume read and write | none between calls: [`CoreAudioOutputVolumeController`](../../Sources/Audio/CoreAudioOutputVolumeController.swift#L5) | Reads the main volume, or each settable channel; writes channels in order and stops at the first failure, leaving earlier channels written, which the ducker's record covers. Tests: `OutputDuckerTests` with a fake controller; nothing touches a real device. |
-| Microphone choice | none between calls: [`InputResolution.resolve`](../../Sources/Audio/InputResolution.swift#L26) | The saved microphone if present, else the system default. With no saved choice and Bluetooth avoidance on, a Bluetooth default gives way to the built-in or another real non-Bluetooth input. With the lid closed, the built-in gives way to another input, or the start fails. Tests: `InputResolutionTests`, the `selectedDeviceResolution` and `recordingFormat` tests in `AudioRecorderTests`. |
+| Output volume/mute and input volume HAL | none between calls: [`CoreAudioOutputVolumeController`](../../Sources/Audio/CoreAudioOutputVolumeController.swift#L5), [`DeviceControl`](../../Sources/Audio/DeviceControl.swift#L29), [`CoreAudioOutputMuteController`](../../Sources/Audio/DeviceControl.swift#L139), [`CoreAudioInputVolumeController`](../../Sources/Audio/DeviceControl.swift#L97) | Reads the main element, or each settable channel element in input/output scope; writes elements in ascending order and stops at the first failure, leaving earlier elements covered by the restore record. Tests: `DeviceControlTests` with `FakeAudioHardware`, `OutputDuckerTests`, `InputVolumeBoosterTests`; nothing touches a real device. |
+| Microphone choice | none between calls: [`InputResolution.resolve`](../../Sources/Audio/InputResolution.swift#L25), [`MicrophonePreferences`](../../Sources/Audio/MicrophonePreferences.swift#L11) | Hard-bans excluded microphones across every path (throwing `.onlyExcludedMicrophonesAvailable` when all connected inputs or usable replacements are excluded). Otherwise: non-excluded connected manual pick → highest-priority connected non-excluded starred mic (honoring starred Bluetooth, skipping closed-lid built-in) → non-excluded system default replacement → Bluetooth avoidance skipping excluded candidates → closed-lid guard preferring starred external mics first. Tests: `InputResolutionTests`, `BluetoothInputResolutionTests`, `MicrophonePriorityResolutionTests`, `MicrophonePreferencesTests`, `AudioRecorderTests`. |
 | Transcript typewriter | [`displayed` and `target`](../../Sources/RecordingCue/TranscriptTypewriter.swift#L8) | Reveals at least two characters per step, and snaps back to the common prefix when recognition rewrites earlier words. Tests: `TranscriptTypewriterTests`. |
 | Cue caption | [`captionText(at:)`](../../Sources/RecordingCue/RecordingCueView.swift#L113), from `RecordingCueModel` | Derived each frame: "esc to cancel" after 5 seconds of recording, "Writing result" during an output preview, else the run's caption. No direct test. |
 | Wave energy | [`RenderState`](../../Sources/RecordingCue/RecordingCueView.swift#L40) | The drawn wave eases toward its target, rising faster than it falls, with frame gaps clamped to 0.1 s. No direct test. |

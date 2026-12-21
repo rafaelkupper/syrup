@@ -14,7 +14,8 @@
 | [Streamed delivery](#streamed-delivery) | `AppState+Delivery`, `PipelineRun.streamingTypist` | Implicit | High | Not formally validated |
 | [Run context at the trigger](#run-context-at-the-trigger) | `AppState.resolveRunContext` | Implicit | Medium | Not formally validated |
 | [Early transformation](#early-transformation) | `PipelineRun`, `AppState+VoiceRun` | Implicit | Medium | Not formally validated |
-| [Output volume](#output-volume) | `OutputVolumeChain`, `OutputDucker` | Implicit | Medium | Characterization tests |
+| [Output volume and mute](#output-volume-and-mute) | `OutputVolumeChain`, `OutputDucker` | Implicit | Medium | Characterization and run tests |
+| [Input volume](#input-volume) | `InputVolumeChain`, `InputVolumeBooster` | Implicit | Medium | Run and booster tests |
 | [Quitting](#quitting) | `AppState.prepareForTermination` | Implicit | Medium | Example tests |
 | Speech warm-up, once-per-launch notices, foreground activity | see [Small machines](#small-machines) | Implicit | Low | Example tests |
 
@@ -270,26 +271,35 @@ stateDiagram-v2
 
 Tests: `PauseTransformationTests`.
 
-## Output volume
+## Output volume and mute
 
-A run that lowers other audio lowers it once the microphone is open and restores it when the recorder finishes, and again on any other ending; the repeated restore is a no-op. All changes run in order on one chain.
+A voice run resolves `PipelineRun.backgroundAudio` (`configuration.backgroundAudio ?? settings.backgroundAudioMode`, gated by `isVoiceInput` so selection/retry/reprocess/automation transforms stay `.keepPlaying`) once at trigger. When `.lower` or `.mute`, `openMicrophone` calls `outputVolume.begin(run.backgroundAudio)` once the microphone is open, and `finishTranscription` and `clearRunTracking` restore it; the repeated restore is a no-op. All changes run in order on one chain (`OutputVolumeChain` + `OutputVolumeChain+BackgroundAudio`).
 
-State: [`OutputVolumeChain.pending`](../../Sources/App/OutputVolumeChain.swift#L12), and the ducker's saved restore record (see [input-output.md](input-output.md)).
+State: [`OutputVolumeChain.pending`](../../Sources/App/OutputVolumeChain.swift#L12), [`PipelineRun.backgroundAudio`](../../Sources/App/PipelineRun.swift#L56), and the ducker's saved restore records (see [input-output.md](input-output.md#output-ducking-muting-and-the-restore-records)).
 
 ```mermaid
 stateDiagram-v2
     [*] --> Normal
-    Normal --> Lowered: a lowering run's microphone opens
-    Lowered --> Normal: the recorder finishes
-    Lowered --> Normal: the run is cancelled, fails, or is superseded
-    Normal --> Normal: crash recovery at launch restores a saved lowering
+    Normal --> Lowered: a lowering voice run's microphone opens
+    Normal --> Muted: a muting voice run's microphone opens
+    Lowered --> Normal: the recorder finishes, cancels, fails, or is superseded
+    Muted --> Normal: the recorder finishes, cancels, fails, or is superseded
+    Normal --> Normal: crash recovery at launch restores a saved lowering or mute
 ```
 
-Tests: `OutputDuckingTests`, `OutputDuckerTests`, `OutputVolumeCharacterizationTests`.
+Tests: `OutputDuckingTests`, `OutputDuckerTests`, `OutputDuckerMuteTests`, `OutputVolumeCharacterizationTests`, `BackgroundAudioRunTests`.
+
+## Input volume
+
+When `PipelineRun.raisesMicrophoneVolume` (`isVoiceInput && settings.raiseMicrophoneVolumeWhileRecording`) is true, `openMicrophone` queues `inputVolume.raise(deviceUID:)` for `audioRecorder.activeInputDeviceUID` asynchronously after capture starts, and `finishTranscription` and `clearRunTracking` restore it. All changes run in order on `InputVolumeChain`, never delaying recording or delivery; `AppState.restoreOutputVolumeAfterCrash()` recovers both output and input state on launch.
+
+State: [`InputVolumeChain.pending`](../../Sources/App/InputVolumeChain.swift#L12), [`PipelineRun.raisesMicrophoneVolume`](../../Sources/App/PipelineRun.swift#L58), and `InputVolumeBooster`'s `inputVolumeRestore` record (see [input-output.md](input-output.md#input-volume-raising-and-the-restore-record)).
+
+Tests: `InputVolumeBoosterTests`, `MicrophoneVolumeRunTests`, `OwnerBoundaryContractTests.inputVolumeFailuresLogTheirCode`.
 
 ## Quitting
 
-Every quit path ends the run, waits up to two seconds for run tasks and the volume restore, then up to two seconds to flush usage stats and history ([`AppState.prepareForTermination`](../../Sources/App/AppState.swift#L363-L379)).
+Every quit path ends the run, waits up to two seconds for run tasks and both the output-volume/mute and input-volume restores (`outputVolume.pending`, `inputVolume.pending`), then up to two seconds to flush usage stats and history ([`AppState.prepareForTermination`](../../Sources/App/AppState.swift#L421)).
 
 ```mermaid
 stateDiagram-v2
