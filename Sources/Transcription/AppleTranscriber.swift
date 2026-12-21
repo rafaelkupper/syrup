@@ -1,7 +1,9 @@
 import AVFoundation
+import CoreMedia
 import Foundation
 import OSLog
 import Speech
+import Synchronization
 
 struct AppleTranscriber: Transcriber {
     private let assetManager: TranscriberAssetManager
@@ -36,6 +38,18 @@ struct AppleTranscriber: Transcriber {
         }
         guard let analyzerFormat else {
             throw TranscriptionError.noCompatibleAudioFormat
+        }
+
+        if request.inputMode == .file {
+            return try await transcribeFile(
+                audio,
+                supportedLocale: supportedLocale,
+                vocabulary: vocabulary,
+                transcriber: transcriber,
+                analyzer: analyzer,
+                analyzerFormat: analyzerFormat,
+                metrics: metrics
+            )
         }
 
         let analyzerInput = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingOldest(AudioBufferStream.capacity))
@@ -95,6 +109,150 @@ struct AppleTranscriber: Transcriber {
             resultsTask.cancel()
             Task { await analyzer.cancelAndFinishNow() }
         }
+    }
+
+    /// Demand-driven file path using `SpeechAnalyzer.analyzeSequence(_:)` + `finalizeAndFinish(through:)`.
+    /// Never allocates a push queue ahead of demand, never invalidates installed locales on source or
+    /// conversion errors, and maps an error-free non-cancelled `nil` `CMTime?` to `""`.
+    private func transcribeFile(
+        _ audio: AudioBufferSequence,
+        supportedLocale: Locale,
+        vocabulary: [String],
+        transcriber: SpeechTranscriber,
+        analyzer: SpeechAnalyzer,
+        analyzerFormat: AVAudioFormat,
+        metrics: AppleTranscriberMetricsRecorder
+    ) async throws -> String {
+        let tracker = FileAnalyzerInputTracker()
+        let inputSequence = FileAnalyzerInputSequence(
+            audio: audio,
+            targetFormat: analyzerFormat,
+            tracker: tracker
+        )
+        let resultsTask = Self.collectResults(
+            from: transcriber,
+            onPartialTranscript: nil
+        )
+
+        do {
+            try await metrics.measure(.prepareAndStart) {
+                if let context = Self.analysisContext(vocabulary: vocabulary) {
+                    try await analyzer.setContext(context)
+                }
+                try await analyzer.prepareToAnalyze(in: analyzerFormat)
+            }
+            try Task.checkCancellation()
+
+            return try await Self.runFileAnalysis(
+                tracker: tracker,
+                resultsTask: resultsTask,
+                analyze: {
+                    try await metrics.measure(.audioConversionFeed) {
+                        try await analyzer.analyzeSequence(inputSequence)
+                    }
+                },
+                finalizeThrough: { lastTime in
+                    try await metrics.measure(.finalization) {
+                        try await withOperationTimeout(.seconds(15), error: TranscriptionError.finalizationTimedOut) {
+                            try await analyzer.finalizeAndFinish(through: lastTime)
+                        }
+                    }
+                },
+                collectFinalResult: {
+                    try await metrics.measure(.resultCollection) {
+                        try await withOperationTimeout(.seconds(15), error: TranscriptionError.finalizationTimedOut) {
+                            try await resultsTask.value
+                        }
+                    }
+                },
+                cancelAndFinishNow: {
+                    await analyzer.cancelAndFinishNow()
+                }
+            )
+        } catch is CancellationError {
+            resultsTask.cancel()
+            Task { await analyzer.cancelAndFinishNow() }
+            throw CancellationError()
+        } catch {
+            if Self.shouldInvalidateInstalledLocale(
+                for: error,
+                hadSourceOrConversionError: tracker.hadSourceOrConversionError
+            ) {
+                await assetManager.invalidateInstalledLocale(supportedLocale)
+            }
+            resultsTask.cancel()
+            Task { await analyzer.cancelAndFinishNow() }
+            throw error
+        }
+    }
+
+    /// Testable core for demand-driven file analysis with `SpeechAnalyzer.analyzeSequence(_:)`.
+    static func runFileAnalysis(
+        tracker: FileAnalyzerInputTracker,
+        resultsTask: Task<String, any Error>,
+        analyze: @escaping @Sendable () async throws -> CMTime?,
+        finalizeThrough: @escaping @Sendable (CMTime) async throws -> Void,
+        collectFinalResult: @escaping @Sendable () async throws -> String,
+        cancelAndFinishNow: @escaping @Sendable () async -> Void
+    ) async throws -> String {
+        try await withTaskCancellationHandler {
+            try await runWhileMonitoring {
+                let lastAudioTime: CMTime?
+                do {
+                    lastAudioTime = try await analyze()
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    if let sourceError = tracker.recordedError {
+                        throw sourceError
+                    }
+                    throw error
+                }
+
+                try Task.checkCancellation()
+                if let sourceError = tracker.recordedError {
+                    throw sourceError
+                }
+                guard tracker.didCompleteDrain else {
+                    throw MediaFileError.decodeFailed
+                }
+                guard let lastAudioTime else {
+                    resultsTask.cancel()
+                    await cancelAndFinishNow()
+                    return ""
+                }
+
+                try await finalizeThrough(lastAudioTime)
+                try Task.checkCancellation()
+                let transcript = try await collectFinalResult()
+                try Task.checkCancellation()
+                return transcript
+            } monitor: {
+                _ = try await awaitCancellableValue(of: resultsTask)
+            }
+        } onCancel: {
+            resultsTask.cancel()
+            Task { await cancelAndFinishNow() }
+        }
+    }
+
+    static func shouldInvalidateInstalledLocale(
+        for error: any Error,
+        hadSourceOrConversionError: Bool
+    ) -> Bool {
+        if hadSourceOrConversionError { return false }
+        if error is CancellationError || error is MediaFileError || error is AudioRecordingError {
+            return false
+        }
+        if let transcriptionError = error as? TranscriptionError {
+            switch transcriptionError {
+            case .audioConversionFailed, .noCompatibleAudioFormat:
+                return false
+            default:
+                return true
+            }
+        }
+        return true
     }
 
     /// Fast recognition is an explicit preference, independent of whether the
@@ -244,6 +402,152 @@ actor AnalyzerAudioFeedWorker {
             try Task.checkCancellation()
             if case .dropped = continuation.yield(AnalyzerInput(buffer: convertedBuffer)) {
                 throw AudioRecordingError.audioBufferOverflow
+            }
+        }
+    }
+}
+
+/// Thread-safe completion and error state for `FileAnalyzerInputSequence`, allowing `AppleTranscriber`
+/// to distinguish source/conversion errors and premature analyzer stops from normal EOF.
+final class FileAnalyzerInputTracker: Sendable {
+    private struct State {
+        var sourceError: (any Error)?
+        var conversionError: (any Error)?
+        var didCompleteDrain = false
+    }
+
+    private let state = Mutex(State())
+
+    var recordedError: (any Error)? {
+        state.withLock { $0.sourceError ?? $0.conversionError }
+    }
+
+    var hadSourceOrConversionError: Bool {
+        state.withLock { $0.sourceError != nil || $0.conversionError != nil }
+    }
+
+    var didCompleteDrain: Bool {
+        state.withLock { $0.didCompleteDrain }
+    }
+
+    func recordSourceError(_ error: any Error) {
+        state.withLock {
+            if $0.sourceError == nil {
+                $0.sourceError = error
+            }
+        }
+    }
+
+    func recordConversionError(_ error: any Error) {
+        state.withLock {
+            if $0.conversionError == nil {
+                $0.conversionError = error
+            }
+        }
+    }
+
+    func markDrainCompleted() {
+        state.withLock { $0.didCompleteDrain = true }
+    }
+}
+
+/// Demand-driven `AsyncSequence` that pulls one PCM buffer at a time from `AudioBufferSequence`,
+/// converts it to `SpeechAnalyzer`'s target format, skips zero-length outputs, and drains the
+/// converter tail exactly once at upstream EOF.
+struct FileAnalyzerInputSequence: AsyncSequence, Sendable {
+    typealias Element = AnalyzerInput
+
+    private let audio: AudioBufferSequence
+    private let targetFormat: AVAudioFormat
+    private let tracker: FileAnalyzerInputTracker
+
+    init(
+        audio: AudioBufferSequence,
+        targetFormat: AVAudioFormat,
+        tracker: FileAnalyzerInputTracker
+    ) {
+        self.audio = audio
+        self.targetFormat = targetFormat
+        self.tracker = tracker
+    }
+
+    func makeAsyncIterator() -> Iterator {
+        Iterator(
+            upstream: audio.makeAsyncIterator(),
+            converter: AnalyzerAudioConverter(targetFormat: targetFormat),
+            tracker: tracker
+        )
+    }
+
+    struct Iterator: AsyncIteratorProtocol {
+        private var upstream: AudioBufferSequence.AsyncIterator
+        private var converter: AnalyzerAudioConverter
+        private let tracker: FileAnalyzerInputTracker
+        private var pendingTail: ArraySlice<AVAudioPCMBuffer> = []
+        private var sourceEnded = false
+
+        init(
+            upstream: AudioBufferSequence.AsyncIterator,
+            converter: AnalyzerAudioConverter,
+            tracker: FileAnalyzerInputTracker
+        ) {
+            self.upstream = upstream
+            self.converter = converter
+            self.tracker = tracker
+        }
+
+        mutating func next() async throws -> AnalyzerInput? {
+            try Task.checkCancellation()
+
+            if let tailBuffer = pendingTail.popFirst() {
+                return AnalyzerInput(buffer: tailBuffer)
+            }
+            if sourceEnded {
+                tracker.markDrainCompleted()
+                return nil
+            }
+
+            while true {
+                try Task.checkCancellation()
+                let nextBuffer: AVAudioPCMBuffer?
+                do {
+                    nextBuffer = try await upstream.next()
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    tracker.recordSourceError(error)
+                    throw error
+                }
+                try Task.checkCancellation()
+
+                if let nextBuffer {
+                    let converted: AVAudioPCMBuffer
+                    do {
+                        converted = try converter.convert(nextBuffer)
+                    } catch {
+                        tracker.recordConversionError(error)
+                        throw error
+                    }
+                    if converted.frameLength == 0 {
+                        continue
+                    }
+                    return AnalyzerInput(buffer: converted)
+                }
+
+                sourceEnded = true
+                let drainedTail: [AVAudioPCMBuffer]
+                do {
+                    drainedTail = try converter.finish().filter { $0.frameLength > 0 }
+                } catch {
+                    tracker.recordConversionError(error)
+                    throw error
+                }
+                if let firstTail = drainedTail.first {
+                    pendingTail = drainedTail.dropFirst()
+                    return AnalyzerInput(buffer: firstTail)
+                }
+                tracker.markDrainCompleted()
+                return nil
             }
         }
     }

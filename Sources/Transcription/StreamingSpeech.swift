@@ -80,16 +80,21 @@ struct StreamingTranscriber: Transcriber {
         let onPartialTranscript = request.onPartialTranscript
         var converter = AnalyzerAudioConverter(targetFormat: ParakeetTranscriber.format)
         let session = try await engine.begin(localeID: locale.identifier, onPartialTranscript: onPartialTranscript)
+        try Task.checkCancellation()
         for try await buffer in audio {
             try Task.checkCancellation()
             try await engine.append(Self.samples(in: try converter.convert(buffer)), session: session)
+            try Task.checkCancellation()
         }
         for buffer in try converter.finish() {
             try Task.checkCancellation()
             try await engine.append(Self.samples(in: buffer), session: session)
+            try Task.checkCancellation()
         }
         try Task.checkCancellation()
-        return try await engine.finish(session: session).trimmingCharacters(in: .whitespacesAndNewlines)
+        let result = try await engine.finish(session: session).trimmingCharacters(in: .whitespacesAndNewlines)
+        try Task.checkCancellation()
+        return result
     }
 
     private static func samples(in buffer: AVAudioPCMBuffer) -> [Float] {
@@ -234,6 +239,8 @@ actor ParakeetUnifiedBackend: StreamingSpeechBackend {
         guard let manager else { throw ParakeetError.notLoaded }
         try await manager.appendAudio(Self.buffer(samples))
         try await manager.processBufferedAudio()
+        // Drain pending token timings on every chunk so long file streams stay memory-bounded.
+        _ = await manager.consumeTokenTimings()
     }
 
     func finish() async throws -> String {
