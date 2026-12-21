@@ -33,6 +33,8 @@ final class AppSettings {
     @ObservationIgnored var onInteractiveRecordingCueChanged: (() -> Void)?
     @ObservationIgnored var onAutomationAccessChanged: (() -> Void)?
     @ObservationIgnored var onMenuBarLeftClickRecordsChanged: (() -> Void)?
+    @ObservationIgnored var onAppAppearanceChanged: (() -> Void)?
+    @ObservationIgnored var onShowInDockChanged: (() -> Void)?
     @ObservationIgnored var onSpeechModelIdleTimeoutChanged: (() -> Void)?
     /// The only way to change `persistHistory`.
     @ObservationIgnored private(set) lazy var privacyOptIns = PrivacyOptIns(settings: self)
@@ -288,6 +290,22 @@ final class AppSettings {
             }
         }
     }
+    var appAppearance: AppAppearance {
+        didSet {
+            userDefaults.set(appAppearance.rawValue, forKey: Self.appAppearanceKey)
+            if appAppearance != oldValue {
+                onAppAppearanceChanged?()
+            }
+        }
+    }
+    var showInDock: Bool {
+        didSet {
+            userDefaults.set(showInDock, forKey: Self.showInDockKey)
+            if showInDock != oldValue {
+                onShowInDockChanged?()
+            }
+        }
+    }
     var allowDeepLinks: Bool {
         didSet {
             userDefaults.set(allowDeepLinks, forKey: Self.allowDeepLinksKey)
@@ -468,6 +486,12 @@ final class AppSettings {
             forKey: Self.menuBarLeftClickRecordsKey,
             in: userDefaults
         ) ?? false
+        self.appAppearance = userDefaults.string(forKey: Self.appAppearanceKey)
+            .flatMap(AppAppearance.init(rawValue:)) ?? .system
+        self.showInDock = Self.storedStrictBool(
+            forKey: Self.showInDockKey,
+            in: userDefaults
+        ) ?? false
         self.allowDeepLinks = Self.storedStrictBool(
             forKey: Self.allowDeepLinksKey,
             in: userDefaults
@@ -559,6 +583,8 @@ final class AppSettings {
     private static let showRecordingCueKey = "showRecordingCue"
     private static let interactiveRecordingCueKey = "interactiveRecordingCue"
     private static let menuBarLeftClickRecordsKey = "menuBarLeftClickRecords"
+    private static let appAppearanceKey = "appAppearance"
+    private static let showInDockKey = "showInDock"
     private static let allowDeepLinksKey = "allowDeepLinks"
     private static let allowDeepLinksToStartDictationKey = "allowDeepLinksToStartDictation"
     private static let allowCommandLineKey = "allowCommandLine"

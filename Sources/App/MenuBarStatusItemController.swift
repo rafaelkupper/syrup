@@ -595,6 +595,8 @@ final class AppLifecycleCoordinator {
 
     private let openSettingsFallback: @MainActor () -> Void
     private let activateApp: @MainActor () -> Void
+    private let applyAppearance: @MainActor (AppAppearance) -> Void
+    private let applyShowInDock: @MainActor (Bool) -> Void
     private let historyPruneInterval: Duration
     private let idleUnloadInterval: Duration
     private weak var delegate: SyrupAppDelegate?
@@ -616,6 +618,18 @@ final class AppLifecycleCoordinator {
         statusItemProvider: any StatusItemProviding = SystemStatusItemProvider(),
         openSettingsFallback: @escaping @MainActor () -> Void = SettingsWindowLauncher.openSettingsWindow,
         activateApp: @escaping @MainActor () -> Void = { NSApp.activate() },
+        applyAppearance: @escaping @MainActor (AppAppearance) -> Void = { appearance in
+            NSApp.appearance = appearance.nsAppearance
+        },
+        applyShowInDock: @escaping @MainActor (Bool) -> Void = { showInDock in
+            let policy: NSApplication.ActivationPolicy = showInDock ? .regular : .accessory
+            if NSApp.activationPolicy() != policy {
+                NSApp.setActivationPolicy(policy)
+            }
+            if showInDock, NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeKey }) {
+                NSApp.activate()
+            }
+        },
         historyPruneInterval: Duration = .seconds(3_600),
         idleUnloadInterval: Duration = .seconds(60)
     ) {
@@ -623,6 +637,8 @@ final class AppLifecycleCoordinator {
         self.microphones = microphones
         self.openSettingsFallback = openSettingsFallback
         self.activateApp = activateApp
+        self.applyAppearance = applyAppearance
+        self.applyShowInDock = applyShowInDock
         self.historyPruneInterval = historyPruneInterval
         self.idleUnloadInterval = idleUnloadInterval
 
@@ -705,6 +721,16 @@ final class AppLifecycleCoordinator {
         }
         syncStatusItem()
 
+        state.settings.onAppAppearanceChanged = { [weak self] in
+            self?.syncAppearance()
+        }
+        syncAppearance()
+
+        state.settings.onShowInDockChanged = { [weak self] in
+            self?.syncShowInDock()
+        }
+        syncShowInDock()
+
         delegate?.installFileOpenHandler { [weak self] request in
             self?.state.handleIncomingFileOpen(request)
         }
@@ -717,6 +743,8 @@ final class AppLifecycleCoordinator {
         state.cancelPendingFileOpenUI()
         state.settings.onSpeechModelIdleTimeoutChanged = nil
         state.settings.onMenuBarLeftClickRecordsChanged = nil
+        state.settings.onAppAppearanceChanged = nil
+        state.settings.onShowInDockChanged = nil
         pruneTask?.cancel()
         pruneTask = nil
         idleUnloadTask?.cancel()
@@ -730,6 +758,16 @@ final class AppLifecycleCoordinator {
     private func syncStatusItem() {
         guard isStarted, isStopped == false else { return }
         statusItemController.setInstalled(state.settings.menuBarLeftClickRecords)
+    }
+
+    private func syncAppearance() {
+        guard isStarted, isStopped == false else { return }
+        applyAppearance(state.settings.appAppearance)
+    }
+
+    private func syncShowInDock() {
+        guard isStarted, isStopped == false else { return }
+        applyShowInDock(state.settings.showInDock)
     }
 
     private func restartIdleUnloadTask() {

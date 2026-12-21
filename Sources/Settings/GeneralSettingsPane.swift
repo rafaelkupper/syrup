@@ -37,6 +37,27 @@ struct GeneralSettingsPane: View {
                 }
             }
 
+            Section("Appearance") {
+                LabeledContent("Theme") {
+                    Picker("Theme", selection: $settings.appAppearance) {
+                        ForEach(AppAppearance.allCases) { appearance in
+                            Text(appearance.displayName).tag(appearance)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                }
+
+                LabeledContent {
+                    Toggle("Show Syrup in Dock", isOn: $settings.showInDock)
+                        .labelsHidden()
+                } label: {
+                    Text("Show Syrup in Dock")
+                    Text("Also show Syrup in the Dock and Command-Tab switcher alongside the menu bar icon.")
+                }
+            }
+
             Section {
                 LabeledContent {
                     Toggle(
