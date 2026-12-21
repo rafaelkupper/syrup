@@ -12,10 +12,44 @@ enum TransformationSnapshot: Equatable, Sendable, Codable {
     case revision(adjustment: String, instruction: String)
     case contextual(workflowName: String, instruction: String)
 
-    /// A custom workflow's instruction and output-contract choice, without the glossary.
+    /// A custom workflow's instruction, optional few-shot examples, and output-contract choice,
+    /// without the glossary.
     struct CustomPrompt: Equatable, Sendable, Codable {
         let base: String
         let enforcesOutputContract: Bool
+        let examples: [FewShotExample]
+
+        init(
+            base: String,
+            enforcesOutputContract: Bool,
+            examples: [FewShotExample] = []
+        ) {
+            self.base = base
+            self.enforcesOutputContract = enforcesOutputContract
+            self.examples = examples
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case base
+            case enforcesOutputContract
+            case examples
+        }
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            base = try container.decode(String.self, forKey: .base)
+            enforcesOutputContract = try container.decode(Bool.self, forKey: .enforcesOutputContract)
+            examples = try container.decodeIfPresent([FewShotExample].self, forKey: .examples) ?? []
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(base, forKey: .base)
+            try container.encode(enforcesOutputContract, forKey: .enforcesOutputContract)
+            if examples.isEmpty == false {
+                try container.encode(examples, forKey: .examples)
+            }
+        }
     }
 
     var displayName: String {

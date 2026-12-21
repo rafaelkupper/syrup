@@ -68,6 +68,10 @@ enum WorkflowKind: Equatable, Sendable, Codable {
     var isPolish: Bool {
         if case .polish = self { true } else { false }
     }
+
+    var isCustom: Bool {
+        if case .custom = self { true } else { false }
+    }
 }
 
 enum WorkflowInput: String, Equatable, Sendable, Codable {
@@ -114,6 +118,15 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
     var speechEngine: SpeechEngine = .apple
     var deliveryOverride: WorkflowDeliveryOverride = .inherit
     var backgroundAudio: BackgroundAudioMode? = nil
+    var examples: [FewShotExample] = [] {
+        didSet {
+            if kind.isCustom == false {
+                examples = []
+            } else if examples.count > FewShotExample.maximumPerWorkflow {
+                examples = Array(examples.prefix(FewShotExample.maximumPerWorkflow))
+            }
+        }
+    }
 
     init(
         id: UUID,
@@ -127,7 +140,8 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
         speechEngine: SpeechEngine = .apple,
         corrections: [Correction] = [],
         deliveryOverride: WorkflowDeliveryOverride = .inherit,
-        backgroundAudio: BackgroundAudioMode? = nil
+        backgroundAudio: BackgroundAudioMode? = nil,
+        examples: [FewShotExample] = []
     ) {
         self.id = id
         self.name = name
@@ -141,6 +155,7 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
         self.speechEngine = speechEngine
         self.deliveryOverride = deliveryOverride
         self.backgroundAudio = backgroundAudio
+        self.examples = examples
         normalizeInput()
     }
 
@@ -167,7 +182,27 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
             String.self,
             forKey: .backgroundAudio
         ).flatMap(BackgroundAudioMode.init(rawValue:))
+        examples = try container.decodeIfPresent([FewShotExample].self, forKey: .examples) ?? []
         normalizeInput()
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(kind, forKey: .kind)
+        try container.encode(dictationLocaleID, forKey: .dictationLocaleID)
+        try container.encodeIfPresent(translationProvider, forKey: .translationProvider)
+        try container.encodeIfPresent(openAIProfileID, forKey: .openAIProfileID)
+        try container.encode(input, forKey: .input)
+        try container.encode(includeSelectionContext, forKey: .includeSelectionContext)
+        try container.encode(speechEngine, forKey: .speechEngine)
+        try container.encode(corrections, forKey: .corrections)
+        try container.encode(deliveryOverride, forKey: .deliveryOverride)
+        try container.encodeIfPresent(backgroundAudio, forKey: .backgroundAudio)
+        if examples.isEmpty == false {
+            try container.encode(examples, forKey: .examples)
+        }
     }
 
     var acceptsStoredTranscript: Bool {
@@ -179,6 +214,11 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
             input = .voice
             includeSelectionContext = false
             translationProvider = nil
+        }
+        if kind.isCustom == false {
+            examples = []
+        } else if examples.count > FewShotExample.maximumPerWorkflow {
+            examples = Array(examples.prefix(FewShotExample.maximumPerWorkflow))
         }
         if input == .selection {
             backgroundAudio = nil
@@ -204,6 +244,7 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
         case corrections
         case deliveryOverride
         case backgroundAudio
+        case examples
     }
 }
 
@@ -500,4 +541,5 @@ struct RunConfiguration: Equatable, Sendable {
     var speechEngine: SpeechEngine = .apple
     var corrections: [Correction] = []
     var backgroundAudio: BackgroundAudioMode? = nil
+    var examples: [FewShotExample] = []
 }

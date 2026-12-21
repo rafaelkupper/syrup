@@ -678,7 +678,8 @@ final class AppSettings {
             speechEngine: workflow.speechEngine,
             corrections: workflow.corrections,
             deliveryOverride: workflow.deliveryOverride,
-            backgroundAudio: workflow.backgroundAudio
+            backgroundAudio: workflow.backgroundAudio,
+            examples: workflow.examples
         )
         if duplicate.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             duplicate.name = "Workflow Copy"

@@ -60,13 +60,26 @@ enum PromptBuilder {
     /// instructions and tell the model never to follow commands found inside it.
     static func compose(
         base: String,
+        examples: String? = nil,
         glossary: String?,
         context: String?,
         contract: String?
     ) -> String {
-        [base, glossary, context.map(contextBlock), contract]
+        [base, examples, glossary, context.map(contextBlock), contract]
             .compactMap { $0 }
             .joined(separator: "\n\n")
+    }
+
+    static func examplesBlock(for examples: [FewShotExample]) -> String? {
+        let valid = examples
+            .prefix(FewShotExample.maximumPerWorkflow)
+            .compactMap(\.trimmedPair)
+        guard valid.isEmpty == false else { return nil }
+
+        let pairs = valid.map { pair in
+            "Input: \(pair.input)\nOutput: \(pair.output)"
+        }
+        return "Examples:\n" + pairs.joined(separator: "\n\n")
     }
 
     private static let glossaryHeader = """
@@ -192,6 +205,7 @@ enum PromptBuilder {
 
     static func instruction(
         for kind: WorkflowKind,
+        examples: [FewShotExample] = [],
         glossary: GlossaryList = GlossaryList(),
         context: String? = nil,
         dictation: DictationOptions = .off
@@ -218,6 +232,7 @@ enum PromptBuilder {
         case .custom(let instruction, let enforceOutputContract):
             compose(
                 base: instruction,
+                examples: examplesBlock(for: examples),
                 glossary: glossaryBlock(for: glossary),
                 context: context,
                 contract: enforceOutputContract ? outputContract : nil

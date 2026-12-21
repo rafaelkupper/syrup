@@ -23,6 +23,7 @@ struct WorkflowEditorView: View {
             }
             inputSection
             outputSection
+            if workflow.kind.isCustom { examplesSection }
             if workflow.input == .voice { correctionsSection }
             triggersSection
         }
@@ -360,6 +361,97 @@ struct WorkflowEditorView: View {
             return "Apple On-Device keeps selected text on this Mac"
         }
         return bindings.effectiveProvider.latencyHint
+    }
+
+    // MARK: - Examples
+
+    private var hasIncompleteExamples: Bool {
+        workflow.examples.contains { $0.isValidForPrompt == false }
+    }
+
+    private var examplesSection: some View {
+        Section {
+            if workflow.examples.isEmpty == false {
+                ForEach(workflow.examples) { example in
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            TextField(
+                                "Spoken input",
+                                text: exampleBinding(example.id, \.input),
+                                axis: .vertical
+                            )
+                            .lineLimit(1...4)
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("Spoken input")
+
+                            TextField(
+                                "Expected output",
+                                text: exampleBinding(example.id, \.output),
+                                axis: .vertical
+                            )
+                            .lineLimit(1...4)
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("Expected output")
+                        }
+
+                        Button {
+                            bindings.update { workflow in
+                                workflow.examples.removeAll { $0.id == example.id }
+                            }
+                        } label: {
+                            Image(systemName: "minus.circle")
+                        }
+                        .buttonStyle(.borderless)
+                        .padding(.top, 4)
+                        .help("Remove example")
+                        .accessibilityLabel("Remove example")
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+
+            Button(workflow.examples.isEmpty ? "Add an Example Pair" : "Add Example") {
+                bindings.update { workflow in
+                    guard workflow.examples.count < FewShotExample.maximumPerWorkflow else { return }
+                    workflow.examples.append(FewShotExample(input: "", output: ""))
+                }
+            }
+            .buttonStyle(.link)
+            .disabled(workflow.examples.count >= FewShotExample.maximumPerWorkflow)
+        } header: {
+            HStack {
+                Text("Examples")
+                Spacer()
+                if workflow.examples.isEmpty {
+                    Text("Shows the AI how to shape your output")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("\(workflow.examples.count) of \(FewShotExample.maximumPerWorkflow)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } footer: {
+            if hasIncompleteExamples {
+                Text("Examples need both a spoken input and an expected output; incomplete rows are skipped.")
+                    .font(.caption)
+            }
+        }
+    }
+
+    private func exampleBinding(
+        _ exampleID: UUID,
+        _ keyPath: WritableKeyPath<FewShotExample, String>
+    ) -> Binding<String> {
+        Binding {
+            workflow.examples.first(where: { $0.id == exampleID })?[keyPath: keyPath] ?? ""
+        } set: { value in
+            bindings.update { workflow in
+                guard let index = workflow.examples.firstIndex(where: { $0.id == exampleID }) else { return }
+                workflow.examples[index][keyPath: keyPath] = value
+            }
+        }
     }
 
     // MARK: - Corrections

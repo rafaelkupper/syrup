@@ -22,10 +22,10 @@ enum RunConfigurationBuilder {
         let workflow = inputs.workflow
         let instructionContext = workflow.input == .voice && workflow.includeSelectionContext ? contextText : nil
         let snapshotInstruction = PromptBuilder.instruction(
-            for: workflow.kind, glossary: inputs.glossary, dictation: inputs.dictation
+            for: workflow.kind, examples: workflow.examples, glossary: inputs.glossary, dictation: inputs.dictation
         )
         let instruction = instructionContext == nil ? snapshotInstruction : PromptBuilder.instruction(
-            for: workflow.kind, glossary: inputs.glossary, context: instructionContext, dictation: inputs.dictation
+            for: workflow.kind, examples: workflow.examples, glossary: inputs.glossary, context: instructionContext, dictation: inputs.dictation
         )
         let purpose: RunPurpose = if case .transcribeOnly(let cleanup, let symbols) = workflow.kind {
             .transcribeOnly(cleanup: cleanup, spokenSymbols: symbols)
@@ -47,7 +47,8 @@ enum RunConfigurationBuilder {
             speechVocabulary: inputs.speechVocabulary,
             speechEngine: workflow.speechEngine,
             corrections: composedCorrections(for: inputs),
-            backgroundAudio: workflow.backgroundAudio
+            backgroundAudio: workflow.backgroundAudio,
+            examples: workflow.examples
         )
     }
 
@@ -133,6 +134,7 @@ enum RunConfigurationBuilder {
         // The new record keeps what this retry sends, not what the original run sent.
         let instruction: String
         let snapshot: TransformationSnapshot
+        let retryExamples: [FewShotExample]
         switch transformation {
         case .translation(let targetLanguage, let toneInstruction):
             instruction = PromptBuilder.systemPrompt(
@@ -140,6 +142,7 @@ enum RunConfigurationBuilder {
                 glossary: glossary, dictation: dictation
             )
             snapshot = transformation
+            retryExamples = []
         case .polish(_, let intensity, let toneInstruction):
             instruction = PromptBuilder.polishPrompt(
                 intensity: intensity,
@@ -148,19 +151,24 @@ enum RunConfigurationBuilder {
                 dictation: dictation
             )
             snapshot = transformation
+            retryExamples = []
         case .custom(let workflowName, let rendered, let saved):
             let prompt = saved ?? PromptBuilder.customPrompt(fromLegacy: rendered)
             instruction = PromptBuilder.instruction(
                 for: .custom(instruction: prompt.base, enforceOutputContract: prompt.enforcesOutputContract),
+                examples: prompt.examples,
                 glossary: glossary
             )
             snapshot = .custom(workflowName: workflowName, instruction: instruction, prompt: prompt)
+            retryExamples = prompt.examples
         case .revision(let adjustment, _):
             instruction = revisionInstruction(adjustment: adjustment, glossaryBlock: PromptBuilder.glossaryBlock(for: glossary))
             snapshot = .revision(adjustment: adjustment, instruction: instruction)
+            retryExamples = []
         case .contextual(_, let rendered):
             instruction = rendered
             snapshot = transformation
+            retryExamples = []
         }
         let configuration = RunConfiguration(
             workflowID: activeWorkflow.id,
@@ -171,7 +179,8 @@ enum RunConfigurationBuilder {
             provider: provider,
             openAIProfileID: provider == .openAICompatible ? openAIProfileID : nil,
             transformation: snapshot,
-            purpose: purpose
+            purpose: purpose,
+            examples: retryExamples
         )
         return (configuration, inputText)
     }
@@ -188,6 +197,7 @@ enum RunConfigurationBuilder {
         guard workflow.kind.isTranscribeOnly == false else { return nil }
         let instruction = PromptBuilder.instruction(
             for: workflow.kind,
+            examples: workflow.examples,
             glossary: glossary,
             context: nil,
             dictation: .off
@@ -213,7 +223,8 @@ enum RunConfigurationBuilder {
             contextText: nil,
             speechVocabulary: [],
             speechEngine: workflow.speechEngine,
-            corrections: corrections
+            corrections: corrections,
+            examples: workflow.examples
         )
     }
 
@@ -228,6 +239,7 @@ enum RunConfigurationBuilder {
         guard workflow.acceptsStoredTranscript else { return nil }
         let instruction = PromptBuilder.instruction(
             for: workflow.kind,
+            examples: workflow.examples,
             glossary: glossary,
             dictation: dictation
         )
@@ -243,7 +255,8 @@ enum RunConfigurationBuilder {
             purpose: .dictation,
             speechVocabulary: [],
             speechEngine: workflow.speechEngine,
-            corrections: []
+            corrections: [],
+            examples: workflow.examples
         )
     }
 
@@ -278,7 +291,11 @@ enum RunConfigurationBuilder {
         case .custom(let base, let enforcesOutputContract):
             return .custom(
                 workflowName: workflow.name, instruction: instruction,
-                prompt: .init(base: base, enforcesOutputContract: enforcesOutputContract)
+                prompt: .init(
+                    base: base,
+                    enforcesOutputContract: enforcesOutputContract,
+                    examples: workflow.examples
+                )
             )
         case .transcribeOnly:
             return .contextual(workflowName: workflow.name, instruction: "")
