@@ -102,7 +102,10 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
     var translationProvider: TranslationProvider?
     var openAIProfileID: UUID? = nil
     var input: WorkflowInput = .voice {
-        didSet { if kind.isTranscribeOnly { input = .voice } }
+        didSet {
+            if kind.isTranscribeOnly { input = .voice }
+            if input == .selection { backgroundAudio = nil }
+        }
     }
     var includeSelectionContext = false {
         didSet { if kind.isTranscribeOnly { includeSelectionContext = false } }
@@ -110,6 +113,7 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
     var corrections: [Correction] = []
     var speechEngine: SpeechEngine = .apple
     var deliveryOverride: WorkflowDeliveryOverride = .inherit
+    var backgroundAudio: BackgroundAudioMode? = nil
 
     init(
         id: UUID,
@@ -122,7 +126,8 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
         includeSelectionContext: Bool = false,
         speechEngine: SpeechEngine = .apple,
         corrections: [Correction] = [],
-        deliveryOverride: WorkflowDeliveryOverride = .inherit
+        deliveryOverride: WorkflowDeliveryOverride = .inherit,
+        backgroundAudio: BackgroundAudioMode? = nil
     ) {
         self.id = id
         self.name = name
@@ -135,6 +140,7 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
         self.corrections = corrections
         self.speechEngine = speechEngine
         self.deliveryOverride = deliveryOverride
+        self.backgroundAudio = backgroundAudio
         normalizeInput()
     }
 
@@ -157,6 +163,10 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
             WorkflowDeliveryOverride.self,
             forKey: .deliveryOverride
         ) ?? .inherit
+        backgroundAudio = try container.decodeIfPresent(
+            String.self,
+            forKey: .backgroundAudio
+        ).flatMap(BackgroundAudioMode.init(rawValue:))
         normalizeInput()
     }
 
@@ -169,6 +179,9 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
             input = .voice
             includeSelectionContext = false
             translationProvider = nil
+        }
+        if input == .selection {
+            backgroundAudio = nil
         }
         if translationProvider != .openAICompatible {
             openAIProfileID = nil
@@ -190,6 +203,7 @@ struct Workflow: Identifiable, Equatable, Sendable, Codable {
         case speechEngine
         case corrections
         case deliveryOverride
+        case backgroundAudio
     }
 }
 
@@ -485,4 +499,5 @@ struct RunConfiguration: Equatable, Sendable {
     var speechVocabulary: [String] = []
     var speechEngine: SpeechEngine = .apple
     var corrections: [Correction] = []
+    var backgroundAudio: BackgroundAudioMode? = nil
 }

@@ -46,7 +46,8 @@ enum RunConfigurationBuilder {
             contextText: contextText,
             speechVocabulary: inputs.speechVocabulary,
             speechEngine: workflow.speechEngine,
-            corrections: composedCorrections(for: inputs)
+            corrections: composedCorrections(for: inputs),
+            backgroundAudio: workflow.backgroundAudio
         )
     }
 
@@ -78,7 +79,8 @@ enum RunConfigurationBuilder {
             purpose: .revision(base: base),
             speechVocabulary: active.speechVocabulary,
             speechEngine: active.speechEngine,
-            corrections: active.corrections
+            corrections: active.corrections,
+            backgroundAudio: active.backgroundAudio
         )
     }
 
@@ -101,7 +103,8 @@ enum RunConfigurationBuilder {
             contextText: configuration.contextText,
             speechVocabulary: configuration.speechVocabulary,
             speechEngine: configuration.speechEngine,
-            corrections: configuration.corrections
+            corrections: configuration.corrections,
+            backgroundAudio: configuration.backgroundAudio
         )
     }
 
