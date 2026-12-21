@@ -167,7 +167,9 @@ struct MenuBarView: View {
         case .idle:
             "Ready"
         case .recording:
-            state.isConfirmingCancel ? "Press Esc again to cancel" : "Recording"
+            state.isConfirmingCancel
+                ? RecordingCueCaption.cancelConfirmationText(for: state.customCancelShortcutLabel)
+                : "Recording"
         case .transcribing:
             "Transcribing"
         case .translating:

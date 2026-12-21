@@ -9,17 +9,50 @@ enum RecordingCueCaption {
     static let escHintDelay: TimeInterval = 5
     static let doubleEscThreshold: TimeInterval = 30
 
+    static func normalizedCancelShortcut(_ shortcut: String?) -> String? {
+        guard let trimmed = shortcut?.trimmingCharacters(in: .whitespacesAndNewlines),
+              trimmed.isEmpty == false,
+              trimmed != "Esc",
+              trimmed != "⎋"
+        else {
+            return nil
+        }
+        return trimmed
+    }
+
+    static func cancelConfirmationText(for cancelShortcut: String? = nil) -> String {
+        guard let custom = normalizedCancelShortcut(cancelShortcut) else {
+            return cancelConfirmation
+        }
+        return "Press \(custom) again to cancel"
+    }
+
+    static func longRecordingHintText(for cancelShortcut: String? = nil) -> String {
+        guard let custom = normalizedCancelShortcut(cancelShortcut) else {
+            return longRecordingEscHint
+        }
+        return "\(custom) twice to cancel"
+    }
+
+    static func cancelHintText(for cancelShortcut: String? = nil) -> String {
+        guard let custom = normalizedCancelShortcut(cancelShortcut) else {
+            return escHint
+        }
+        return "\(custom) to cancel"
+    }
+
     static func text(
         phase: RecordingCuePhase,
         isOutputPreview: Bool,
         confirmsCancel: Bool,
-        recordingFor elapsed: TimeInterval?
+        recordingFor elapsed: TimeInterval?,
+        cancelShortcut: String? = nil
     ) -> String? {
         if phase == .processing, isOutputPreview { return outputPreview }
         guard case .recording(let caption) = phase else { return nil }
-        if confirmsCancel { return cancelConfirmation }
-        if let elapsed, elapsed >= doubleEscThreshold { return longRecordingEscHint }
-        if let elapsed, elapsed > escHintDelay { return escHint }
+        if confirmsCancel { return cancelConfirmationText(for: cancelShortcut) }
+        if let elapsed, elapsed >= doubleEscThreshold { return longRecordingHintText(for: cancelShortcut) }
+        if let elapsed, elapsed > escHintDelay { return cancelHintText(for: cancelShortcut) }
         return caption
     }
 }

@@ -18,10 +18,7 @@ extension KeyboardShortcuts.Name {
 
     static let switchWorkflow = Self("switchWorkflow")
 
-    static let cancelDictation = Self(
-        "cancelDictation",
-        default: .init(.escape)
-    )
+    static let cancelDictation = Self("cancelDictation")
 
     static func dictateWorkflow(_ id: UUID) -> Self {
         Self("dictateWorkflow-\(id.uuidString)")
@@ -39,6 +36,38 @@ protocol HotkeyRegistering {
 final class SystemHotkeyRegistration: HotkeyRegistering {
     private var keyDownActions: [KeyboardShortcuts.Name: () -> Void] = [:]
     private var keyUpActions: [KeyboardShortcuts.Name: () -> Void] = [:]
+    private let escapeMonitor: any EscapeKeyMonitoring
+    private let customCancelShortcutProvider: () -> KeyboardShortcuts.Shortcut?
+    private let registerCarbonKeyDown: (KeyboardShortcuts.Name, @escaping () -> Void) -> Void
+    private let registerCarbonKeyUp: (KeyboardShortcuts.Name, @escaping () -> Void) -> Void
+    private let removeCarbonHandlers: (KeyboardShortcuts.Name) -> Void
+
+    init(
+        escapeMonitor: any EscapeKeyMonitoring = CarbonEscapeKeyMonitor(),
+        customCancelShortcutProvider: @escaping () -> KeyboardShortcuts.Shortcut? = {
+            HotkeyController.customCancelShortcut()
+        },
+        registerCarbonKeyDown: @escaping (KeyboardShortcuts.Name, @escaping () -> Void) -> Void = { name, action in
+            KeyboardShortcuts.onKeyDown(for: name, action: action)
+        },
+        registerCarbonKeyUp: @escaping (KeyboardShortcuts.Name, @escaping () -> Void) -> Void = { name, action in
+            KeyboardShortcuts.onKeyUp(for: name, action: action)
+        },
+        removeCarbonHandlers: @escaping (KeyboardShortcuts.Name) -> Void = { name in
+            KeyboardShortcuts.removeHandler(for: name)
+        },
+        migrateLegacyEscapeDefault: Bool = true
+    ) {
+        self.escapeMonitor = escapeMonitor
+        self.customCancelShortcutProvider = customCancelShortcutProvider
+        self.registerCarbonKeyDown = registerCarbonKeyDown
+        self.registerCarbonKeyUp = registerCarbonKeyUp
+        self.removeCarbonHandlers = removeCarbonHandlers
+        if migrateLegacyEscapeDefault,
+           KeyboardShortcuts.getShortcut(for: .cancelDictation) == .init(.escape) {
+            KeyboardShortcuts.setShortcut(nil, for: .cancelDictation)
+        }
+    }
 
     func onKeyDown(for name: KeyboardShortcuts.Name, action: @escaping () -> Void) {
         keyDownActions[name] = action
@@ -47,12 +76,29 @@ final class SystemHotkeyRegistration: HotkeyRegistering {
         keyUpActions[name] = action
     }
     func enable(_ name: KeyboardShortcuts.Name) {
-        KeyboardShortcuts.removeHandler(for: name)
-        if let action = keyDownActions[name] { KeyboardShortcuts.onKeyDown(for: name, action: action) }
-        if let action = keyUpActions[name] { KeyboardShortcuts.onKeyUp(for: name, action: action) }
+        if name == .cancelDictation {
+            removeCarbonHandlers(.cancelDictation)
+            if customCancelShortcutProvider() != nil {
+                escapeMonitor.stop()
+                if let action = keyDownActions[.cancelDictation] {
+                    registerCarbonKeyDown(.cancelDictation, action)
+                }
+            } else {
+                if let action = keyDownActions[.cancelDictation] {
+                    escapeMonitor.start(onPress: action)
+                }
+            }
+            return
+        }
+        removeCarbonHandlers(name)
+        if let action = keyDownActions[name] { registerCarbonKeyDown(name, action) }
+        if let action = keyUpActions[name] { registerCarbonKeyUp(name, action) }
     }
     func disable(_ name: KeyboardShortcuts.Name) {
-        KeyboardShortcuts.removeHandler(for: name)
+        if name == .cancelDictation {
+            escapeMonitor.stop()
+        }
+        removeCarbonHandlers(name)
     }
 }
 
@@ -66,6 +112,7 @@ final class HotkeyController {
     private weak var appState: AppState?
     private let fnKeyMonitor: FnKeyMonitor
     private let isTypingInSyrup: () -> Bool
+    private let cancelShortcutDescriptionProvider: () -> String?
     private var activeModifierTrigger: ModifierTrigger = .off
     private var isFnKeyEnabled: Bool { activeModifierTrigger != .off }
     private var isDelayedHoldTrigger: Bool {
@@ -90,12 +137,16 @@ final class HotkeyController {
         appState: AppState,
         registration: any HotkeyRegistering = SystemHotkeyRegistration(),
         fnKeyMonitor: FnKeyMonitor = FnKeyMonitor(),
-        isTypingInSyrup: @escaping () -> Bool = { NSApp.isActive && NSApp.keyWindow?.firstResponder is NSText }
+        isTypingInSyrup: @escaping () -> Bool = { NSApp.isActive && NSApp.keyWindow?.firstResponder is NSText },
+        cancelShortcutDescriptionProvider: @escaping () -> String? = {
+            HotkeyController.customCancelShortcut()?.description
+        }
     ) {
         self.appState = appState
         self.registration = registration
         self.fnKeyMonitor = fnKeyMonitor
         self.isTypingInSyrup = isTypingInSyrup
+        self.cancelShortcutDescriptionProvider = cancelShortcutDescriptionProvider
 
         fnKeyMonitor.onEvent = { [weak self] event in
             self?.handleFnKey(event)
@@ -165,6 +216,47 @@ final class HotkeyController {
     /// Whether the person assigned a shortcut to this workflow. Shortcut storage stays behind this type.
     static func hasShortcut(forWorkflow id: UUID) -> Bool {
         KeyboardShortcuts.getShortcut(for: .dictateWorkflow(id)) != nil
+    }
+
+    /// Returns the user's custom Cancel shortcut, or `nil` when using the default Escape key.
+    /// Legacy builds persisted bare Escape as a default; treat bare Escape as default/unset.
+    static func customCancelShortcut(
+        reading: (KeyboardShortcuts.Name) -> KeyboardShortcuts.Shortcut? = KeyboardShortcuts.getShortcut(for:)
+    ) -> KeyboardShortcuts.Shortcut? {
+        guard let shortcut = reading(.cancelDictation),
+              shortcut != .init(.escape) else {
+            return nil
+        }
+        return shortcut
+    }
+
+    /// Returns the display description for a custom Cancel shortcut, or `nil` when unset/Escape.
+    static func customCancelShortcutDescription(for shortcut: KeyboardShortcuts.Shortcut?) -> String? {
+        guard let shortcut, shortcut != .init(.escape) else {
+            return nil
+        }
+        return shortcut.description
+    }
+
+    /// Active Cancel shortcut display label (`"Esc"` when default, or the custom shortcut description).
+    static func cancelShortcutLabel(
+        reading: (KeyboardShortcuts.Name) -> KeyboardShortcuts.Shortcut? = KeyboardShortcuts.getShortcut(for:)
+    ) -> String {
+        customCancelShortcut(reading: reading)?.description ?? "Esc"
+    }
+
+    var customCancelShortcutDescription: String? {
+        cancelShortcutDescriptionProvider()
+    }
+
+    /// Re-applies the active Cancel binding (scoped Escape vs custom Carbon shortcut) and ensures
+    /// a shortcut just recorded while idle or paused is immediately unregistered until a run starts.
+    func refreshCancelShortcut() {
+        if isListening && isCancelShortcutEnabled {
+            registration.enable(.cancelDictation)
+        } else {
+            registration.disable(.cancelDictation)
+        }
     }
 
     func rebuildWorkflowShortcuts(workflowIDs: [UUID]) {

@@ -148,6 +148,7 @@ final class AppState {
 
     private var cancelConfirmationWindow: CancelConfirmationWindow?
     var isConfirmingCancel: Bool { cancelConfirmationWindow != nil }
+    private(set) var customCancelShortcutLabel: String?
     @ObservationIgnored private var cancelConfirmationTask: Task<Void, Never>?
     var workflowSwitcherSession: WorkflowSwitcherSession?
 
@@ -316,6 +317,7 @@ final class AppState {
         guard hotkeyController == nil else { return }
         hotkeyController = controller
         controller.setCancelShortcutEnabled(pipelineState.allowsCancelShortcut)
+        syncCancelShortcutLabel()
         refreshWorkflowHotkeys()
     }
 
@@ -328,7 +330,15 @@ final class AppState {
         hotkeyController?.rebuildWorkflowShortcuts(
             workflowIDs: settings.workflowList.workflows.map(\.id)
         )
+        hotkeyController?.refreshCancelShortcut()
+        syncCancelShortcutLabel()
         speech.prepareBoundWorkflows()
+    }
+
+    private func syncCancelShortcutLabel() {
+        let label = hotkeyController?.customCancelShortcutDescription
+        customCancelShortcutLabel = label
+        recordingCue?.setCancelShortcutLabel(label)
     }
 
     /// Selects a workflow as the saved default, prepares its dictation locale, and refreshes
@@ -766,6 +776,7 @@ final class AppState {
         status.cancelErrorReset()
         status.cancelSuccess()
         clearRunTracking()
+        syncCancelShortcutLabel()
         activeRun = run
         isHybridRecordingLatched = run.isLatched
         foregroundActivityChanged?(true)

@@ -17,6 +17,7 @@ protocol RecordingCuePresenting: AnyObject, Sendable {
     func updateTranscript(_ text: String)
     func updateOutput(_ text: String) -> Bool
     func setCancelConfirmation(_ isPending: Bool)
+    func setCancelShortcutLabel(_ label: String?)
     func setInteraction(_ interaction: RecordingCueInteraction?)
     func isPointerOverInteractiveControl() -> Bool
 }
@@ -24,6 +25,7 @@ protocol RecordingCuePresenting: AnyObject, Sendable {
 extension RecordingCuePresenting {
     func updateOutput(_ text: String) -> Bool { false }
     func setCancelConfirmation(_ isPending: Bool) {}
+    func setCancelShortcutLabel(_ label: String?) {}
     func setInteraction(_ interaction: RecordingCueInteraction?) {}
     func isPointerOverInteractiveControl() -> Bool { false }
 }
@@ -185,6 +187,10 @@ final class RecordingCueController: RecordingCuePresenting {
 
     func setCancelConfirmation(_ isPending: Bool) {
         model.confirmsCancel = isPending
+    }
+
+    func setCancelShortcutLabel(_ label: String?) {
+        model.cancelShortcutLabel = label
     }
 
     func setInteraction(_ interaction: RecordingCueInteraction?) {

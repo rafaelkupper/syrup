@@ -71,6 +71,14 @@ enum HotkeySettingsCopy {
             "Dictate, Revise, and \(modifierTrigger.displayName) do nothing until you resume."
         }
     }
+
+    static func cancelCaption(hasCustomShortcut: Bool) -> String {
+        if hasCustomShortcut {
+            "Replaces Esc while recording or processing so Esc stays free for other apps. Clear to return to Esc."
+        } else {
+            "Defaults to Esc while recording or processing. Set a custom shortcut to keep Esc free for other apps."
+        }
+    }
 }
 
 /// How you start a dictation and how Syrup listens.
@@ -78,6 +86,7 @@ struct DictationSettingsPane: View {
     @Bindable var settings: AppSettings
     let microphones: MicrophoneList
     let shortcutChangeHandler: () -> Void
+    @State private var customCancelShortcutDescription: String? = HotkeyController.customCancelShortcut()?.description
 
     var body: some View {
         Form {
@@ -88,6 +97,7 @@ struct DictationSettingsPane: View {
         }
         .formStyle(.grouped)
         .onAppear {
+            customCancelShortcutDescription = HotkeyController.customCancelShortcut()?.description
             if let devices = microphones.devices {
                 settings.refreshRememberedMicrophoneNames(from: devices)
             }
@@ -135,6 +145,23 @@ struct DictationSettingsPane: View {
             } label: {
                 Text("Switch default workflow")
                 Text("Choose without starting dictation")
+            }
+
+            LabeledContent {
+                HStack(spacing: 8) {
+                    if customCancelShortcutDescription == nil {
+                        Text("Default: Esc")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    KeyboardShortcuts.Recorder(for: .cancelDictation) { shortcut in
+                        customCancelShortcutDescription = HotkeyController.customCancelShortcutDescription(for: shortcut)
+                        shortcutChangeHandler()
+                    }
+                }
+            } label: {
+                Text("Cancel")
+                Text(HotkeySettingsCopy.cancelCaption(hasCustomShortcut: customCancelShortcutDescription != nil))
             }
 
             LabeledContent {
