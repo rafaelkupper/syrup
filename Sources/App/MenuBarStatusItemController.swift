@@ -70,7 +70,7 @@ private final class NonHitTestingSymbolImageView: NSImageView {
 @MainActor
 final class SystemStatusItemHandle: NSObject, StatusItemHandle, NSMenuDelegate {
     private let statusBar: NSStatusBar
-    private var statusItem: NSStatusItem?
+    private(set) var statusItem: NSStatusItem?
     private var animatedImageView: NonHitTestingSymbolImageView?
     private let reduceMotionProvider: @MainActor () -> Bool
     private let onLeftClick: () -> Void

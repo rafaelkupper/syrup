@@ -359,6 +359,35 @@ struct MenuBarLeftClickTests {
 
         await delegate.prepareForTermination?()
     }
+
+    @Test func systemStatusItemHandleReusesResizingAnimatedSubviewAndRestoresVisibility() throws {
+        let handle = SystemStatusItemHandle(
+            reduceMotionProvider: { false },
+            onLeftClick: {},
+            onRightClick: {}
+        )
+        defer { handle.remove() }
+
+        let button = try #require(handle.statusItem?.button)
+
+        handle.setSymbol("waveform.badge.microphone", animated: true)
+        #expect(button.subviews.count == 1)
+        let imageView = try #require(button.subviews.first as? NSImageView)
+        #expect(imageView.autoresizingMask == [.width, .height])
+        #expect(imageView.isHidden == false)
+
+        // Second animated symbol reuses the stored subview instead of stacking duplicates.
+        handle.setSymbol("ellipsis", animated: true)
+        #expect(button.subviews.count == 1)
+
+        // Static symbol hides the animated subview; returning to animated unhides and reuses it.
+        handle.setSymbol("waveform", animated: false)
+        #expect(imageView.isHidden == true)
+
+        handle.setSymbol("waveform.badge.microphone", animated: true)
+        #expect(button.subviews.count == 1)
+        #expect(imageView.isHidden == false)
+    }
 }
 
 private struct EmptyMicCatalog: AudioInputDeviceCataloging {

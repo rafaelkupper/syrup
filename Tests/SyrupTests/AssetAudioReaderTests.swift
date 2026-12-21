@@ -270,6 +270,38 @@ struct AssetAudioReaderTests {
         await reader.close()
     }
 
+    @Test func converterFallbackSurfacesConvertAndFinishFailuresAsDecodeFailed() async throws {
+        let dir = try MediaFixtures.makeTemporaryDirectory(prefix: "SyrupAssetConverterFailure")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let wavURL = dir.appending(path: "sample.wav")
+        try MediaFixtures.writeWAV(to: wavURL, sampleRate: 16_000, channels: 1, frameCount: 4_096)
+
+        let failingConvertReader = AssetAudioReader(
+            url: wavURL,
+            forceConverterFallback: true,
+            makeFallbackConverter: { FailingPCMConverter(failOnConvert: true, failOnFinish: false) }
+        )
+        _ = try await failingConvertReader.prepare()
+        await #expect(throws: MediaFileError.decodeFailed) {
+            _ = try await failingConvertReader.next()
+        }
+        #expect(await failingConvertReader.outcome() == .failed(.decodeFailed))
+        await failingConvertReader.close()
+
+        let failingFinishReader = AssetAudioReader(
+            url: wavURL,
+            forceConverterFallback: true,
+            makeFallbackConverter: { FailingPCMConverter(failOnConvert: false, failOnFinish: true) }
+        )
+        _ = try await failingFinishReader.prepare()
+        await #expect(throws: MediaFileError.decodeFailed) {
+            while try await failingFinishReader.next() != nil {}
+        }
+        #expect(await failingFinishReader.outcome() == .failed(.decodeFailed))
+        await failingFinishReader.close()
+    }
+
     private func decodeAll(url: URL, forceConverterFallback: Bool) async throws -> [Float] {
         let reader = AssetAudioReader(url: url, forceConverterFallback: forceConverterFallback)
         _ = try await reader.prepare()
@@ -282,5 +314,24 @@ struct AssetAudioReaderTests {
         await reader.close()
         #expect(outcome == .completed(frameCount: Int64(samples.count)))
         return samples
+    }
+}
+
+private struct FailingPCMConverter: PCMBufferConverting {
+    let failOnConvert: Bool
+    let failOnFinish: Bool
+
+    mutating func convert(_ buffer: AVAudioPCMBuffer) throws -> [AVAudioPCMBuffer] {
+        if failOnConvert {
+            throw MediaFileError.decodeFailed
+        }
+        return [buffer]
+    }
+
+    mutating func finish() throws -> [AVAudioPCMBuffer] {
+        if failOnFinish {
+            throw MediaFileError.decodeFailed
+        }
+        return []
     }
 }

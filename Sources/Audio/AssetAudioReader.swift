@@ -67,6 +67,7 @@ actor AssetAudioReader: MediaAudioReading {
     private let limits: MediaFileLimits
     private let accessHooks: MediaFileAccessHooks
     private let forceConverterFallback: Bool
+    private let makeFallbackConverter: @Sendable () -> any PCMBufferConverting
 
     private var didStartSecurityScopedAccess = false
     private var openedIdentity: MediaFileIdentity?
@@ -88,7 +89,7 @@ actor AssetAudioReader: MediaAudioReading {
 
     // In-memory AVAudioConverter fallback state.
     private var usingConverterFallback = false
-    private var fallbackConverter: InMemoryPCMConverter?
+    private var fallbackConverter: (any PCMBufferConverting)?
     private var fallbackPendingBuffers: [AVAudioPCMBuffer] = []
     private var fallbackPendingOffset = 0
     private var fallbackReaderReachedEOF = false
@@ -97,12 +98,16 @@ actor AssetAudioReader: MediaAudioReading {
         url: URL,
         limits: MediaFileLimits = .default,
         accessHooks: MediaFileAccessHooks = .live,
-        forceConverterFallback: Bool = false
+        forceConverterFallback: Bool = false,
+        makeFallbackConverter: @escaping @Sendable () -> any PCMBufferConverting = {
+            InMemoryPCMConverter(targetFormat: AssetAudioReader.canonicalFormat)
+        }
     ) {
         self.url = url
         self.limits = limits
         self.accessHooks = accessHooks
         self.forceConverterFallback = forceConverterFallback
+        self.makeFallbackConverter = makeFallbackConverter
         self.frameBudget = MediaFileFrameBudget(maximumFrames: limits.maximumFrames)
     }
 
@@ -307,7 +312,7 @@ actor AssetAudioReader: MediaAudioReading {
         reader = fallback.reader
         provider = fallback.provider
         usingConverterFallback = true
-        fallbackConverter = InMemoryPCMConverter(targetFormat: Self.canonicalFormat)
+        fallbackConverter = makeFallbackConverter()
     }
 
     private func tryStartReader(
@@ -700,9 +705,14 @@ actor AssetAudioReader: MediaAudioReading {
     }
 }
 
+protocol PCMBufferConverting {
+    mutating func convert(_ buffer: AVAudioPCMBuffer) throws -> [AVAudioPCMBuffer]
+    mutating func finish() throws -> [AVAudioPCMBuffer]
+}
+
 /// Converts native linear PCM buffers in memory into canonical 16 kHz mono Float32 PCM,
 /// enabling stereo/multichannel downmix so no channel is dropped.
-private struct InMemoryPCMConverter {
+private struct InMemoryPCMConverter: PCMBufferConverting {
     private let targetFormat: AVAudioFormat
     private var sourceFormat: AVAudioFormat?
     private var converter: AVAudioConverter?

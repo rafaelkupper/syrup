@@ -147,7 +147,9 @@ struct AppleTranscriberTests {
 
         let totalChunks = 320 // > 256 live queue capacity
         let produced = Mutex(0)
+        let upstreamCalls = Mutex(0)
         let stream = AudioBufferSequence {
+            upstreamCalls.withLock { $0 += 1 }
             let nextIndex = produced.withLock { value -> Int? in
                 guard value < totalChunks else { return nil }
                 defer { value += 1 }
@@ -187,6 +189,7 @@ struct AppleTranscriberTests {
         }
 
         #expect(produced.withLock { $0 } == totalChunks)
+        #expect(upstreamCalls.withLock { $0 } == totalChunks + 1)
         #expect(inputCount > 256)
         #expect(totalOutputFrames >= totalChunks * 150)
         #expect(tracker.didCompleteDrain == true)

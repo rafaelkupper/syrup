@@ -163,6 +163,35 @@ struct PipelineRunTests {
         #expect(state.lastResult == output)
     }
 
+    @Test func pipelineRunDefaultsSendsAfterPasteToFalseAndClearsItForFileInputs() throws {
+        let (settings, defaults) = try settings()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let configuration = settings.runConfiguration(workflowID: nil)
+        let defaultRun = PipelineRun(
+            configuration: configuration,
+            triggerWorkflowID: nil,
+            triggeredAt: ContinuousClock.now,
+            settings: settings,
+            activities: ProcessInfo.processInfo
+        )
+        #expect(defaultRun.sendsAfterPaste == false)
+
+        let fileRun = PipelineRun(
+            configuration: configuration,
+            triggerWorkflowID: nil,
+            triggeredAt: ContinuousClock.now,
+            settings: settings,
+            sendsAfterPaste: true,
+            triggerTargetProcessID: 42,
+            activities: ProcessInfo.processInfo,
+            isVoiceInput: false,
+            isFileInput: true
+        )
+        #expect(fileRun.sendsAfterPaste == false)
+        #expect(fileRun.triggerTargetProcessID == nil)
+    }
+
     @Test func aFailureBeforeTransformationNeverOffersAnOlderRecordsActions() async throws {
         let (settings, defaults) = try settings()
         defer { defaults.removePersistentDomain(forName: suite) }
