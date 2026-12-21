@@ -41,7 +41,8 @@ enum ConfigurationCodec {
             profileVersion: configuration.providerProfiles.version,
             profiles: configuration.providerProfiles.profiles,
             preferences: configuration.preferences,
-            hasModifierTriggerKey: configuration.preferences.modifierTrigger != nil
+            hasModifierTriggerKey: configuration.preferences.modifierTrigger != nil,
+            hasBackgroundAudioModeKey: configuration.preferences.backgroundAudioMode != nil
         )
     }
 
@@ -140,7 +141,8 @@ enum ConfigurationCodec {
             profileVersion: raw.providerProfiles.version,
             profiles: raw.providerProfiles.profiles,
             preferences: raw.preferences,
-            hasModifierTriggerKey: raw.hasModifierTriggerKey
+            hasModifierTriggerKey: raw.hasModifierTriggerKey,
+            hasBackgroundAudioModeKey: raw.hasBackgroundAudioModeKey
         )
 
         var workflowList = WorkflowList(
@@ -287,11 +289,27 @@ enum ConfigurationCodec {
             deliveryOverride = .inherit
         }
 
+        let backgroundAudio: BackgroundAudioMode?
+        if let rawBackgroundAudio = raw.backgroundAudio {
+            guard let parsed = BackgroundAudioMode(rawValue: rawBackgroundAudio) else {
+                throw ConfigurationCodecError.invalidDocument
+            }
+            backgroundAudio = parsed
+        } else {
+            backgroundAudio = nil
+        }
+
         if kind.isTranscribeOnly {
             guard input == .voice,
                   includeSelectionContext == false,
                   provider == nil
             else {
+                throw ConfigurationCodecError.invalidDocument
+            }
+        }
+
+        if input == .selection {
+            guard backgroundAudio == nil else {
                 throw ConfigurationCodecError.invalidDocument
             }
         }
@@ -317,7 +335,8 @@ enum ConfigurationCodec {
             includeSelectionContext: includeSelectionContext,
             speechEngine: speechEngine,
             corrections: raw.corrections ?? [],
-            deliveryOverride: deliveryOverride
+            deliveryOverride: deliveryOverride,
+            backgroundAudio: backgroundAudio
         )
     }
 
@@ -357,7 +376,8 @@ enum ConfigurationCodec {
         profileVersion: Int,
         profiles: [ProviderProfile],
         preferences: PortablePreferences,
-        hasModifierTriggerKey: Bool
+        hasModifierTriggerKey: Bool,
+        hasBackgroundAudioModeKey: Bool
     ) throws {
         guard workflows.isEmpty == false,
               workflowVersion >= WorkflowList.baseVersion,
@@ -368,6 +388,11 @@ enum ConfigurationCodec {
               profileVersion == ProviderProfileList.currentVersion
         else {
             throw ConfigurationCodecError.invalidDocument
+        }
+        if schemaVersion < PortableConfiguration.currentSchemaVersion {
+            guard workflows.contains(where: { $0.backgroundAudio != nil }) == false else {
+                throw ConfigurationCodecError.invalidDocument
+            }
         }
 
         var profileIDs: Set<UUID> = []
@@ -425,18 +450,30 @@ enum ConfigurationCodec {
         try validatePreferences(
             preferences,
             schemaVersion: schemaVersion,
-            hasModifierTriggerKey: hasModifierTriggerKey
+            hasModifierTriggerKey: hasModifierTriggerKey,
+            hasBackgroundAudioModeKey: hasBackgroundAudioModeKey
         )
     }
 
     private static func validatePreferences(
         _ preferences: PortablePreferences,
         schemaVersion: Int,
-        hasModifierTriggerKey: Bool
+        hasModifierTriggerKey: Bool,
+        hasBackgroundAudioModeKey: Bool
     ) throws {
         if schemaVersion == PortableConfiguration.baseSchemaVersion {
             guard PortablePreferences.schema1HotkeyModes.contains(preferences.hotkeyMode),
-                  hasModifierTriggerKey == false
+                  hasModifierTriggerKey == false,
+                  hasBackgroundAudioModeKey == false
+            else {
+                throw ConfigurationCodecError.invalidDocument
+            }
+        } else if schemaVersion == 2 {
+            guard PortablePreferences.validHotkeyModes.contains(preferences.hotkeyMode),
+                  let trigger = preferences.modifierTrigger,
+                  PortablePreferences.validModifierTriggers.contains(trigger),
+                  preferences.dictateWithFnKey == (trigger == ModifierTrigger.fn.rawValue),
+                  hasBackgroundAudioModeKey == false
             else {
                 throw ConfigurationCodecError.invalidDocument
             }
@@ -444,7 +481,10 @@ enum ConfigurationCodec {
             guard PortablePreferences.validHotkeyModes.contains(preferences.hotkeyMode),
                   let trigger = preferences.modifierTrigger,
                   PortablePreferences.validModifierTriggers.contains(trigger),
-                  preferences.dictateWithFnKey == (trigger == ModifierTrigger.fn.rawValue)
+                  preferences.dictateWithFnKey == (trigger == ModifierTrigger.fn.rawValue),
+                  let backgroundMode = preferences.backgroundAudioMode,
+                  PortablePreferences.validBackgroundAudioModes.contains(backgroundMode),
+                  preferences.lowerOtherAudioWhileRecording == (backgroundMode != BackgroundAudioMode.keepPlaying.rawValue)
             else {
                 throw ConfigurationCodecError.invalidDocument
             }
@@ -525,6 +565,7 @@ enum ConfigurationCodec {
         let providerProfiles: RawProviderProfileList
         let preferences: PortablePreferences
         let hasModifierTriggerKey: Bool
+        let hasBackgroundAudioModeKey: Bool
 
         private enum CodingKeys: String, CodingKey {
             case workflowList
@@ -536,6 +577,7 @@ enum ConfigurationCodec {
 
         private enum PreferenceKeyProbe: String, CodingKey {
             case modifierTrigger
+            case backgroundAudioMode
         }
 
         init(from decoder: any Decoder) throws {
@@ -547,6 +589,7 @@ enum ConfigurationCodec {
             preferences = try container.decode(PortablePreferences.self, forKey: .preferences)
             let preferenceKeys = try container.nestedContainer(keyedBy: PreferenceKeyProbe.self, forKey: .preferences)
             hasModifierTriggerKey = preferenceKeys.contains(.modifierTrigger)
+            hasBackgroundAudioModeKey = preferenceKeys.contains(.backgroundAudioMode)
         }
     }
 
@@ -569,6 +612,7 @@ enum ConfigurationCodec {
         let speechEngine: String?
         let corrections: [Correction]?
         let deliveryOverride: String?
+        let backgroundAudio: String?
     }
 
     private enum RawWorkflowKind: Decodable {

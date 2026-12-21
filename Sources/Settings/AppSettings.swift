@@ -168,8 +168,15 @@ final class AppSettings {
         didSet { userDefaults.set(handlesSpokenFormatting, forKey: Self.handlesSpokenFormattingKey) }
     }
 
+    var backgroundAudioMode: BackgroundAudioMode {
+        didSet {
+            userDefaults.set(backgroundAudioMode.rawValue, forKey: Self.backgroundAudioModeKey)
+            userDefaults.set(backgroundAudioMode != .keepPlaying, forKey: Self.lowerOtherAudioWhileRecordingKey)
+        }
+    }
     var lowerOtherAudioWhileRecording: Bool {
-        didSet { userDefaults.set(lowerOtherAudioWhileRecording, forKey: Self.lowerOtherAudioWhileRecordingKey) }
+        get { backgroundAudioMode != .keepPlaying }
+        set { backgroundAudioMode = newValue ? .lower : .keepPlaying }
     }
     var autoPasteEnabled: Bool {
         didSet {
@@ -384,7 +391,10 @@ final class AppSettings {
         // Opt-in: they need a capable model (see TranslationProvider.supportsSpokenEdits).
         self.handlesSelfCorrections = userDefaults.object(forKey: Self.handlesSelfCorrectionsKey) as? Bool ?? false
         self.handlesSpokenFormatting = userDefaults.object(forKey: Self.handlesSpokenFormattingKey) as? Bool ?? false
-        self.lowerOtherAudioWhileRecording = userDefaults.bool(forKey: Self.lowerOtherAudioWhileRecordingKey)
+        self.backgroundAudioMode = BackgroundAudioMode.stored(
+            raw: userDefaults.string(forKey: Self.backgroundAudioModeKey),
+            legacyLowers: userDefaults.bool(forKey: Self.lowerOtherAudioWhileRecordingKey)
+        )
         self.autoPasteEnabled = userDefaults.object(forKey: Self.autoPasteEnabledKey) as? Bool ?? false
         self.markClipboardTransient = userDefaults.object(forKey: Self.markClipboardTransientKey) as? Bool ?? false
         self.streamingDeliveryEnabled = userDefaults.object(
@@ -515,6 +525,7 @@ final class AppSettings {
     private static let handlesSelfCorrectionsKey = "handlesSelfCorrections"
     private static let handlesSpokenFormattingKey = "handlesSpokenFormatting"
     private static let keepsUsageStatsKey = "keepsUsageStats"
+    private static let backgroundAudioModeKey = "backgroundAudioMode"
     private static let lowerOtherAudioWhileRecordingKey = "lowerOtherAudioWhileRecording"
     private static let matchesSentenceAtCaretKey = "matchesSentenceAtCaret"
     private static let pinDeliveryTargetKey = "pinDeliveryTarget"
@@ -914,7 +925,10 @@ final class AppSettings {
         guard hasAnyNewerVersionBlob == false else {
             throw ConfigurationTransferError.protectedByNewerVersion
         }
-        let requiresSchema2 = hotkeyMode == .hybrid
+        let requiresSchema3 = backgroundAudioMode == .mute
+            || workflowList.workflows.contains { $0.backgroundAudio != nil }
+        let requiresSchema2 = requiresSchema3
+            || hotkeyMode == .hybrid
             || modifierTrigger == .rightCommand
             || modifierTrigger == .rightOption
         return PortableConfiguration(
@@ -939,6 +953,7 @@ final class AppSettings {
                 dictateWithFnKey: modifierTrigger == .fn,
                 modifierTrigger: requiresSchema2 ? modifierTrigger.rawValue : nil,
                 lowerOtherAudioWhileRecording: lowerOtherAudioWhileRecording,
+                backgroundAudioMode: requiresSchema3 ? backgroundAudioMode.rawValue : nil,
                 preferFastTranscription: preferFastTranscription,
                 showRecordingCue: showRecordingCue,
                 showLiveTranscript: showLiveTranscript,
@@ -1022,8 +1037,14 @@ final class AppSettings {
         } else {
             preferences.dictateWithFnKey ? .fn : .off
         }
+        let resolvedBackgroundAudioMode: BackgroundAudioMode? = if let rawMode = preferences.backgroundAudioMode {
+            BackgroundAudioMode(rawValue: rawMode)
+        } else {
+            preferences.lowerOtherAudioWhileRecording ? .lower : .keepPlaying
+        }
         guard let nextHotkeyMode = HotkeyMode(rawValue: preferences.hotkeyMode),
               let nextModifierTrigger = resolvedModifierTrigger,
+              let nextBackgroundAudioMode = resolvedBackgroundAudioMode,
               let nextProvider = TranslationProvider(rawValue: preferences.translationProvider),
               let nextTonePreset = TonePreset(rawValue: preferences.tonePreset),
               let nextSuccessSound = SuccessSound(rawValue: preferences.successSound)
@@ -1072,7 +1093,7 @@ final class AppSettings {
         maximumRecordingDurationSeconds = preferences.maximumRecordingDurationSeconds
         avoidBluetoothMicrophone = preferences.avoidBluetoothMicrophone
         modifierTrigger = nextModifierTrigger
-        lowerOtherAudioWhileRecording = preferences.lowerOtherAudioWhileRecording
+        backgroundAudioMode = nextBackgroundAudioMode
         preferFastTranscription = preferences.preferFastTranscription
         showRecordingCue = preferences.showRecordingCue
         showLiveTranscript = preferences.showLiveTranscript

@@ -11,12 +11,15 @@ enum ConfigurationCodecError: Error, Equatable, Sendable {
 }
 
 /// The portable scalar preferences transferred by configuration export/import.
-/// Schema 1 exports omit `modifierTrigger` (exact 31 keys); schema 2 exports include `modifierTrigger` (32 keys).
+/// Schema 1 exports omit `modifierTrigger` and `backgroundAudioMode` (exact 31 keys);
+/// schema 2 exports include `modifierTrigger` (32 keys);
+/// schema 3 exports include both `modifierTrigger` and `backgroundAudioMode` (33 keys).
 /// Machine-local paths, devices, privacy opt-ins, and secrets are intentionally excluded.
 struct PortablePreferences: Equatable, Sendable, Codable {
     static let schema1HotkeyModes: Set<String> = ["hold", "toggle"]
     static let validHotkeyModes: Set<String> = ["hold", "toggle", "hybrid"]
     static let validModifierTriggers: Set<String> = ["off", "fn", "rightCommand", "rightOption"]
+    static let validBackgroundAudioModes: Set<String> = ["keepPlaying", "lower", "mute"]
     static let validSuccessSounds: Set<String> = ["chime", "click", "boop", "drop", "swipe", "ping", "sonar"]
     static let minimumRecordingDurationSeconds = 1
     static let maximumRecordingDurationSeconds = 3600
@@ -37,6 +40,7 @@ struct PortablePreferences: Equatable, Sendable, Codable {
     var dictateWithFnKey: Bool
     var modifierTrigger: String? = nil
     var lowerOtherAudioWhileRecording: Bool
+    var backgroundAudioMode: String? = nil
     var preferFastTranscription: Bool
     var showRecordingCue: Bool
     var showLiveTranscript: Bool
@@ -65,15 +69,22 @@ struct PortablePreferences: Equatable, Sendable, Codable {
 }
 
 /// Non-secret portable snapshot of Syrup's workflows, glossary, replacements, provider profiles,
-/// and portable preferences (schema 1 or schema 2).
+/// and portable preferences (schema 1, schema 2, or schema 3).
 struct PortableConfiguration: Equatable, Sendable, Codable {
     static let formatIdentifier = "syrup-configuration"
     static let baseSchemaVersion = 1
-    static let currentSchemaVersion = 2
+    static let currentSchemaVersion = 3
 
-    static func requiredSchemaVersion(for preferences: PortablePreferences) -> Int {
-        if preferences.hotkeyMode == "hybrid" || preferences.modifierTrigger != nil {
+    static func requiredSchemaVersion(
+        for preferences: PortablePreferences,
+        workflows: [Workflow] = []
+    ) -> Int {
+        if preferences.backgroundAudioMode != nil
+            || workflows.contains(where: { $0.backgroundAudio != nil }) {
             return currentSchemaVersion
+        }
+        if preferences.hotkeyMode == "hybrid" || preferences.modifierTrigger != nil {
+            return 2
         }
         return baseSchemaVersion
     }
@@ -96,7 +107,10 @@ struct PortableConfiguration: Equatable, Sendable, Codable {
         preferences: PortablePreferences
     ) {
         self.format = format
-        self.schemaVersion = schemaVersion ?? Self.requiredSchemaVersion(for: preferences)
+        self.schemaVersion = schemaVersion ?? Self.requiredSchemaVersion(
+            for: preferences,
+            workflows: workflowList.workflows
+        )
         self.workflowList = workflowList
         self.glossaryList = glossaryList
         self.replacementList = replacementList

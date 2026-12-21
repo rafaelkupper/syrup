@@ -284,7 +284,7 @@ struct ConfigurationCodecTests {
 
         // Future schemaVersion -> .newerVersion even with unknown body shape.
         #expect(throws: ConfigurationCodecError.newerVersion) {
-            _ = try ConfigurationCodec.decode(Data(#"{"format":"syrup-configuration","schemaVersion":3,"future":"shape"}"#.utf8))
+            _ = try ConfigurationCodec.decode(Data(#"{"format":"syrup-configuration","schemaVersion":4,"future":"shape"}"#.utf8))
         }
 
         // Future child versions -> .newerVersion even when body shape is completely unknown.
@@ -342,7 +342,7 @@ struct ConfigurationCodecTests {
         }
         #expect(throws: ConfigurationCodecError.invalidDocument) {
             _ = try ConfigurationCodec.encode(PortableConfiguration(
-                schemaVersion: 3,
+                schemaVersion: 4,
                 workflowList: valid.workflowList,
                 glossaryList: valid.glossaryList,
                 replacementList: valid.replacementList,
@@ -985,6 +985,195 @@ struct ConfigurationCodecTests {
             #expect(throws: ConfigurationCodecError.invalidDocument) {
                 _ = try ConfigurationCodec.decode(try JSONEncoder().encode(config))
             }
+        }
+    }
+
+    @Test
+    func schema3RulesEnforceBackgroundAudioModeAndWorkflowOverridesSymmetrically() throws {
+        #expect(PortablePreferences.validBackgroundAudioModes == Set(BackgroundAudioMode.allCases.map(\.rawValue)))
+
+        let base = sampleConfiguration()
+
+        // requiredSchemaVersion picks 1, 2, or 3 based on preferences and workflow overrides.
+        var s1Prefs = base.preferences
+        s1Prefs.hotkeyMode = "hold"
+        s1Prefs.modifierTrigger = nil
+        s1Prefs.backgroundAudioMode = nil
+        #expect(PortableConfiguration.requiredSchemaVersion(for: s1Prefs, workflows: base.workflowList.workflows) == 1)
+
+        var s3ByPref = s1Prefs
+        s3ByPref.backgroundAudioMode = "mute"
+        #expect(PortableConfiguration.requiredSchemaVersion(for: s3ByPref, workflows: base.workflowList.workflows) == 3)
+
+        var workflowWithOverride = base.workflowList.workflows[0]
+        workflowWithOverride.backgroundAudio = .mute
+        #expect(PortableConfiguration.requiredSchemaVersion(for: s1Prefs, workflows: [workflowWithOverride]) == 3)
+
+        // Valid schema 3 documents round-trip with 33 preference keys and schemaVersion 3.
+        for (bgMode, legacyFlag, workflowOverride) in [
+            ("keepPlaying", false, BackgroundAudioMode.mute as BackgroundAudioMode?),
+            ("lower", true, .keepPlaying),
+            ("mute", true, nil),
+            ("mute", true, .lower),
+        ] {
+            var prefs = base.preferences
+            prefs.hotkeyMode = "hold"
+            prefs.modifierTrigger = "off"
+            prefs.dictateWithFnKey = false
+            prefs.backgroundAudioMode = bgMode
+            prefs.lowerOtherAudioWhileRecording = legacyFlag
+            var wf = base.workflowList.workflows[0]
+            wf.backgroundAudio = workflowOverride
+            let wl = WorkflowList(workflows: [wf])
+            let config = PortableConfiguration(
+                workflowList: wl,
+                glossaryList: base.glossaryList,
+                replacementList: base.replacementList,
+                providerProfiles: base.providerProfiles,
+                preferences: prefs
+            )
+            #expect(config.schemaVersion == 3)
+            let data = try ConfigurationCodec.encode(config)
+            let obj = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let prefObj = try #require(obj["preferences"] as? [String: Any])
+            #expect(obj["schemaVersion"] as? Int == 3)
+            #expect(prefObj.count == 33)
+            #expect(prefObj["backgroundAudioMode"] as? String == bgMode)
+            let decoded = try ConfigurationCodec.decode(data)
+            #expect(decoded == config)
+            #expect(decoded.schemaVersion == 3)
+            #expect(decoded.workflowList.workflows[0].backgroundAudio == workflowOverride)
+            try ConfigurationCodec.validate(decoded)
+        }
+
+        // Schema 1 and Schema 2 reject backgroundAudioMode key (including explicit null) and workflow overrides.
+        for version in [1, 2] {
+            var basePrefs = base.preferences
+            basePrefs.hotkeyMode = "hold"
+            basePrefs.dictateWithFnKey = false
+            basePrefs.modifierTrigger = version == 2 ? "off" : nil
+            basePrefs.backgroundAudioMode = nil
+            let cleanConfig = PortableConfiguration(
+                schemaVersion: version,
+                workflowList: base.workflowList,
+                glossaryList: base.glossaryList,
+                replacementList: base.replacementList,
+                providerProfiles: base.providerProfiles,
+                preferences: basePrefs
+            )
+            var rawDoc = try jsonObject(from: cleanConfig)
+            var rawPrefs = try #require(rawDoc["preferences"] as? [String: Any])
+            rawPrefs["backgroundAudioMode"] = NSNull()
+            rawDoc["preferences"] = rawPrefs
+            #expect(throws: ConfigurationCodecError.invalidDocument) {
+                _ = try ConfigurationCodec.decode(try encodeJSON(rawDoc))
+            }
+            rawPrefs["backgroundAudioMode"] = "lower"
+            rawDoc["preferences"] = rawPrefs
+            #expect(throws: ConfigurationCodecError.invalidDocument) {
+                _ = try ConfigurationCodec.decode(try encodeJSON(rawDoc))
+            }
+
+            var modelWithBG = basePrefs
+            modelWithBG.backgroundAudioMode = "lower"
+            modelWithBG.lowerOtherAudioWhileRecording = true
+            #expect(throws: ConfigurationCodecError.invalidDocument) {
+                _ = try ConfigurationCodec.encode(PortableConfiguration(
+                    schemaVersion: version,
+                    workflowList: base.workflowList,
+                    glossaryList: base.glossaryList,
+                    replacementList: base.replacementList,
+                    providerProfiles: base.providerProfiles,
+                    preferences: modelWithBG
+                ))
+            }
+
+            // Workflow override rejected under schema 1 and schema 2 in both encode and decode.
+            let overrideWorkflowList = WorkflowList(workflows: [workflowWithOverride])
+            let configWithOverride = PortableConfiguration(
+                schemaVersion: version,
+                workflowList: overrideWorkflowList,
+                glossaryList: base.glossaryList,
+                replacementList: base.replacementList,
+                providerProfiles: base.providerProfiles,
+                preferences: basePrefs
+            )
+            #expect(throws: ConfigurationCodecError.invalidDocument) {
+                _ = try ConfigurationCodec.encode(configWithOverride)
+            }
+            #expect(throws: ConfigurationCodecError.invalidDocument) {
+                _ = try ConfigurationCodec.decode(try JSONEncoder().encode(configWithOverride))
+            }
+        }
+
+        // Schema 3 rejects missing/null backgroundAudioMode, unknown mode, mirror mismatches, and invalid schema-2 fields.
+        let invalidSchema3Cases: [(String, String?, Bool, String?, Bool)] = [
+            ("hold", "off", false, nil, false),
+            ("hold", "off", false, "pause", true),
+            ("hold", "off", false, "keepPlaying", true),
+            ("hold", "off", false, "lower", false),
+            ("hold", "off", false, "mute", false),
+            ("hold", nil, false, "mute", true),
+            ("hold", "fn", false, "mute", true),
+            ("double", "off", false, "mute", true),
+        ]
+        for (hotkey, trigger, fnFlag, bgMode, legacyFlag) in invalidSchema3Cases {
+            var prefs = base.preferences
+            prefs.hotkeyMode = hotkey
+            prefs.modifierTrigger = trigger
+            prefs.dictateWithFnKey = fnFlag
+            prefs.backgroundAudioMode = bgMode
+            prefs.lowerOtherAudioWhileRecording = legacyFlag
+            let config = PortableConfiguration(
+                schemaVersion: 3,
+                workflowList: base.workflowList,
+                glossaryList: base.glossaryList,
+                replacementList: base.replacementList,
+                providerProfiles: base.providerProfiles,
+                preferences: prefs
+            )
+            #expect(throws: ConfigurationCodecError.invalidDocument) {
+                _ = try ConfigurationCodec.encode(config)
+            }
+            #expect(throws: ConfigurationCodecError.invalidDocument) {
+                _ = try ConfigurationCodec.decode(try JSONEncoder().encode(config))
+            }
+        }
+
+        // Unknown workflow backgroundAudio or override on a selection workflow is rejected on decode.
+        var validS3Prefs = base.preferences
+        validS3Prefs.modifierTrigger = "off"
+        validS3Prefs.dictateWithFnKey = false
+        validS3Prefs.backgroundAudioMode = "mute"
+        validS3Prefs.lowerOtherAudioWhileRecording = true
+        let validS3 = PortableConfiguration(
+            schemaVersion: 3,
+            workflowList: base.workflowList,
+            glossaryList: base.glossaryList,
+            replacementList: base.replacementList,
+            providerProfiles: base.providerProfiles,
+            preferences: validS3Prefs
+        )
+
+        var badWorkflowValue = try jsonObject(from: validS3)
+        var badWL = try #require(badWorkflowValue["workflowList"] as? [String: Any])
+        var badWFs = try #require(badWL["workflows"] as? [[String: Any]])
+        badWFs[0]["backgroundAudio"] = "duck"
+        badWL["workflows"] = badWFs
+        badWorkflowValue["workflowList"] = badWL
+        #expect(throws: ConfigurationCodecError.invalidDocument) {
+            _ = try ConfigurationCodec.decode(try encodeJSON(badWorkflowValue))
+        }
+
+        var selectionOverride = try jsonObject(from: validS3)
+        var selWL = try #require(selectionOverride["workflowList"] as? [String: Any])
+        var selWFs = try #require(selWL["workflows"] as? [[String: Any]])
+        selWFs[0]["input"] = "selection"
+        selWFs[0]["backgroundAudio"] = "mute"
+        selWL["workflows"] = selWFs
+        selectionOverride["workflowList"] = selWL
+        #expect(throws: ConfigurationCodecError.invalidDocument) {
+            _ = try ConfigurationCodec.decode(try encodeJSON(selectionOverride))
         }
     }
 }

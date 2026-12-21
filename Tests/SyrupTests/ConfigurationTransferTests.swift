@@ -504,4 +504,87 @@ struct ConfigurationTransferTests {
         #expect(targetDefaults.string(forKey: "modifierTrigger") == "off")
         #expect(targetDefaults.bool(forKey: "dictateWithFnKey") == false)
     }
+
+    @Test
+    func conditionalSchema3ExportsAndImportsRoundTripBackgroundAudioCorrectly() throws {
+        let (sourceDefaults, sourceSuite) = try makeDefaults("ConfigSchema3Source")
+        let (targetDefaults, targetSuite) = try makeDefaults("ConfigSchema3Target")
+        let (targetKeychain, targetSecretDir) = makeKeychain("ConfigSchema3TargetSecrets")
+        defer {
+            sourceDefaults.removePersistentDomain(forName: sourceSuite)
+            targetDefaults.removePersistentDomain(forName: targetSuite)
+            try? FileManager.default.removeItem(at: targetSecretDir)
+        }
+
+        let source = AppSettings(userDefaults: sourceDefaults, defaultMicrophoneIDProvider: { "" })
+        let target = AppSettings(userDefaults: targetDefaults, defaultMicrophoneIDProvider: { "" })
+
+        // Global .keepPlaying and .lower without workflow overrides stay at schema 1 (31 keys).
+        for mode in [BackgroundAudioMode.keepPlaying, .lower] {
+            source.backgroundAudioMode = mode
+            let config = try source.portableConfiguration()
+            #expect(config.schemaVersion == 1)
+            #expect(config.preferences.backgroundAudioMode == nil)
+            #expect(config.preferences.lowerOtherAudioWhileRecording == (mode == .lower))
+            let data = try source.exportConfigurationData()
+            let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let prefs = try #require(json["preferences"] as? [String: Any])
+            #expect(json["schemaVersion"] as? Int == 1)
+            #expect(prefs.count == 31)
+            #expect(prefs["backgroundAudioMode"] == nil)
+        }
+
+        // Global .mute exports schema 3 (33 keys) and round-trips to target and reloaded AppSettings.
+        source.backgroundAudioMode = .mute
+        let muteConfig = try source.portableConfiguration()
+        #expect(muteConfig.schemaVersion == 3)
+        #expect(muteConfig.preferences.backgroundAudioMode == "mute")
+        #expect(muteConfig.preferences.lowerOtherAudioWhileRecording == true)
+        let muteData = try source.exportConfigurationData()
+        let muteJSON = try #require(JSONSerialization.jsonObject(with: muteData) as? [String: Any])
+        #expect((muteJSON["preferences"] as? [String: Any])?.count == 33)
+
+        let decodedMute = try ConfigurationCodec.decode(muteData)
+        _ = try target.applyConfiguration(decodedMute, keychainStore: targetKeychain)
+        #expect(target.backgroundAudioMode == .mute)
+        #expect(target.lowerOtherAudioWhileRecording == true)
+        #expect(targetDefaults.string(forKey: "backgroundAudioMode") == "mute")
+        #expect(targetDefaults.bool(forKey: "lowerOtherAudioWhileRecording") == true)
+        #expect(AppSettings(userDefaults: targetDefaults, defaultMicrophoneIDProvider: { "" }).backgroundAudioMode == .mute)
+
+        // Per-workflow override with global .keepPlaying also exports schema 3 and round-trips.
+        source.backgroundAudioMode = .keepPlaying
+        source.updateWorkflow(id: source.activeWorkflow.id) { $0.backgroundAudio = .mute }
+        let overrideConfig = try source.portableConfiguration()
+        #expect(overrideConfig.schemaVersion == 3)
+        #expect(overrideConfig.preferences.backgroundAudioMode == "keepPlaying")
+        #expect(overrideConfig.preferences.lowerOtherAudioWhileRecording == false)
+        let decodedOverride = try ConfigurationCodec.decode(try source.exportConfigurationData())
+        _ = try target.applyConfiguration(decodedOverride, keychainStore: targetKeychain)
+        #expect(target.backgroundAudioMode == .keepPlaying)
+        #expect(target.activeWorkflow.backgroundAudio == .mute)
+        let reloadedOverride = AppSettings(userDefaults: targetDefaults, defaultMicrophoneIDProvider: { "" })
+        #expect(reloadedOverride.backgroundAudioMode == .keepPlaying)
+        #expect(reloadedOverride.activeWorkflow.backgroundAudio == .mute)
+
+        // Importing a schema-1 config (lowerOtherAudioWhileRecording == true) over a target set to Mute becomes .lower.
+        target.backgroundAudioMode = .mute
+        source.updateWorkflow(id: source.activeWorkflow.id) { $0.backgroundAudio = nil }
+        source.backgroundAudioMode = .lower
+        let schema1Lower = try ConfigurationCodec.decode(try source.exportConfigurationData())
+        #expect(schema1Lower.schemaVersion == 1)
+        _ = try target.applyConfiguration(schema1Lower, keychainStore: targetKeychain)
+        #expect(target.backgroundAudioMode == .lower)
+        #expect(targetDefaults.string(forKey: "backgroundAudioMode") == "lower")
+        #expect(targetDefaults.bool(forKey: "lowerOtherAudioWhileRecording") == true)
+
+        target.backgroundAudioMode = .mute
+        source.backgroundAudioMode = .keepPlaying
+        let schema1Off = try ConfigurationCodec.decode(try source.exportConfigurationData())
+        #expect(schema1Off.schemaVersion == 1)
+        _ = try target.applyConfiguration(schema1Off, keychainStore: targetKeychain)
+        #expect(target.backgroundAudioMode == .keepPlaying)
+        #expect(targetDefaults.string(forKey: "backgroundAudioMode") == "keepPlaying")
+        #expect(targetDefaults.bool(forKey: "lowerOtherAudioWhileRecording") == false)
+    }
 }

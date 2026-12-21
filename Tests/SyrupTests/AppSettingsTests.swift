@@ -1037,6 +1037,54 @@ struct AppSettingsTests {
         #expect(future.modifierTrigger == .off)
         #expect(defaults.string(forKey: "modifierTrigger") == "futureKey")
     }
+
+    @Test
+    func backgroundAudioModeMirrorsLegacyFlagAndReconcilesReadOnlyOnLoad() throws {
+        let suiteName = testDomainName("BackgroundAudioSettings")
+        let defaults = try #require(TestDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // Default is .keepPlaying without writing defaults.
+        let initial = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+        #expect(initial.backgroundAudioMode == .keepPlaying)
+        #expect(initial.lowerOtherAudioWhileRecording == false)
+
+        // Writing each mode writes both canonical string and legacy Bool, and reloads cleanly.
+        for (mode, expectedLegacy) in [
+            (BackgroundAudioMode.lower, true),
+            (.mute, true),
+            (.keepPlaying, false),
+        ] {
+            initial.backgroundAudioMode = mode
+            #expect(defaults.string(forKey: "backgroundAudioMode") == mode.rawValue)
+            #expect(defaults.object(forKey: "lowerOtherAudioWhileRecording") as? Bool == expectedLegacy)
+            #expect(initial.lowerOtherAudioWhileRecording == expectedLegacy)
+            let reloaded = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+            #expect(reloaded.backgroundAudioMode == mode)
+            #expect(reloaded.lowerOtherAudioWhileRecording == expectedLegacy)
+        }
+
+        // Legacy upgrade: only legacy Bool true -> loads as .lower without writing canonical key.
+        defaults.removeObject(forKey: "backgroundAudioMode")
+        defaults.set(true, forKey: "lowerOtherAudioWhileRecording")
+        let upgraded = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+        #expect(upgraded.backgroundAudioMode == .lower)
+        #expect(defaults.object(forKey: "backgroundAudioMode") == nil)
+
+        // Downgrade edit: mute + legacy false -> loads as .keepPlaying without overwriting defaults.
+        defaults.set("mute", forKey: "backgroundAudioMode")
+        defaults.set(false, forKey: "lowerOtherAudioWhileRecording")
+        let downgradedOff = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+        #expect(downgradedOff.backgroundAudioMode == .keepPlaying)
+        #expect(defaults.string(forKey: "backgroundAudioMode") == "mute")
+
+        // Unknown future raw value is preserved untouched on load.
+        defaults.set("futureMode", forKey: "backgroundAudioMode")
+        defaults.set(true, forKey: "lowerOtherAudioWhileRecording")
+        let futureOn = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+        #expect(futureOn.backgroundAudioMode == .lower)
+        #expect(defaults.string(forKey: "backgroundAudioMode") == "futureMode")
+    }
 }
 
 private struct FrozenVersionHeaderMirror: Decodable {
