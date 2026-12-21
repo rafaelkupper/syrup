@@ -261,6 +261,7 @@ struct WorkflowList: Equatable, Sendable, Codable {
     private(set) var workflows: [Workflow]
     private(set) var appRouting: [String: UUID]
     private(set) var categoryRouting: [AppCategory: UUID]
+    private(set) var websiteRouting: [String: UUID]
     var activeWorkflowID: UUID
 
     var activeWorkflow: Workflow {
@@ -268,28 +269,36 @@ struct WorkflowList: Equatable, Sendable, Codable {
     }
 
     var hasAnyRouting: Bool {
-        appRouting.isEmpty == false || categoryRouting.isEmpty == false
+        appRouting.isEmpty == false || categoryRouting.isEmpty == false || websiteRouting.isEmpty == false
     }
 
     func isRouted(workflowID: UUID) -> Bool {
-        appRouting.values.contains(workflowID) || categoryRouting.values.contains(workflowID)
+        appRouting.values.contains(workflowID)
+            || categoryRouting.values.contains(workflowID)
+            || websiteRouting.values.contains(workflowID)
     }
 
     func routedCategories(for workflowID: UUID) -> [AppCategory] {
         AppCategory.allCases.filter { categoryRouting[$0] == workflowID }
     }
 
+    func routedWebsites(for workflowID: UUID) -> [String] {
+        websiteRouting.keys.filter { websiteRouting[$0] == workflowID }.sorted()
+    }
+
     init(
         workflows: [Workflow],
         activeWorkflowID: UUID? = nil,
         appRouting: [String: UUID] = [:],
-        categoryRouting: [AppCategory: UUID] = [:]
+        categoryRouting: [AppCategory: UUID] = [:],
+        websiteRouting: [String: UUID] = [:]
     ) {
         precondition(workflows.isEmpty == false, "WorkflowList requires at least one workflow")
         self.version = Self.requiredVersion(for: workflows)
         self.workflows = workflows
         self.appRouting = appRouting
         self.categoryRouting = categoryRouting
+        self.websiteRouting = websiteRouting
         self.activeWorkflowID = activeWorkflowID ?? workflows[0].id
         normalize()
     }
@@ -312,6 +321,14 @@ struct WorkflowList: Equatable, Sendable, Codable {
             }
         }
         categoryRouting = decodedCategories
+        let rawWebsiteRouting = try container.decodeIfPresent([String: UUID].self, forKey: .websiteRouting) ?? [:]
+        var decodedWebsites: [String: UUID] = [:]
+        for (rawPattern, workflowID) in rawWebsiteRouting {
+            if let normalized = WebsiteRoutePattern.normalize(rawPattern) {
+                decodedWebsites[normalized] = workflowID
+            }
+        }
+        websiteRouting = decodedWebsites
         activeWorkflowID = try container.decode(UUID.self, forKey: .activeWorkflowID)
         normalize()
     }
@@ -326,6 +343,9 @@ struct WorkflowList: Equatable, Sendable, Codable {
                 uniqueKeysWithValues: categoryRouting.map { ($0.key.rawValue, $0.value) }
             )
             try container.encode(rawCategoryRouting, forKey: .categoryRouting)
+        }
+        if websiteRouting.isEmpty == false {
+            try container.encode(websiteRouting, forKey: .websiteRouting)
         }
         try container.encode(activeWorkflowID, forKey: .activeWorkflowID)
     }
@@ -364,8 +384,16 @@ struct WorkflowList: Equatable, Sendable, Codable {
         workflows.moveSubranges(RangeSet(source), to: destination)
     }
 
-    func routedWorkflowID(for bundleID: String?) -> UUID? {
+    func routedWorkflowID(for bundleID: String?, websiteURL: String? = nil) -> UUID? {
         guard hasAnyRouting, let bundleID else { return nil }
+        if websiteRouting.isEmpty == false,
+           AppCategory.category(forBundleID: bundleID) == .browsers,
+           let matchedWebsiteWorkflowID = WebsiteRoutePattern.bestMatchingWorkflowID(
+               for: websiteURL,
+               in: websiteRouting
+           ) {
+            return matchedWebsiteWorkflowID
+        }
         if let exact = appRouting[bundleID] {
             return exact
         }
@@ -387,6 +415,16 @@ struct WorkflowList: Equatable, Sendable, Codable {
     }
 
     @discardableResult
+    mutating func routeWebsite(_ rawPattern: String, to workflowID: UUID?) -> String? {
+        guard let normalized = WebsiteRoutePattern.normalize(rawPattern) else {
+            return nil
+        }
+        websiteRouting[normalized] = workflowID
+        normalize()
+        return normalized
+    }
+
+    @discardableResult
     mutating func clearProviderProfile(id: UUID) -> Bool {
         var changed = false
         for index in workflows.indices where workflows[index].openAIProfileID == id {
@@ -405,6 +443,16 @@ struct WorkflowList: Equatable, Sendable, Codable {
         for index in workflows.indices { workflows[index].normalizeInput() }
         appRouting = appRouting.filter { entry in workflows.contains { $0.id == entry.value } }
         categoryRouting = categoryRouting.filter { entry in workflows.contains { $0.id == entry.value } }
+        var normalizedWebsites: [String: UUID] = [:]
+        for (rawPattern, workflowID) in websiteRouting {
+            guard workflows.contains(where: { $0.id == workflowID }),
+                  let normalized = WebsiteRoutePattern.normalize(rawPattern)
+            else {
+                continue
+            }
+            normalizedWebsites[normalized] = workflowID
+        }
+        websiteRouting = normalizedWebsites
         if workflows.isEmpty == false, workflows.contains(where: { $0.id == activeWorkflowID }) == false {
             activeWorkflowID = workflows[0].id
         }
@@ -415,6 +463,7 @@ struct WorkflowList: Equatable, Sendable, Codable {
         case workflows
         case appRouting
         case categoryRouting
+        case websiteRouting
         case activeWorkflowID
     }
 }

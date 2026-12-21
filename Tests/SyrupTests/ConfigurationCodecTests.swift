@@ -284,7 +284,7 @@ struct ConfigurationCodecTests {
 
         // Future schemaVersion -> .newerVersion even with unknown body shape.
         #expect(throws: ConfigurationCodecError.newerVersion) {
-            _ = try ConfigurationCodec.decode(Data(#"{"format":"syrup-configuration","schemaVersion":5,"future":"shape"}"#.utf8))
+            _ = try ConfigurationCodec.decode(Data(#"{"format":"syrup-configuration","schemaVersion":6,"future":"shape"}"#.utf8))
         }
 
         // Future child versions -> .newerVersion even when body shape is completely unknown.
@@ -342,7 +342,7 @@ struct ConfigurationCodecTests {
         }
         #expect(throws: ConfigurationCodecError.invalidDocument) {
             _ = try ConfigurationCodec.encode(PortableConfiguration(
-                schemaVersion: 5,
+                schemaVersion: 6,
                 workflowList: valid.workflowList,
                 glossaryList: valid.glossaryList,
                 replacementList: valid.replacementList,

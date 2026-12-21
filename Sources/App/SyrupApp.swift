@@ -318,6 +318,7 @@ extension AppState {
                 let app = NSWorkspace.shared.frontmostApplication
                 return (includeBundleID ? app?.bundleIdentifier : nil, app?.processIdentifier)
             },
+            frontmostBrowserURL: { BrowserURLReader.liveURL(for: $0) },
             captureDeliveryTarget: { await DeliveryTarget.capture(processID: $0) },
             installHotkeys: true
         )

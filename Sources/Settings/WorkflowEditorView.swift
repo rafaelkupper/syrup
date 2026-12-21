@@ -11,6 +11,8 @@ struct WorkflowEditorView: View {
     let permissions: PermissionStatusModel
     let onPasteEnabled: () -> Void
     let shortcutChangeHandler: () -> Void
+    @State private var websiteDraft = ""
+    @State private var websiteError: String?
 
     var body: some View {
         Form {
@@ -525,6 +527,10 @@ struct WorkflowEditorView: View {
         settings.workflowList.appRouting.keys.filter { settings.workflowList.appRouting[$0] == workflow.id }.sorted()
     }
 
+    private var routedWebsites: [String] {
+        settings.workflowList.routedWebsites(for: workflow.id)
+    }
+
     private var triggersSection: some View {
         Section("When it runs") {
             LabeledContent {
@@ -534,6 +540,61 @@ struct WorkflowEditorView: View {
             } label: {
                 Text("Its own shortcut")
                 Text("Runs this workflow from any app")
+            }
+
+            LabeledContent {
+                HStack(spacing: 6) {
+                    TextField("mail.google.com or github.com/acme", text: $websiteDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 220)
+                        .onSubmit(addWebsiteRoute)
+                        .onChange(of: websiteDraft) { _, _ in
+                            websiteError = nil
+                        }
+                    Button("Add", action: addWebsiteRoute)
+                        .disabled(websiteDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            } label: {
+                Text("On these websites")
+                Text("Matches the active browser tab via Accessibility (no URL is logged or sent). Takes priority over app and category routes.")
+            }
+            if let websiteError {
+                Text(websiteError)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .padding(.leading, 12)
+            }
+            if routedWebsites.isEmpty == false, permissions.accessibility != .granted {
+                LabeledContent {
+                    Button("Open Accessibility Settings") {
+                        PermissionActions.open(.accessibility)
+                    }
+                } label: {
+                    Text("Accessibility is required to read the active browser tab’s URL.")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                .padding(.leading, 12)
+            }
+            ForEach(routedWebsites, id: \.self) { pattern in
+                HStack(spacing: 8) {
+                    Image(systemName: "globe")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20)
+                        .accessibilityHidden(true)
+                    Text(pattern)
+                    Spacer()
+                    Button {
+                        settings.workflowList.routeWebsite(pattern, to: nil)
+                        shortcutChangeHandler()
+                    } label: {
+                        Image(systemName: "minus.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Remove \(pattern)")
+                    .accessibilityLabel("Remove \(pattern)")
+                }
+                .padding(.leading, 12)
             }
 
             LabeledContent {
@@ -617,6 +678,18 @@ struct WorkflowEditorView: View {
                 shortcutChangeHandler()
             }
         }
+    }
+
+    private func addWebsiteRoute() {
+        let draft = websiteDraft
+        guard let normalized = settings.workflowList.routeWebsite(draft, to: workflow.id) else {
+            websiteError = "Enter a website domain or URL path, like mail.google.com or github.com/org."
+            return
+        }
+        _ = normalized
+        websiteDraft = ""
+        websiteError = nil
+        shortcutChangeHandler()
     }
 
     private func addApp() {

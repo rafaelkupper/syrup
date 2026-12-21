@@ -7,6 +7,7 @@ enum ConfigurationCodec {
     static let maximumWorkflows = 500
     static let maximumAppRoutes = 2_000
     static let maximumCategoryRoutes = 2_000
+    static let maximumWebsiteRoutes = 2_000
     static let maximumProfiles = ProviderProfileList.maximumProfiles
     static let maximumGlossaryTerms = 5_000
     static let maximumReplacements = 5_000
@@ -25,6 +26,7 @@ enum ConfigurationCodec {
             workflowCount: configuration.workflowList.workflows.count,
             appRouteCount: configuration.workflowList.appRouting.count,
             categoryRouteCount: configuration.workflowList.categoryRouting.count,
+            websiteRouteCount: configuration.workflowList.websiteRouting.count,
             profileCount: configuration.providerProfiles.profiles.count,
             termCount: configuration.glossaryList.terms.count,
             replacementCount: configuration.replacementList.replacements.count,
@@ -40,6 +42,8 @@ enum ConfigurationCodec {
             appRouting: configuration.workflowList.appRouting,
             categoryRouting: configuration.workflowList.categoryRouting,
             hasCategoryRoutingKey: configuration.workflowList.categoryRouting.isEmpty == false,
+            websiteRouting: configuration.workflowList.websiteRouting,
+            hasWebsiteRoutingKey: configuration.workflowList.websiteRouting.isEmpty == false,
             hasExamplesKey: configuration.workflowList.workflows.contains { $0.examples.isEmpty == false },
             glossaryVersion: configuration.glossaryList.version,
             terms: configuration.glossaryList.terms,
@@ -128,6 +132,7 @@ enum ConfigurationCodec {
             workflowCount: raw.workflowList.workflows.count,
             appRouteCount: raw.workflowList.appRouting.count,
             categoryRouteCount: raw.workflowList.categoryRouting?.count ?? 0,
+            websiteRouteCount: raw.workflowList.websiteRouting?.count ?? 0,
             profileCount: raw.providerProfiles.profiles.count,
             termCount: raw.glossaryList.terms.count,
             replacementCount: raw.replacementList.replacements.count,
@@ -146,6 +151,19 @@ enum ConfigurationCodec {
             }
         }
 
+        var parsedWebsiteRouting: [String: UUID] = [:]
+        if let rawWebsiteRouting = raw.workflowList.websiteRouting {
+            for (rawPattern, workflowID) in rawWebsiteRouting {
+                guard let normalized = WebsiteRoutePattern.normalize(rawPattern),
+                      normalized == rawPattern,
+                      parsedWebsiteRouting[normalized] == nil
+                else {
+                    throw ConfigurationCodecError.invalidDocument
+                }
+                parsedWebsiteRouting[normalized] = workflowID
+            }
+        }
+
         let workflows = try raw.workflowList.workflows.map(parseRawWorkflow)
         try validate(
             schemaVersion: schemaVersion,
@@ -155,6 +173,8 @@ enum ConfigurationCodec {
             appRouting: raw.workflowList.appRouting,
             categoryRouting: parsedCategoryRouting,
             hasCategoryRoutingKey: raw.workflowList.hasCategoryRoutingKey,
+            websiteRouting: parsedWebsiteRouting,
+            hasWebsiteRoutingKey: raw.workflowList.hasWebsiteRoutingKey,
             hasExamplesKey: raw.workflowList.workflows.contains(where: \.hasExamplesKey),
             glossaryVersion: raw.glossaryList.version,
             terms: raw.glossaryList.terms,
@@ -171,7 +191,8 @@ enum ConfigurationCodec {
             workflows: workflows,
             activeWorkflowID: raw.workflowList.activeWorkflowID,
             appRouting: raw.workflowList.appRouting,
-            categoryRouting: parsedCategoryRouting
+            categoryRouting: parsedCategoryRouting,
+            websiteRouting: parsedWebsiteRouting
         )
         workflowList.version = raw.workflowList.version
 
@@ -377,6 +398,7 @@ enum ConfigurationCodec {
         workflowCount: Int,
         appRouteCount: Int,
         categoryRouteCount: Int,
+        websiteRouteCount: Int,
         profileCount: Int,
         termCount: Int,
         replacementCount: Int,
@@ -387,6 +409,7 @@ enum ConfigurationCodec {
         guard workflowCount <= maximumWorkflows,
               appRouteCount <= maximumAppRoutes,
               categoryRouteCount <= maximumCategoryRoutes,
+              websiteRouteCount <= maximumWebsiteRoutes,
               profileCount <= maximumProfiles,
               termCount <= maximumGlossaryTerms,
               replacementCount <= maximumReplacements,
@@ -406,6 +429,8 @@ enum ConfigurationCodec {
         appRouting: [String: UUID],
         categoryRouting: [AppCategory: UUID],
         hasCategoryRoutingKey: Bool,
+        websiteRouting: [String: UUID],
+        hasWebsiteRoutingKey: Bool,
         hasExamplesKey: Bool,
         glossaryVersion: Int,
         terms: [GlossaryTerm],
@@ -437,6 +462,13 @@ enum ConfigurationCodec {
                   hasCategoryRoutingKey == false,
                   workflows.contains(where: { $0.examples.isEmpty == false }) == false,
                   categoryRouting.isEmpty
+            else {
+                throw ConfigurationCodecError.invalidDocument
+            }
+        }
+        if schemaVersion < 5 {
+            guard hasWebsiteRoutingKey == false,
+                  websiteRouting.isEmpty
             else {
                 throw ConfigurationCodecError.invalidDocument
             }
@@ -495,6 +527,13 @@ enum ConfigurationCodec {
         }
         for (_, workflowID) in categoryRouting {
             guard workflowIDs.contains(workflowID) else {
+                throw ConfigurationCodecError.invalidDocument
+            }
+        }
+        for (pattern, workflowID) in websiteRouting {
+            guard WebsiteRoutePattern.normalize(pattern) == pattern,
+                  workflowIDs.contains(workflowID)
+            else {
                 throw ConfigurationCodecError.invalidDocument
             }
         }
@@ -662,6 +701,8 @@ enum ConfigurationCodec {
         let appRouting: [String: UUID]
         let categoryRouting: [String: UUID]?
         let hasCategoryRoutingKey: Bool
+        let websiteRouting: [String: UUID]?
+        let hasWebsiteRoutingKey: Bool
         let activeWorkflowID: UUID
 
         private enum CodingKeys: String, CodingKey {
@@ -669,6 +710,7 @@ enum ConfigurationCodec {
             case workflows
             case appRouting
             case categoryRouting
+            case websiteRouting
             case activeWorkflowID
         }
 
@@ -679,6 +721,8 @@ enum ConfigurationCodec {
             appRouting = try container.decode([String: UUID].self, forKey: .appRouting)
             hasCategoryRoutingKey = container.contains(.categoryRouting)
             categoryRouting = try container.decodeIfPresent([String: UUID].self, forKey: .categoryRouting)
+            hasWebsiteRoutingKey = container.contains(.websiteRouting)
+            websiteRouting = try container.decodeIfPresent([String: UUID].self, forKey: .websiteRouting)
             activeWorkflowID = try container.decode(UUID.self, forKey: .activeWorkflowID)
         }
     }

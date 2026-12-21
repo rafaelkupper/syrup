@@ -921,6 +921,7 @@ extension AppState {
         outputDucker: OutputDucker? = nil,
         inputVolumeBooster: InputVolumeBooster? = nil,
         frontmostApplication: @escaping @MainActor (Bool) -> (bundleID: String?, processID: pid_t?) = { _ in (nil, nil) },
+        frontmostBrowserURL: @escaping @MainActor (pid_t) -> String? = { _ in nil },
         captureDeliveryTarget: @escaping @MainActor (pid_t?) async -> DeliveryTarget? = { _ in nil }
     ) -> AppState {
         // A test may build several states on one settings, standing in for relaunches.
@@ -957,6 +958,7 @@ extension AppState {
             outputDucker: outputDucker,
             inputVolumeBooster: inputVolumeBooster,
             frontmostApplication: frontmostApplication,
+            frontmostBrowserURL: frontmostBrowserURL,
             captureDeliveryTarget: captureDeliveryTarget,
             errorResetDelayNanoseconds: errorResetDelayNanoseconds,
             errorResetSleeper: errorResetSleeper,

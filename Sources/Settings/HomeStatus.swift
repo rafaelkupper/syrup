@@ -305,6 +305,18 @@ enum HomeStatus {
         }
         return "\(categories[0].displayName), +\(categories.count - 1)"
     }
+
+    static func routedWebsitesBadge(
+        for workflowID: UUID,
+        in workflowList: WorkflowList
+    ) -> String? {
+        let websites = workflowList.routedWebsites(for: workflowID)
+        guard websites.isEmpty == false else { return nil }
+        if websites.count == 1 {
+            return websites[0]
+        }
+        return "\(websites[0]), +\(websites.count - 1)"
+    }
 }
 
 extension Workflow {

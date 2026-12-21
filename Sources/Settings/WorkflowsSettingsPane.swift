@@ -74,6 +74,12 @@ struct WorkflowsSettingsPane: View {
                 ) {
                     TagBadge(text: categoriesBadge, color: .secondary)
                 }
+                if let websitesBadge = HomeStatus.routedWebsitesBadge(
+                    for: workflow.id,
+                    in: settings.workflowList
+                ) {
+                    TagBadge(text: websitesBadge, color: .secondary)
+                }
             }
             Spacer(minLength: 4)
             if workflow.id == settings.workflowList.activeWorkflowID {

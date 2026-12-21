@@ -134,6 +134,7 @@ final class AppState {
     @ObservationIgnored let metrics: any PipelineMetricsRecording
     @ObservationIgnored let captureDeliveryTarget: @MainActor (pid_t?) async -> DeliveryTarget?
     @ObservationIgnored let frontmostApplication: @MainActor (Bool) -> (bundleID: String?, processID: pid_t?)
+    @ObservationIgnored let frontmostBrowserURL: @MainActor (pid_t) -> String?
     @ObservationIgnored let selectionReader: any SelectionReading
     @ObservationIgnored let maximumRecordingDurationNanoseconds: UInt64?
     @ObservationIgnored let recordingDurationSleeper: RecordingDurationSleeper
@@ -207,6 +208,7 @@ final class AppState {
         outputDucker: OutputDucker?,
         inputVolumeBooster: InputVolumeBooster?,
         frontmostApplication: @escaping @MainActor (Bool) -> (bundleID: String?, processID: pid_t?),
+        frontmostBrowserURL: @escaping @MainActor (pid_t) -> String? = { _ in nil },
         captureDeliveryTarget: @escaping @MainActor (pid_t?) async -> DeliveryTarget?,
         errorResetDelayNanoseconds: UInt64 = 4_000_000_000,
         errorResetSleeper: @escaping ErrorResetSleeper = { nanoseconds in
@@ -244,6 +246,7 @@ final class AppState {
         self.autoPaster = autoPaster
         self.captureDeliveryTarget = captureDeliveryTarget
         self.frontmostApplication = frontmostApplication
+        self.frontmostBrowserURL = frontmostBrowserURL
         self.selectionReader = selectionReader
         self.streamingTypistFactory = streamingTypistFactory
         let delivery = DeliveryCoordinator(
@@ -884,7 +887,19 @@ final class AppState {
 
     func resolvedWorkflow(workflowID: UUID? = nil) -> (workflow: Workflow, foregroundPID: pid_t?) {
         let foreground = frontmostApplication(workflowID == nil && settings.workflowList.hasAnyRouting)
-        let resolvedID = workflowID ?? settings.workflowList.routedWorkflowID(for: foreground.bundleID)
+        let activeWebsiteURL: String? = if workflowID == nil,
+                                           settings.workflowList.websiteRouting.isEmpty == false,
+                                           let bundleID = foreground.bundleID,
+                                           AppCategory.category(forBundleID: bundleID) == .browsers,
+                                           let processID = foreground.processID {
+            frontmostBrowserURL(processID)
+        } else {
+            nil
+        }
+        let resolvedID = workflowID ?? settings.workflowList.routedWorkflowID(
+            for: foreground.bundleID,
+            websiteURL: activeWebsiteURL
+        )
         let workflow = resolvedID.flatMap { id in
             settings.workflowList.workflows.first { $0.id == id }
         } ?? settings.activeWorkflow
