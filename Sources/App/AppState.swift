@@ -696,6 +696,14 @@ final class AppState {
     func copyHistoryRecord(recordID: UUID) { results.copyHistoryRecord(recordID: recordID) }
     func copyHistoryOutput(recordID: UUID) { results.copyHistoryOutput(recordID: recordID) }
     func copyHistoryTranscript(recordID: UUID) { results.copyHistoryTranscript(recordID: recordID) }
+    func copyHistoryPrompt(recordID: UUID) {
+        guard pipelineState.acceptsNewRun,
+              let record = history.records.first(where: { $0.id == recordID }),
+              let prompt = record.inspectablePrompt else {
+            return
+        }
+        results.copyPlainText(prompt)
+    }
     func copyLastResult() { results.copyLastResult() }
     func pasteLastResult() async {
         dismissWorkflowSwitcher()
@@ -1146,7 +1154,31 @@ final class AppState {
         outcome: DictationRecord.Outcome,
         provider: TranslationProvider? = nil
     ) -> UUID {
+        appendRecord(
+            transcript: transcript,
+            output: output,
+            transformation: transformation,
+            outcome: outcome,
+            provider: provider,
+            promptSent: nil
+        )
+    }
+
+    @discardableResult
+    func appendRecord(
+        transcript: String,
+        output: String?,
+        transformation: DictationRecord.TransformationSnapshot,
+        outcome: DictationRecord.Outcome,
+        provider: TranslationProvider? = nil,
+        promptSent: String?
+    ) -> UUID {
         let id = UUID()
+        let isActiveTranscribeOnly: Bool = if case .transcribeOnly? = activeRun?.configuration.purpose {
+            true
+        } else {
+            false
+        }
         history.append(
             DictationRecord(
                 id: id,
@@ -1155,15 +1187,13 @@ final class AppState {
                 output: output,
                 transformation: transformation,
                 outcome: outcome,
-                provider: {
-                    if case .transcribeOnly? = activeRun?.configuration.purpose { return nil }
-                    return provider ?? activeRun?.configuration.provider
-                }(),
+                provider: isActiveTranscribeOnly ? nil : (provider ?? activeRun?.configuration.provider),
                 openAIProfileID: activeRun?.configuration.openAIProfileID,
                 duration: outcome == .success ? activeRun?.releasedAt.map { released in
                     let elapsed = released.duration(to: recordingClock.now).components
                     return Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
-                } : nil
+                } : nil,
+                promptSent: isActiveTranscribeOnly ? nil : promptSent
             ),
             forceMemoryOnly: activeRun?.forcesMemoryOnlyHistory == true
         )

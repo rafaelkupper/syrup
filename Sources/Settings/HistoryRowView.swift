@@ -10,6 +10,7 @@ struct HistoryRowView: View {
     var isFresh = false
 
     @State private var confirmingDelete = false
+    @State private var showingPrompt = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -24,6 +25,7 @@ struct HistoryRowView: View {
         .onChange(of: isExpanded) { _, expanded in
             if expanded == false {
                 confirmingDelete = false
+                showingPrompt = false
             }
         }
     }
@@ -154,6 +156,38 @@ struct HistoryRowView: View {
                 }
             }
 
+            if let inspectablePrompt = record.inspectablePrompt {
+                DisclosureGroup(isExpanded: $showingPrompt) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            if record.promptOmittedSelectionContext {
+                                Text("Captured selection context was omitted and is never saved.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Copy prompt") {
+                                state.copyHistoryPrompt(recordID: record.id)
+                            }
+                            .controlSize(.small)
+                            .disabled(state.pipelineState.isActive)
+                        }
+                        Text(inspectablePrompt)
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundStyle(.primary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8)
+                            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .padding(.top, 4)
+                } label: {
+                    Text("Prompt sent")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             Text(expandedMetadata)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -229,6 +263,12 @@ struct HistoryRowView: View {
         if record.copyableTranscript != nil {
             Button("Copy Transcript") {
                 state.copyHistoryTranscript(recordID: record.id)
+            }
+            .disabled(state.pipelineState.isActive)
+        }
+        if record.inspectablePrompt != nil {
+            Button("Copy Prompt") {
+                state.copyHistoryPrompt(recordID: record.id)
             }
             .disabled(state.pipelineState.isActive)
         }

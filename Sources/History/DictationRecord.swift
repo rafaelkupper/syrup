@@ -20,6 +20,9 @@ struct DictationRecord: Identifiable, Equatable, Sendable, Codable {
     let duration: TimeInterval?
     /// True only when this record came from a local Transcribe-only run (not a contextual workflow with an unknown provider).
     let isTranscribeOnly: Bool
+    /// The composed prompt instruction sent to the AI provider, always excluding captured selection
+    /// context. Nil for Transcribe-only runs and for history saved by older builds.
+    let promptSent: String?
 
     init(
         id: UUID,
@@ -31,7 +34,8 @@ struct DictationRecord: Identifiable, Equatable, Sendable, Codable {
         provider: TranslationProvider? = nil,
         openAIProfileID: UUID? = nil,
         duration: TimeInterval? = nil,
-        isTranscribeOnly: Bool? = nil
+        isTranscribeOnly: Bool? = nil,
+        promptSent: String? = nil
     ) {
         self.id = id
         self.finishedAt = finishedAt
@@ -42,13 +46,15 @@ struct DictationRecord: Identifiable, Equatable, Sendable, Codable {
         self.provider = provider
         self.openAIProfileID = provider == .openAICompatible ? openAIProfileID : nil
         self.duration = duration
-        self.isTranscribeOnly = (isTranscribeOnly ?? true) && Self.matchesTranscribeShape(
+        let resolvedIsTranscribeOnly = (isTranscribeOnly ?? true) && Self.matchesTranscribeShape(
             outcome: outcome,
             transcript: transcript,
             output: output,
             transformation: transformation,
             provider: provider
         )
+        self.isTranscribeOnly = resolvedIsTranscribeOnly
+        self.promptSent = Self.normalizedPrompt(promptSent, isTranscribeOnly: resolvedIsTranscribeOnly)
     }
 
     var canUseTranscriptFallback: Bool {
@@ -120,6 +126,42 @@ struct DictationRecord: Identifiable, Equatable, Sendable, Codable {
         }
     }
 
+    /// Prompt text available for inspection and copy in History detail: prefers the recorded
+    /// `promptSent`, or falls back to `instruction` on legacy `.custom` / `.revision` records.
+    /// Always `nil` for Transcribe-only runs and empty prompts.
+    var inspectablePrompt: String? {
+        guard isTranscribeOnly == false else { return nil }
+        if let promptSent,
+           promptSent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+            return promptSent
+        }
+        return switch transformation {
+        case .custom(_, let instruction, _), .revision(_, let instruction):
+            instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : instruction
+        case .translation, .polish, .contextual:
+            nil
+        }
+    }
+
+    /// True when this record came from a context-bearing or selected-text AI run whose captured
+    /// selection was excluded from history and from `promptSent`.
+    var promptOmittedSelectionContext: Bool {
+        guard isTranscribeOnly == false else { return false }
+        if case .contextual = transformation {
+            return true
+        }
+        return false
+    }
+
+    private static func normalizedPrompt(_ raw: String?, isTranscribeOnly: Bool) -> String? {
+        guard isTranscribeOnly == false,
+              let raw,
+              raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
+            return nil
+        }
+        return raw
+    }
+
     private static func matchesTranscribeShape(
         outcome: Outcome,
         transcript: String,
@@ -155,7 +197,7 @@ extension DictationRecord {
         duration = try container.decodeIfPresent(TimeInterval.self, forKey: .duration)
         let hasRawProviderKey = container.contains(.provider)
         let explicitTranscribeOnly = try container.decodeIfPresent(Bool.self, forKey: .isTranscribeOnly)
-        isTranscribeOnly = (explicitTranscribeOnly ?? true)
+        let resolvedIsTranscribeOnly = (explicitTranscribeOnly ?? true)
             && hasRawProviderKey == false
             && Self.matchesTranscribeShape(
                 outcome: outcome,
@@ -164,6 +206,9 @@ extension DictationRecord {
                 transformation: transformation,
                 provider: provider
             )
+        isTranscribeOnly = resolvedIsTranscribeOnly
+        let decodedPromptSent = try container.decodeIfPresent(String.self, forKey: .promptSent)
+        promptSent = Self.normalizedPrompt(decodedPromptSent, isTranscribeOnly: resolvedIsTranscribeOnly)
     }
 }
 

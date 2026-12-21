@@ -48,7 +48,8 @@ enum RunConfigurationBuilder {
             speechEngine: workflow.speechEngine,
             corrections: composedCorrections(for: inputs),
             backgroundAudio: workflow.backgroundAudio,
-            examples: workflow.examples
+            examples: workflow.examples,
+            historyPrompt: purpose.isTransformation ? snapshotInstruction : nil
         )
     }
 
@@ -105,7 +106,8 @@ enum RunConfigurationBuilder {
             speechVocabulary: configuration.speechVocabulary,
             speechEngine: configuration.speechEngine,
             corrections: configuration.corrections,
-            backgroundAudio: configuration.backgroundAudio
+            backgroundAudio: configuration.backgroundAudio,
+            historyPrompt: instruction
         )
     }
 
@@ -180,7 +182,8 @@ enum RunConfigurationBuilder {
             openAIProfileID: provider == .openAICompatible ? openAIProfileID : nil,
             transformation: snapshot,
             purpose: purpose,
-            examples: retryExamples
+            examples: retryExamples,
+            historyPrompt: instruction
         )
         return (configuration, inputText)
     }
@@ -224,7 +227,8 @@ enum RunConfigurationBuilder {
             speechVocabulary: [],
             speechEngine: workflow.speechEngine,
             corrections: corrections,
-            examples: workflow.examples
+            examples: workflow.examples,
+            historyPrompt: instruction
         )
     }
 
@@ -256,7 +260,8 @@ enum RunConfigurationBuilder {
             speechVocabulary: [],
             speechEngine: workflow.speechEngine,
             corrections: [],
-            examples: workflow.examples
+            examples: workflow.examples,
+            historyPrompt: instruction
         )
     }
 

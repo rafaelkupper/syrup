@@ -126,7 +126,8 @@ extension AppState {
                 transcript: completed.transcript,
                 transformation: completed.configuration.transformation,
                 provider: isTranscribeOnly ? nil : completed.configuration.provider,
-                isTranscribeOnly: isTranscribeOnly
+                isTranscribeOnly: isTranscribeOnly,
+                promptSent: isTranscribeOnly ? nil : completed.configuration.historyPrompt
             )
             throw error
         }
@@ -139,7 +140,8 @@ extension AppState {
             transcript: completed.transcript,
             output: completed.output,
             transformation: completed.configuration.transformation,
-            outcome: .success
+            outcome: .success,
+            promptSent: completed.configuration.historyPrompt
         )
         activeRun?.deliveryCommitted = true
         syncRecordingCueInteraction()
@@ -158,7 +160,8 @@ extension AppState {
             transcript: transcript,
             output: configuration.purpose.isRevision ? inputText : nil,
             transformation: configuration.transformation,
-            outcome: .failed(message: userMessage(for: deliveryError))
+            outcome: .failed(message: userMessage(for: deliveryError)),
+            promptSent: configuration.historyPrompt
         )
         if postedText {
             metrics.recordDeliveryMode(.streamedPartial, runID: runID)

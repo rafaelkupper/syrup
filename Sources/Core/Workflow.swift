@@ -597,4 +597,7 @@ struct RunConfiguration: Equatable, Sendable {
     var corrections: [Correction] = []
     var backgroundAudio: BackgroundAudioMode? = nil
     var examples: [FewShotExample] = []
+    /// Rendered prompt instruction safe to record in history: identical to `instruction` except
+    /// captured selection context is strictly excluded. Nil for Transcribe-only runs.
+    var historyPrompt: String? = nil
 }

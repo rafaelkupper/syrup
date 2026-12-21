@@ -14,12 +14,41 @@ protocol ResultActionsHost: AnyObject {
         outcome: DictationRecord.Outcome,
         provider: TranslationProvider?
     ) -> UUID
+    @discardableResult
+    func appendRecord(
+        transcript: String,
+        output: String?,
+        transformation: DictationRecord.TransformationSnapshot,
+        outcome: DictationRecord.Outcome,
+        provider: TranslationProvider?,
+        promptSent: String?
+    ) -> UUID
     /// Shows an error and notifies the person.
     func presentError(_ error: Error)
     /// An explicit copy succeeded: the pipeline shows idle.
     func showIdleAfterCopy()
     /// Paste Last copied: an error still on screen no longer applies. Any other state stays.
     func clearErrorAfterCopy()
+}
+
+extension ResultActionsHost {
+    @discardableResult
+    func appendRecord(
+        transcript: String,
+        output: String?,
+        transformation: DictationRecord.TransformationSnapshot,
+        outcome: DictationRecord.Outcome,
+        provider: TranslationProvider?,
+        promptSent: String?
+    ) -> UUID {
+        appendRecord(
+            transcript: transcript,
+            output: output,
+            transformation: transformation,
+            outcome: outcome,
+            provider: provider
+        )
+    }
 }
 
 /// Copying and pasting finished results while no run owns the pipeline: Copy last result, Paste last
@@ -38,6 +67,7 @@ final class ResultActions {
         let transformation: DictationRecord.TransformationSnapshot
         let provider: TranslationProvider?
         let isTranscribeOnly: Bool
+        var promptSent: String? = nil
     }
 
     /// Set by the commit point when the clipboard refused a finished result, cleared when it took one.
@@ -132,7 +162,8 @@ final class ResultActions {
                 output: result.output,
                 transformation: result.transformation,
                 outcome: .success,
-                provider: result.isTranscribeOnly ? nil : result.provider
+                provider: result.isTranscribeOnly ? nil : result.provider,
+                promptSent: result.isTranscribeOnly ? nil : result.promptSent
             )
             pendingClipboardResult = nil
         }
@@ -184,6 +215,11 @@ final class ResultActions {
             return
         }
         copyToClipboard(record.transcript)
+    }
+
+    func copyPlainText(_ text: String) {
+        guard acceptsNewRun else { return }
+        copyToClipboard(text)
     }
 
     func copyLastResult() {
