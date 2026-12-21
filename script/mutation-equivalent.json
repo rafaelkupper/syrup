@@ -160,6 +160,16 @@
       "before": "var address = address",
       "after": "let status = AudioObjectIsPropertySettable(object, &address, &settable)",
       "reason": "In SystemAudioHardware.isSettable. This local out-parameter seed is overwritten by AudioObjectIsPropertySettable when it returns noErr, and DeviceControl.isSettable throws readFailed(status) and discards settable whenever status != noErr, so seeding false vs true cannot change observable behavior."
+    },
+    {
+      "file": "Sources/Transcription/AppleTranscriber.swift",
+      "scope": "struct FileAnalyzerInputSequence: AsyncSequence, Sendable > struct Iterator: AsyncIteratorProtocol > mutating func next() async throws -> AnalyzerInput?",
+      "original": "sourceEnded = true",
+      "mutated": "",
+      "occurrence": 1,
+      "before": "}",
+      "after": "let drainedTail: [AVAudioPCMBuffer]",
+      "reason": "In FileAnalyzerInputSequence.Iterator.next. AudioBufferSequence is AsyncThrowingStream, whose iterator is fused at EOF and returns nil on subsequent calls without invoking its unfolding closure again; AnalyzerAudioConverter.finish() also drains AVAudioConverter to endOfStream so any subsequent call returns an empty array. Deleting sourceEnded = true only repeats that fused nil read and empty finish drain before calling tracker.markDrainCompleted() and returning nil, producing identical outputs and tracker state."
     }
   ]
 }
