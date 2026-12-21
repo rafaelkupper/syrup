@@ -555,8 +555,11 @@ final class SpyAutoPaster: AutoPasting {
     var isTrusted: Bool
     var pasteError: (any Error)?
     var strategy: PasteStrategy = .commandV(9)
+    var isSecureInputActive = false
+    var returnKeyResult = true
     private(set) var requestTrustCount = 0
     private(set) var pasteCount = 0
+    private(set) var returnKeyCount = 0
 
     init(isTrusted: Bool = true, pasteError: (any Error)? = nil) {
         self.isTrusted = isTrusted
@@ -572,6 +575,14 @@ final class SpyAutoPaster: AutoPasting {
         if let pasteError {
             throw pasteError
         }
+    }
+
+    func postReturnKey() -> Bool {
+        guard isTrusted, isSecureInputActive == false else {
+            return false
+        }
+        returnKeyCount += 1
+        return returnKeyResult
     }
 }
 

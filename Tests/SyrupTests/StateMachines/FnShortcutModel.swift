@@ -463,7 +463,7 @@ private struct FnTransition {
 
     private mutating func perform(_ command: PipelineCommand, byFn: Bool) {
         switch command {
-        case .ignore, .startRevision:
+        case .ignore, .startRevision, .startDictateAndSend:
             break
         case .startRun:
             setApp(.recording(age: 0, byFn: byFn, hybridLatched: false))

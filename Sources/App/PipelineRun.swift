@@ -36,6 +36,8 @@ final class PipelineRun {
     let autoPasteEnabled: Bool
     let streamingDeliveryEnabled: Bool
     let typeInsteadOfPaste: Bool
+    let sendsAfterPaste: Bool
+    let triggerTargetProcessID: pid_t?
     let showRecordingCue: Bool
     let showLiveTranscript: Bool
     let transformsOnPause: Bool
@@ -100,6 +102,8 @@ final class PipelineRun {
         startedFromRevisionMenu: Bool = false,
         isPreQualifiedModifierHold: Bool = false,
         holdsPaste: Bool = false,
+        sendsAfterPaste: Bool = false,
+        triggerTargetProcessID: pid_t? = nil,
         startedByDeepLink: Bool = false,
         activities: any ProcessActivityControlling,
         isVoiceInput: Bool = true,
@@ -118,6 +122,8 @@ final class PipelineRun {
         autoPasteEnabled = pastes
         streamingDeliveryEnabled = pastes && settings.streamingDeliveryEnabled
         typeInsteadOfPaste = pastes && settings.typeInsteadOfPaste
+        self.sendsAfterPaste = sendsAfterPaste
+        self.triggerTargetProcessID = triggerTargetProcessID
         showRecordingCue = settings.showRecordingCue
         showLiveTranscript = settings.showLiveTranscript
         preferFastTranscription = settings.preferFastTranscription
@@ -162,7 +168,8 @@ final class PipelineRun {
             hotkeyMode: hotkeyMode,
             triggerWorkflowID: triggerWorkflowID,
             deliveryCommitted: deliveryCommitted,
-            isLatched: isLatched
+            isLatched: isLatched,
+            sendsAfterPaste: sendsAfterPaste
         )
     }
 

@@ -113,6 +113,13 @@ struct DictationSettingsPane: View {
             }
 
             LabeledContent {
+                KeyboardShortcuts.Recorder(for: .dictateAndSend) { _ in shortcutChangeHandler() }
+            } label: {
+                Text("Dictate & Send")
+                Text("Pastes into the same active app and presses Return. Requires auto-paste and Accessibility.")
+            }
+
+            LabeledContent {
                 KeyboardShortcuts.Recorder(for: .revise) { _ in shortcutChangeHandler() }
             } label: {
                 Text("Revise last result")

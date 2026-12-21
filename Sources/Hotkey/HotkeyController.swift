@@ -7,6 +7,8 @@ extension KeyboardShortcuts.Name {
         default: .init(.backtick, modifiers: [.option])
     )
 
+    static let dictateAndSend = Self("dictateAndSend")
+
     static let revise = Self(
         "revise",
         default: .init(.backtick, modifiers: [.option, .shift])
@@ -114,6 +116,18 @@ final class HotkeyController {
             }
         }
 
+        registration.onKeyDown(for: .dictateAndSend) { [weak self] in
+            Task { @MainActor in
+                self?.handleDictateAndSendPress()
+            }
+        }
+
+        registration.onKeyUp(for: .dictateAndSend) { [weak appState] in
+            Task { @MainActor in
+                appState?.dictateAndSendTriggerReleased()
+            }
+        }
+
         registration.onKeyDown(for: .revise) { [weak self] in
             Task { @MainActor in
                 self?.handleRevisePress()
@@ -186,6 +200,11 @@ final class HotkeyController {
     private func handleDictatePress() {
         suppressModifierForCarbonShortcut()
         appState?.triggerPressed()
+    }
+
+    private func handleDictateAndSendPress() {
+        suppressModifierForCarbonShortcut()
+        appState?.dictateAndSendTriggerPressed()
     }
 
     private func handleRevisePress() {
@@ -265,7 +284,7 @@ final class HotkeyController {
     func setListening(_ listening: Bool) {
         if listening, isListening { return }
         isListening = listening
-        let names: [KeyboardShortcuts.Name] = [.dictate, .revise, .pasteLast, .switchWorkflow]
+        let names: [KeyboardShortcuts.Name] = [.dictate, .dictateAndSend, .revise, .pasteLast, .switchWorkflow]
             + registeredWorkflowIDs.map { .dictateWorkflow($0) }
         for name in names {
             if listening { registration.enable(name) } else { registration.disable(name) }

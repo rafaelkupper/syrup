@@ -105,8 +105,14 @@ extension AppState {
             runID: runID, recordReleaseToClipboard: recordReleaseToClipboard
         )
         metrics.recordDeliveryMode(.atomic, runID: runID)
-        try await delivery.autoPaste(fitted.text, run: run, knownContext: fitted.context,
-                                     isCurrentRun: currentRunCheck(runID))
+        let delivered = try await delivery.autoPaste(
+            fitted.text, run: run, knownContext: fitted.context,
+            isCurrentRun: currentRunCheck(runID)
+        )
+        try await delivery.sendReturnIfEligible(
+            run: run, deliveredToTarget: delivered,
+            isCurrentRun: currentRunCheck(runID)
+        )
         return transformedText
     }
 
@@ -329,10 +335,23 @@ extension AppState {
             runID: runID, recordReleaseToClipboard: recordReleaseToClipboard
         )
 
+        let deliveredToTarget: Bool
         if typist.hasPostedText == false, (atomicFallbackText != nil || typesIntoEditor == false) {
-            try await delivery.autoPaste(fitted.text, run: run, knownContext: fitted.context,
-                                         isCurrentRun: currentRunCheck(runID))
+            deliveredToTarget = try await delivery.autoPaste(
+                fitted.text, run: run, knownContext: fitted.context,
+                isCurrentRun: currentRunCheck(runID)
+            )
+        } else {
+            deliveredToTarget = typesIntoEditor
+                && typist.hasPostedText
+                && typist.stopReason == nil
+                && atomicFallbackText == nil
         }
+
+        try await delivery.sendReturnIfEligible(
+            run: run, deliveredToTarget: deliveredToTarget,
+            isCurrentRun: currentRunCheck(runID)
+        )
 
         if atomicFallbackText != nil {
             if typist.hasPostedText {

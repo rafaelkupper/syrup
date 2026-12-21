@@ -31,7 +31,7 @@ struct HotkeyPauseTests {
         #expect(registration.enabled.isEmpty)
         controller.setCancelShortcutEnabled(false)
         controller.setListening(true)
-        #expect(registration.enabled == [.dictate, .revise, .pasteLast, .switchWorkflow, .dictateWorkflow(added)])
+        #expect(registration.enabled == [.dictate, .dictateAndSend, .revise, .pasteLast, .switchWorkflow, .dictateWorkflow(added)])
         #expect(!registration.enabled.contains(.dictateWorkflow(removed)))
     }
 
@@ -89,7 +89,7 @@ struct HotkeyPauseTests {
         let enabledBefore = registration.enabled
         let enableCountBefore = registration.enableCount
         #expect(enabledBefore == [
-            .dictate, .revise, .pasteLast, .switchWorkflow,
+            .dictate, .dictateAndSend, .revise, .pasteLast, .switchWorkflow,
             .dictateWorkflow(a.id), .dictateWorkflow(b.id), .dictateWorkflow(c.id),
         ])
 

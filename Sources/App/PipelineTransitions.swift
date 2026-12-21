@@ -32,6 +32,8 @@ enum PipelineState: Hashable {
 enum PipelineEvent: Equatable {
     case triggerPressed(workflowID: UUID?)
     case triggerReleased(workflowID: UUID?)
+    case dictateAndSendPressed
+    case dictateAndSendReleased
     case revisionPressed
     case revisionReleased
     case revisionMenu
@@ -43,6 +45,7 @@ enum PipelineEvent: Equatable {
 enum PipelineCommand: Equatable {
     case ignore
     case startRun(workflowID: UUID?)
+    case startDictateAndSend
     case startRevision
     case latchOrStopRecording
     case stopRecording
@@ -56,6 +59,7 @@ struct ActiveRunTraits: Equatable {
     var triggerWorkflowID: UUID?
     var deliveryCommitted: Bool
     var isLatched: Bool
+    var sendsAfterPaste: Bool = false
 }
 
 /// Every legal transition for trigger, release, revision, and cancel events, in one pure function.
@@ -72,7 +76,7 @@ enum PipelineTransitions {
         case (.triggerPressed(let workflowID), .idle), (.triggerPressed(let workflowID), .error):
             return .startRun(workflowID: workflowID)
         case (.triggerPressed(let workflowID), .recording):
-            guard let run, run.isRevision == false, run.triggerWorkflowID == workflowID,
+            guard let run, run.isRevision == false, run.sendsAfterPaste == false, run.triggerWorkflowID == workflowID,
                   run.hotkeyMode == .toggle || (run.hotkeyMode == .hybrid && run.isLatched)
             else { return .ignore }
             return .stopRecording
@@ -81,7 +85,7 @@ enum PipelineTransitions {
             return run?.deliveryCommitted == true ? .ignore : .cancelRun
 
         case (.triggerReleased(let workflowID), .recording):
-            guard let run, run.isRevision == false, run.triggerWorkflowID == workflowID else { return .ignore }
+            guard let run, run.isRevision == false, run.sendsAfterPaste == false, run.triggerWorkflowID == workflowID else { return .ignore }
             switch run.hotkeyMode {
             case .hold:
                 return .stopRecording
@@ -91,6 +95,28 @@ enum PipelineTransitions {
                 return .ignore
             }
         case (.triggerReleased, _):
+            return .ignore
+
+        case (.dictateAndSendPressed, .idle), (.dictateAndSendPressed, .error):
+            return .startDictateAndSend
+        case (.dictateAndSendPressed, .recording):
+            guard let run, run.isRevision == false, run.sendsAfterPaste,
+                  run.hotkeyMode == .toggle || (run.hotkeyMode == .hybrid && run.isLatched)
+            else { return .ignore }
+            return .stopRecording
+        case (.dictateAndSendPressed, .transcribing), (.dictateAndSendPressed, .translating):
+            return run?.deliveryCommitted == true ? .ignore : .cancelRun
+        case (.dictateAndSendReleased, .recording):
+            guard let run, run.isRevision == false, run.sendsAfterPaste else { return .ignore }
+            switch run.hotkeyMode {
+            case .hold:
+                return .stopRecording
+            case .hybrid:
+                return run.isLatched ? .ignore : .latchOrStopRecording
+            case .toggle:
+                return .ignore
+            }
+        case (.dictateAndSendReleased, _):
             return .ignore
 
         case (.revisionPressed, .idle), (.revisionPressed, .error),

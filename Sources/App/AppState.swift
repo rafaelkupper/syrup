@@ -364,6 +364,14 @@ final class AppState {
         let base: String?
         if isRevisionRun {
             base = "Revising last result"
+        } else if activeRun?.sendsAfterPaste == true {
+            if let workflowID = activeRun?.configuration.workflowID,
+               workflowID != settings.activeWorkflow.id,
+               let workflow = settings.workflowList.workflows.first(where: { $0.id == workflowID }) {
+                base = "\(workflow.name) · Send"
+            } else {
+                base = "Dictate & Send"
+            }
         } else if let workflowID = activeRun?.configuration.workflowID,
                   workflowID != settings.activeWorkflow.id,
                   let workflow = settings.workflowList.workflows.first(where: { $0.id == workflowID }) {
@@ -441,6 +449,13 @@ final class AppState {
                 runModeOverride: startOptions?.modeOverride,
                 preQualifiedModifierHold: startOptions?.isPreQualifiedModifierHold == true
             )
+        case .startDictateAndSend:
+            startRun(
+                workflowID: nil,
+                runModeOverride: startOptions?.modeOverride,
+                preQualifiedModifierHold: startOptions?.isPreQualifiedModifierHold == true,
+                sendsAfterPaste: true
+            )
         case .startRevision:
             startRevision(startedFromMenu: stopReason == .menu)
         case .latchOrStopRecording:
@@ -470,6 +485,22 @@ final class AppState {
     func triggerReleased(workflowID: UUID? = nil) {
         guard isHotkeyPaused == false else { return }
         perform(command(for: .triggerReleased(workflowID: workflowID)))
+    }
+
+    func dictateAndSendTriggerPressed(runMode: HotkeyMode? = nil) {
+        guard isHotkeyPaused == false else { return }
+        perform(
+            command(for: .dictateAndSendPressed),
+            startOptions: RunStartOptions(
+                modeOverride: runMode,
+                isPreQualifiedModifierHold: false
+            )
+        )
+    }
+
+    func dictateAndSendTriggerReleased() {
+        guard isHotkeyPaused == false else { return }
+        perform(command(for: .dictateAndSendReleased))
     }
 
     func revisionTriggerPressed() {
@@ -753,7 +784,8 @@ final class AppState {
     private func startRun(
         workflowID: UUID?,
         runModeOverride: HotkeyMode?,
-        preQualifiedModifierHold: Bool
+        preQualifiedModifierHold: Bool,
+        sendsAfterPaste: Bool = false
     ) {
         dismissWorkflowSwitcher()
         let (workflow, foregroundPID) = resolvedWorkflow(workflowID: workflowID)
@@ -763,7 +795,8 @@ final class AppState {
             foregroundPID: foregroundPID,
             runModeOverride: runModeOverride,
             preQualifiedModifierHold: preQualifiedModifierHold,
-            holdsPaste: holdsPasteNow
+            holdsPaste: holdsPasteNow,
+            sendsAfterPaste: sendsAfterPaste
         )
     }
 
@@ -796,6 +829,7 @@ final class AppState {
         runModeOverride: HotkeyMode?,
         preQualifiedModifierHold: Bool = false,
         holdsPaste: Bool,
+        sendsAfterPaste: Bool = false,
         startedByDeepLink: Bool = false
     ) {
         let inputs = settings.runInputs(for: workflow)
@@ -808,6 +842,8 @@ final class AppState {
             hotkeyModeOverride: runModeOverride,
             isPreQualifiedModifierHold: preQualifiedModifierHold,
             holdsPaste: holdsPaste,
+            sendsAfterPaste: sendsAfterPaste,
+            triggerTargetProcessID: foregroundPID,
             startedByDeepLink: startedByDeepLink,
             activities: processActivity,
             isVoiceInput: workflow.input == .voice,

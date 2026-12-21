@@ -15,6 +15,11 @@ protocol AutoPasting: AnyObject {
     func requestTrust()
     var strategy: PasteStrategy { get }
     func paste(keyCode: CGKeyCode) throws
+    func postReturnKey() -> Bool
+}
+
+extension AutoPasting {
+    func postReturnKey() -> Bool { false }
 }
 
 @MainActor
@@ -25,6 +30,7 @@ final class AutoPaster: AutoPasting {
     private let keyCodeResolver: @MainActor () -> CGKeyCode
     private let frontmostBundleURL: @MainActor () -> URL?
     private let eventPoster: (CGKeyCode) -> Bool
+    private let returnEventPoster: () -> Bool
 
     init(
         trustStatus: @escaping () -> Bool = { AXIsProcessTrusted() },
@@ -61,7 +67,8 @@ final class AutoPaster: AutoPasting {
             keyDown.post(tap: .cghidEventTap)
             keyUp.post(tap: .cghidEventTap)
             return true
-        }
+        },
+        returnEventPoster: @escaping () -> Bool = AutoPaster.postUnshiftedReturnEvent
     ) {
         self.trustStatus = trustStatus
         self.trustRequester = trustRequester
@@ -69,6 +76,7 @@ final class AutoPaster: AutoPasting {
         self.frontmostBundleURL = frontmostBundleURL
         self.keyCodeResolver = keyCodeResolver
         self.eventPoster = eventPoster
+        self.returnEventPoster = returnEventPoster
     }
 
     var isTrusted: Bool {
@@ -95,5 +103,44 @@ final class AutoPaster: AutoPasting {
         guard eventPoster(keyCode) else {
             throw AutoPasteError.eventCreationFailed
         }
+    }
+
+    func postReturnKey() -> Bool {
+        guard isTrusted, secureInputStatus() == false else {
+            return false
+        }
+        return returnEventPoster()
+    }
+
+    nonisolated static func returnKeyEvents() -> (CGEvent, CGEvent)? {
+        let source = CGEventSource(stateID: .combinedSessionState)
+        guard
+            let keyDown = CGEvent(
+                keyboardEventSource: source,
+                virtualKey: CGKeyCode(kVK_Return),
+                keyDown: true
+            ),
+            let keyUp = CGEvent(
+                keyboardEventSource: source,
+                virtualKey: CGKeyCode(kVK_Return),
+                keyDown: false
+            )
+        else {
+            return nil
+        }
+
+        // Explicitly clear flags so any physically held modifier cannot alter Return.
+        keyDown.flags = []
+        keyUp.flags = []
+        return (keyDown, keyUp)
+    }
+
+    nonisolated private static func postUnshiftedReturnEvent() -> Bool {
+        guard let (keyDown, keyUp) = returnKeyEvents() else {
+            return false
+        }
+        keyDown.post(tap: .cghidEventTap)
+        keyUp.post(tap: .cghidEventTap)
+        return true
     }
 }

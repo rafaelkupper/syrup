@@ -161,6 +161,35 @@ final class DeliveryCoordinator {
         return false
     }
 
+    /// Sends a single synthetic unshifted Return key only when every Dictate & Send safety gate holds:
+    /// 1. The run was explicitly started via the Dictate & Send shortcut (`run.sendsAfterPaste`).
+    /// 2. Text actually landed in the target editor (`deliveredToTarget`).
+    /// 3. The trigger-time target application PID is still frontmost (enforced even when global
+    ///    `pinDeliveryTarget` is off) and any pinned target element still holds focus.
+    /// 4. Accessibility is trusted and Secure Event Input is inactive (rechecked by `postReturnKey()`).
+    @discardableResult
+    func sendReturnIfEligible(
+        run: PipelineRun,
+        deliveredToTarget: Bool,
+        isCurrentRun: @escaping @MainActor () -> Bool
+    ) async throws -> Bool {
+        guard run.sendsAfterPaste, deliveredToTarget else { return false }
+        guard let expectedPID = run.triggerTargetProcessID else { return false }
+        guard isCurrentRun(), Task.isCancelled == false else { throw CancellationError() }
+        guard frontmostApplication(false).processID == expectedPID else { return false }
+        guard await targetIsCurrent(run) else { return false }
+        guard isCurrentRun(), Task.isCancelled == false else { throw CancellationError() }
+        if autoPasteDelayNanoseconds > 0 {
+            try await autoPasteSleeper(autoPasteDelayNanoseconds)
+            guard isCurrentRun(), Task.isCancelled == false else { throw CancellationError() }
+        }
+        guard frontmostApplication(false).processID == expectedPID else { return false }
+        guard await targetIsCurrent(run) else { return false }
+        guard isCurrentRun(), Task.isCancelled == false else { throw CancellationError() }
+        guard autoPaster.isTrusted else { return false }
+        return autoPaster.postReturnKey()
+    }
+
     /// A pinned delivery found no editor to capture, so nothing changed: Accessibility is off, or no
     /// field had focus. Says which, instead of "the editor changed". The result is on the clipboard.
     func notifyNoCapturedTarget() {

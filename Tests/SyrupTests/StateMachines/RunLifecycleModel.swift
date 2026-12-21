@@ -386,7 +386,7 @@ private struct Transition {
 
     private mutating func perform(_ command: PipelineCommand, reason: RunStopReason = .hotkey) {
         switch command {
-        case .ignore:
+        case .ignore, .startDictateAndSend:
             break
         case .startRun(let workflowID):
             startRun(.dictation(workflowID == nil ? .dictate : .workflow), startedFromMenu: false)
