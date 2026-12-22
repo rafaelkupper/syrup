@@ -226,6 +226,10 @@ The following checks require the signed production app and have not been establi
 ## Review correction checks
 
 - Pause the hotkeys and confirm their combinations reach another app. Edit the main and workflow shortcuts while paused, then verify they remain inactive until resumed. Repeat with an active recording and confirm pause cancels it.
+- Pause from the menu, turn on a Focus with the Syrup filter, and start **Revise last result** from the menu. Turn the Focus off while it records and again while it processes. Confirm the revision finishes and shortcuts stay paused.
+- In **Dictation > Shortcuts**, record the Dictate shortcut in another field, then in a workflow's **Its own shortcut**. Confirm the field goes back to its previous shortcut, names Dictate, and Dictate still works from another app. Record a free shortcut and confirm the message goes away.
+- Add a website route, then dictate on that site in Safari and in a Chromium browser. Confirm the cue names the routed workflow and the first word is kept. Freeze the browser (`kill -STOP <pid>`) and dictate again: recording starts at once, Esc still cancels, and the app, category, or default workflow runs. Resume it with `kill -CONT <pid>`.
+- Route one website to a selected-text workflow and another to a voice workflow. On the first, confirm the microphone indicator never appears. Hold Right ⌘ there and confirm nothing runs.
 - Start a slow connection test, edit the URL or model, and start another test. The earlier completion must not replace the current status. Repeat after changing or removing the saved key.
 - Run Codex against a disposable account home and fixture endpoint. Confirm the invocation uses `--ephemeral` and creates no session transcript. Do not inspect personal Codex session contents for this check.
 - With Codex CLI selected, run a selected-text workflow on text that asks the model to run a shell command and print a local file. Confirm the result is the transformed text, with no file contents, and that the CLI's stderr shows no tool call. A run on 2026-11-13 with codex-cli 0.167.2 translated such text as data.

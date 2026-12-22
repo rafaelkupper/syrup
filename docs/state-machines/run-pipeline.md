@@ -35,6 +35,7 @@ stateDiagram-v2
     Idle --> Translating: selected-text run or retry starts
     Error --> Translating: selected-text run or retry starts
     Recording --> Transcribing: the stop reaches the run task
+    Recording --> Translating: the browser's page names a selected-text workflow
     Recording --> Idle: Esc, pausing shortcuts, or a hold released within 300 ms
     Recording --> Error: microphone or recognizer fails
     Transcribing --> Translating: transcript arrives
@@ -51,7 +52,7 @@ Invariants:
 
 - A run owns the pipeline exactly while the state is recording, transcribing, or translating. Enforced: `beginRun` sets both, `clearRunTracking` clears the run before the state leaves; model-checked.
 - Only the shortcut that started a recording stops it; another workflow's shortcut or the revise shortcut is ignored. Enforced in `PipelineTransitions`; model-checked.
-- Paused shortcuts change nothing; pausing cancels a run that has not committed. Enforced by the guards in `triggerPressed` and friends and by `isHotkeyPaused`'s `didSet`; model-checked.
+- Paused shortcuts change nothing; pausing cancels a run that has not committed. Enforced by the guards in `triggerPressed` and friends and by the `didSet` of `pauseReasons`; model-checked. Only the change from no pause reason to one cancels: a second reason coming or going leaves a revision, retry, or Run again started while paused alone (`HotkeyPauseTests`, not in the model).
 - The cancel shortcut is enabled exactly while not paused and the state is recording, transcribing, or translating. Enforced by `pipelineState`'s `didSet`; checked by the conformance replay.
 - From every state, idle can be reached, and without further input every run ends, given the duration limit. Model-checked.
 - `PipelineEvent.finishRecording` maps to `.stopRecording` in `.recording` when an active run exists (and `.ignore` otherwise), driving interactive cue Finish with `RunStopReason.cue`. `RunLifecycleModel` and `RunLifecycleConformanceTests` explore and replay `.cueFinish`, `.cueCancel`, and live `cueControls` across all 6 configurations.
@@ -60,7 +61,9 @@ Tests: `PipelineTransitionsTests` (the whole event table), `AppStateTriggerTests
 
 ## Recording phase
 
-While the state is recording, `PipelineRun.recordingPhase` decides what a stop does. In hold mode, a hold released within 300 ms is a tap and is discarded (except for pre-qualified Right ⌘ / Right ⌥ holds, which already waited 300 ms in `FnKeyGesture`). In hybrid mode, releasing within 300 ms while unlatched routes through `PipelineCommand.latchOrStopRecording`, sets `PipelineRun.isLatched = true`, and keeps recording hands-free until a second press of the same shortcut stops it (revisions started from the menu in hybrid mode start latched); releasing at or past 300 ms stops like hold mode. A hotkey stop after a loud buffer starts a release tail, so a last word spoken while releasing is kept; it ends at the first quiet buffer or after 200 ms. Menu stops, interactive cue Finish stops (`RunStopReason.cue`), the duration limit, and failures stop at once; `cue` and `failure` also cut an active release tail short immediately, and `cue` skips the `< 300 ms` hold discard.
+While the state is recording, `PipelineRun.recordingPhase` decides what a stop does. In hold mode, a hold released within 300 ms of the key press is a tap and is discarded (except for pre-qualified Right ⌘ / Right ⌥ holds, which already waited 300 ms in `FnKeyGesture`). In hybrid mode, releasing within 300 ms while unlatched routes through `PipelineCommand.latchOrStopRecording`, sets `PipelineRun.isLatched = true`, and keeps recording hands-free until a second press of the same shortcut stops it (revisions started from the menu in hybrid mode start latched); releasing at or past 300 ms stops like hold mode. A hotkey stop after a loud buffer starts a release tail, so a last word spoken while releasing is kept; it ends at the first quiet buffer or after 200 ms. Menu stops, interactive cue Finish stops (`RunStopReason.cue`), the duration limit, and failures stop at once; `cue` and `failure` also cut an active release tail short immediately, and `cue` skips the `< 300 ms` hold discard.
+
+While website routes leave both voice and selected text possible (`PipelineRun.pendingWebsiteRoute == .workflowAndInput`), the state is already recording but the microphone is not open yet. A hold released within 300 ms then only sets `wasReleasedEarly`. Once the page is known, at most 250 ms after the lookup starts, a voice workflow discards the tap and a selected-text workflow goes on to translating.
 
 State: [`PipelineRun.recordingPhase`](../../Sources/App/PipelineRun.swift#L64), [`PipelineRun.lastBufferWasQuiet`](../../Sources/App/PipelineRun.swift#L65), [`PipelineRun.releaseTailDeadline`](../../Sources/App/PipelineRun.swift#L70), [`PipelineRun.recordingDurationTask`](../../Sources/App/PipelineRun.swift#L62), [`PipelineRun.stopWaiter`](../../Sources/App/PipelineRun.swift#L63), decisions in [`ReleaseTail`](../../Sources/App/ReleaseTail.swift#L19) and [`requestStopRecording`](../../Sources/App/AppState+VoiceRun.swift#L337).
 
@@ -87,7 +90,7 @@ Invariants:
 - The duration limit stops only a run still capturing. Enforced in `stopRecordingIfDurationExceeded`; model-checked.
 - A hold released within 300 ms is discarded silently, for dictation and revision alike. Model-checked: no clipboard write, history, error, or flash.
 
-Tests: `ReleaseTailDecisionTests`, `ReleaseTailPipelineTests`, `ShortTapTests`, `AppStateTriggerTests.recordingDurationLimitStopsRecordingAndCompletesPipeline`, `RunLifecycleModelTests`.
+Tests: `ReleaseTailDecisionTests`, `ReleaseTailPipelineTests`, `ShortTapTests`, `TriggerTimingTests`, `WebsiteLookupTests`, `AppStateTriggerTests.recordingDurationLimitStopsRecordingAndCompletesPipeline`, `RunLifecycleModelTests`.
 
 ## Run task and the commit point
 

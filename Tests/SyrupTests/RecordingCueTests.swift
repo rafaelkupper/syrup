@@ -334,6 +334,67 @@ struct RecordingCuePresentationTests {
         #expect(model.transcript.isEmpty)
     }
 
+    /// The cue shows one line, cut at its start. However long the dictation, it lays out only the end.
+    @Test
+    func theCueLaysOutOnlyTheEndOfALongDictation() async {
+        let limit = RecordingCueController.maximumPreviewCharacters
+        #expect(limit == 300)
+        let model = RecordingCueModel()
+        let controller = RecordingCueController(model: model, typewriterIntervalNanoseconds: 0)
+        defer { controller.apply(.hidden) }
+        controller.apply(.recording(caption: nil))
+
+        var shown: [String] = []
+        func show(_ text: String) async {
+            controller.updateTranscript(text)
+            await waitFor {
+                if shown.last != model.transcript { shown.append(model.transcript) }
+                return model.transcript == String(text.suffix(limit))
+            }
+        }
+        // Up to the limit nothing is cut.
+        let atLimit = String(repeating: "a", count: limit - 1) + "b"
+        await show(atLimit)
+        #expect(model.transcript == atLimit)
+
+        let words = (0..<2_000).map { "word\($0)" }
+        let long = words.prefix(1_000).joined(separator: " ")
+        await show(long)
+        #expect(model.transcript.count == limit)
+        #expect(model.transcript.hasSuffix("word999"))
+
+        // More speech moves the end along. It never empties the line or types it again from the start.
+        shown = []
+        await show(words.joined(separator: " "))
+        #expect(model.transcript.hasSuffix("word1999"))
+        #expect(shown.isEmpty == false)
+        #expect(shown.allSatisfy { $0.count == limit })
+    }
+
+    @Test
+    func theIdleCueIsBuiltAheadOfTimeOnlyWhenItWillBeUsed() async {
+        let cue = SpyRecordingCue()
+        let settings = makeCueTestSettings()
+        let state = makeCueState(recordingCue: cue, transcriber: FakeTranscriber(.suspended), settings: settings)
+        #expect(cue.prewarmCount == 0)
+
+        settings.showRecordingCue = false
+        await state.prewarmRecordingCue(after: .zero).value
+        #expect(cue.prewarmCount == 0)
+
+        // A run builds the cue itself, and must not share the main actor with this.
+        settings.showRecordingCue = true
+        state.triggerPressed()
+        await state.prewarmRecordingCue(after: .zero).value
+        #expect(cue.prewarmCount == 0)
+        state.cancelRequested()
+        await state.waitForPendingWork()
+
+        await state.prewarmRecordingCue(after: .zero).value
+        #expect(cue.prewarmCount == 1)
+        #expect(cue.states.last == .hidden)
+    }
+
     @Test
     func recordingCueCaptionReflectsHybridAndModifierLatchesWithBaseCaptions() async {
         let cue = SpyRecordingCue()
@@ -465,6 +526,11 @@ private final class SpyRecordingCue: RecordingCuePresenting {
 
     func updateTranscript(_ text: String) {
         transcripts.append(text)
+    }
+
+    private(set) var prewarmCount = 0
+    func prewarm() {
+        prewarmCount += 1
     }
 }
 

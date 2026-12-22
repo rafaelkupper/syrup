@@ -36,7 +36,7 @@ final class SelectionReader: SelectionReading {
             SelectionReader.captureSelection(
                 from: AXUIElementCreateApplication(processID),
                 processID: processID,
-                copyAttribute: SelectionReader.copyAttribute
+                copyAttribute: AccessibilityAttribute.copy
             )
         }
     ) {
@@ -128,17 +128,5 @@ final class SelectionReader: SelectionReading {
         }
 
         return selectedTextValue as? String
-    }
-
-    nonisolated static func copyAttribute(
-        _ attribute: CFString,
-        from element: AXUIElement
-    ) -> CFTypeRef? {
-        AXUIElementSetMessagingTimeout(element, DeliveryTarget.messagingTimeout)
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success else {
-            return nil
-        }
-        return value
     }
 }

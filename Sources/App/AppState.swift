@@ -79,13 +79,17 @@ final class AppState {
 
     private(set) var pauseReasons: Set<PauseReason> = [] {
         didSet {
-            if isHotkeyPaused {
-                dismissWorkflowSwitcher()
-                if activeRun?.isFileInput != true {
-                    cancelRequested()
+            // Only the change from listening to paused ends a run. Revise, Retry, and Run again work
+            // while paused, so a second reason coming or going must leave their run alone.
+            if isHotkeyPaused != (oldValue.isEmpty == false) {
+                if isHotkeyPaused {
+                    dismissWorkflowSwitcher()
+                    if activeRun?.isFileInput != true {
+                        cancelRequested()
+                    }
                 }
+                hotkeyController?.setListening(isHotkeyPaused == false)
             }
-            hotkeyController?.setListening(isHotkeyPaused == false)
             syncRecordingCueInteraction()
         }
     }
@@ -134,7 +138,10 @@ final class AppState {
     @ObservationIgnored let metrics: any PipelineMetricsRecording
     @ObservationIgnored let captureDeliveryTarget: @MainActor (pid_t?) async -> DeliveryTarget?
     @ObservationIgnored let frontmostApplication: @MainActor (Bool) -> (bundleID: String?, processID: pid_t?)
-    @ObservationIgnored let frontmostBrowserURL: @MainActor (pid_t) -> String?
+    /// Asks the browser for its page address and can wait on it, so it never runs on the main actor.
+    @ObservationIgnored let frontmostBrowserURL: @Sendable (pid_t) async -> String?
+    /// How long a run waits for that address before it goes on without a website route.
+    @ObservationIgnored private let websiteLookupLimit: Duration
     @ObservationIgnored let selectionReader: any SelectionReading
     @ObservationIgnored let maximumRecordingDurationNanoseconds: UInt64?
     @ObservationIgnored let recordingDurationSleeper: RecordingDurationSleeper
@@ -208,7 +215,9 @@ final class AppState {
         outputDucker: OutputDucker?,
         inputVolumeBooster: InputVolumeBooster?,
         frontmostApplication: @escaping @MainActor (Bool) -> (bundleID: String?, processID: pid_t?),
-        frontmostBrowserURL: @escaping @MainActor (pid_t) -> String? = { _ in nil },
+        frontmostBrowserURL: @escaping @Sendable (pid_t) async -> String? = { _ in nil },
+        // Below `minimumHold`, so a press is never judged too short before its workflow is known.
+        websiteLookupLimit: Duration = .milliseconds(250),
         captureDeliveryTarget: @escaping @MainActor (pid_t?) async -> DeliveryTarget?,
         errorResetDelayNanoseconds: UInt64 = 4_000_000_000,
         errorResetSleeper: @escaping ErrorResetSleeper = { nanoseconds in
@@ -247,6 +256,7 @@ final class AppState {
         self.captureDeliveryTarget = captureDeliveryTarget
         self.frontmostApplication = frontmostApplication
         self.frontmostBrowserURL = frontmostBrowserURL
+        self.websiteLookupLimit = websiteLookupLimit
         self.selectionReader = selectionReader
         self.streamingTypistFactory = streamingTypistFactory
         let delivery = DeliveryCoordinator(
@@ -316,8 +326,21 @@ final class AppState {
 
         if installHotkeys {
             self.installHotkeys()
+            settings.keepEverydayVerdictsReady()
+            prewarmRecordingCue(after: .seconds(1))
         }
         automation?.install(host: self)
+    }
+
+    /// Builds the hidden cue once launch has settled, so the first dictation does not wait for it before
+    /// the microphone opens. A run that got there first has already built it.
+    @discardableResult
+    func prewarmRecordingCue(after delay: Duration) -> Task<Void, Never> {
+        Task(priority: .utility) { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self, self.activeRun == nil, self.settings.showRecordingCue else { return }
+            self.recordingCue?.prewarm()
+        }
     }
 
     func installHotkeys(registration: any HotkeyRegistering = SystemHotkeyRegistration()) {
@@ -455,33 +478,27 @@ final class AppState {
     }
 
     private struct RunStartOptions {
-        let modeOverride: HotkeyMode?
-        let isPreQualifiedModifierHold: Bool
+        var modeOverride: HotkeyMode? = nil
+        var isPreQualifiedModifierHold = false
+        /// When the key went down. Nil means now, for a start that has no key press behind it.
+        var pressedAt: ContinuousClock.Instant? = nil
+        var context: TriggerContext? = nil
     }
 
     private func perform(
         _ command: PipelineCommand,
         stopReason: RunStopReason = .hotkey,
-        startOptions: RunStartOptions? = nil
+        startOptions: RunStartOptions = RunStartOptions()
     ) {
         switch command {
         case .ignore:
             break
         case .startRun(let workflowID):
-            startRun(
-                workflowID: workflowID,
-                runModeOverride: startOptions?.modeOverride,
-                preQualifiedModifierHold: startOptions?.isPreQualifiedModifierHold == true
-            )
+            startRun(workflowID: workflowID, options: startOptions)
         case .startDictateAndSend:
-            startRun(
-                workflowID: nil,
-                runModeOverride: startOptions?.modeOverride,
-                preQualifiedModifierHold: startOptions?.isPreQualifiedModifierHold == true,
-                sendsAfterPaste: true
-            )
+            startRun(workflowID: nil, options: startOptions, sendsAfterPaste: true)
         case .startRevision:
-            startRevision(startedFromMenu: stopReason == .menu)
+            startRevision(startedFromMenu: stopReason == .menu, pressedAt: startOptions.pressedAt)
         case .latchOrStopRecording:
             latchOrStopRecording()
         case .stopRecording:
@@ -491,17 +508,23 @@ final class AppState {
         }
     }
 
+    /// `pressedAt` is when the key went down, for a caller that had work to do first. `context` is what
+    /// `resolvedWorkflow` returned, for a caller that already had to ask.
     func triggerPressed(
         workflowID: UUID? = nil,
         runMode: HotkeyMode? = nil,
-        preQualifiedModifierHold: Bool = false
+        preQualifiedModifierHold: Bool = false,
+        pressedAt: ContinuousClock.Instant? = nil,
+        context: TriggerContext? = nil
     ) {
         guard isHotkeyPaused == false else { return }
         perform(
             command(for: .triggerPressed(workflowID: workflowID)),
             startOptions: RunStartOptions(
                 modeOverride: runMode,
-                isPreQualifiedModifierHold: preQualifiedModifierHold
+                isPreQualifiedModifierHold: preQualifiedModifierHold,
+                pressedAt: pressedAt,
+                context: context
             )
         )
     }
@@ -511,14 +534,11 @@ final class AppState {
         perform(command(for: .triggerReleased(workflowID: workflowID)))
     }
 
-    func dictateAndSendTriggerPressed(runMode: HotkeyMode? = nil) {
+    func dictateAndSendTriggerPressed(runMode: HotkeyMode? = nil, pressedAt: ContinuousClock.Instant? = nil) {
         guard isHotkeyPaused == false else { return }
         perform(
             command(for: .dictateAndSendPressed),
-            startOptions: RunStartOptions(
-                modeOverride: runMode,
-                isPreQualifiedModifierHold: false
-            )
+            startOptions: RunStartOptions(modeOverride: runMode, pressedAt: pressedAt)
         )
     }
 
@@ -527,9 +547,9 @@ final class AppState {
         perform(command(for: .dictateAndSendReleased))
     }
 
-    func revisionTriggerPressed() {
+    func revisionTriggerPressed(pressedAt: ContinuousClock.Instant? = nil) {
         guard isHotkeyPaused == false else { return }
-        perform(command(for: .revisionPressed))
+        perform(command(for: .revisionPressed), startOptions: RunStartOptions(pressedAt: pressedAt))
     }
 
     func revisionTriggerReleased() {
@@ -735,13 +755,15 @@ final class AppState {
 
     /// Revises the newest successful result, like Copy Last: a failed retry of an older revision keeps
     /// that older base in history, and it must not become what the next revision works on.
-    func startRevision(startedFromMenu: Bool = false) {
+    func startRevision(startedFromMenu: Bool = false, pressedAt: ContinuousClock.Instant? = nil) {
+        let triggeredAt = pressedAt ?? recordingClock.now
         dismissWorkflowSwitcher()
         guard pipelineState.acceptsNewRun, let baseOutput = results.lastSuccessfulResult else { return }
         startRevisionRun(
             configuration: RunConfigurationBuilder.revision(
                 of: settings.runConfiguration(workflowID: nil), base: baseOutput
             ),
+            triggeredAt: triggeredAt,
             startedFromMenu: startedFromMenu
         )
     }
@@ -885,41 +907,58 @@ final class AppState {
         pipelineState = state
     }
 
-    func resolvedWorkflow(workflowID: UUID? = nil) -> (workflow: Workflow, foregroundPID: pid_t?) {
-        let foreground = frontmostApplication(workflowID == nil && settings.workflowList.hasAnyRouting)
-        let activeWebsiteURL: String? = if workflowID == nil,
-                                           settings.workflowList.websiteRouting.isEmpty == false,
-                                           let bundleID = foreground.bundleID,
-                                           AppCategory.category(forBundleID: bundleID) == .browsers,
-                                           let processID = foreground.processID {
-            frontmostBrowserURL(processID)
-        } else {
-            nil
+    /// What a trigger starts: a workflow, and the open web page if that can still name another one.
+    struct TriggerContext {
+        /// The workflow for the exact app in front, for its category, or the default.
+        let workflow: Workflow
+        let foregroundPID: pid_t?
+        var website: Website? = nil
+        /// Holding Right ⌘ or Right ⌥ records or does nothing, so it never runs a selected-text workflow.
+        var recordsOnly = false
+
+        /// The routes as they were at the trigger, and the browser to ask for its page.
+        struct Website {
+            let workflowList: WorkflowList
+            let bundleID: String
+            let processID: pid_t
         }
-        let resolvedID = workflowID ?? settings.workflowList.routedWorkflowID(
-            for: foreground.bundleID,
-            websiteURL: activeWebsiteURL
-        )
-        let workflow = resolvedID.flatMap { id in
-            settings.workflowList.workflows.first { $0.id == id }
-        } ?? settings.activeWorkflow
-        return (workflow, foreground.processID)
+
+        /// Every input the run could still end up with.
+        var possibleInputs: Set<WorkflowInput> {
+            guard let list = website?.workflowList else { return [workflow.input] }
+            let routed = Set(list.websiteRouting.values)
+            return Set(list.workflows.filter { routed.contains($0.id) }.map(\.input)).union([workflow.input])
+        }
     }
 
-    private func startRun(
-        workflowID: UUID?,
-        runModeOverride: HotkeyMode?,
-        preQualifiedModifierHold: Bool,
-        sendsAfterPaste: Bool = false
-    ) {
+    /// Reads only what answers at once. A page address can take a while, so `website` leaves that
+    /// question to the run (`settleWebsiteRoute`).
+    func resolvedWorkflow(workflowID: UUID? = nil) -> TriggerContext {
+        let list = settings.workflowList
+        let foreground = frontmostApplication(workflowID == nil && list.hasAnyRouting)
+        let resolvedID = workflowID ?? list.routedWorkflowID(for: foreground.bundleID)
+        var context = TriggerContext(
+            workflow: list.workflows.first { $0.id == resolvedID } ?? settings.activeWorkflow,
+            foregroundPID: foreground.processID
+        )
+        if workflowID == nil, list.websiteRouting.isEmpty == false,
+           let bundleID = foreground.bundleID, AppCategory.category(forBundleID: bundleID) == .browsers,
+           let processID = foreground.processID {
+            context.website = .init(workflowList: list, bundleID: bundleID, processID: processID)
+        }
+        return context
+    }
+
+    private func startRun(workflowID: UUID?, options: RunStartOptions, sendsAfterPaste: Bool = false) {
+        // Read before anything else here, so slow setup counts toward the start latency and the hold.
+        let triggeredAt = options.pressedAt ?? recordingClock.now
         dismissWorkflowSwitcher()
-        let (workflow, foregroundPID) = resolvedWorkflow(workflowID: workflowID)
         launchWorkflowRun(
-            workflow: workflow,
+            options.context ?? resolvedWorkflow(workflowID: workflowID),
             triggerWorkflowID: workflowID,
-            foregroundPID: foregroundPID,
-            runModeOverride: runModeOverride,
-            preQualifiedModifierHold: preQualifiedModifierHold,
+            triggeredAt: triggeredAt,
+            runModeOverride: options.modeOverride,
+            preQualifiedModifierHold: options.isPreQualifiedModifierHold,
             holdsPaste: holdsPasteNow,
             sendsAfterPaste: sendsAfterPaste
         )
@@ -930,6 +969,7 @@ final class AppState {
         holdsPaste: Bool,
         startedByDeepLink: Bool
     ) {
+        let triggeredAt = recordingClock.now
         dismissWorkflowSwitcher()
         let workflow = workflowID.flatMap { id in
             settings.workflowList.workflows.first { $0.id == id }
@@ -938,9 +978,9 @@ final class AppState {
         let effectiveHoldsPaste = holdsPaste || holdsPasteNow
         let foregroundPID = effectiveHoldsPaste ? nil : frontmostApplication(false).processID
         launchWorkflowRun(
-            workflow: workflow,
+            TriggerContext(workflow: workflow, foregroundPID: foregroundPID),
             triggerWorkflowID: workflowID,
-            foregroundPID: foregroundPID,
+            triggeredAt: triggeredAt,
             runModeOverride: .toggle,
             holdsPaste: effectiveHoldsPaste,
             startedByDeepLink: startedByDeepLink
@@ -948,58 +988,67 @@ final class AppState {
     }
 
     private func launchWorkflowRun(
-        workflow: Workflow,
+        _ context: TriggerContext,
         triggerWorkflowID: UUID?,
-        foregroundPID: pid_t?,
+        triggeredAt: ContinuousClock.Instant,
         runModeOverride: HotkeyMode?,
         preQualifiedModifierHold: Bool = false,
         holdsPaste: Bool,
         sendsAfterPaste: Bool = false,
         startedByDeepLink: Bool = false
     ) {
-        let inputs = settings.runInputs(for: workflow)
-        let initialConfiguration = RunConfigurationBuilder.configuration(for: inputs)
+        let workflow = context.workflow
+        let possibleInputs = context.possibleInputs
+        let request = RunContextRequest(inputs: settings.runInputs(for: workflow), context: context)
+        let configuration = RunConfigurationBuilder.configuration(for: request.inputs)
+        // While the page can still name another workflow, no provider or speech model is chosen.
+        let isSettled = context.website == nil
         let run = PipelineRun(
-            configuration: initialConfiguration,
+            configuration: configuration,
             triggerWorkflowID: triggerWorkflowID,
-            triggeredAt: recordingClock.now,
+            triggeredAt: triggeredAt,
             settings: settings,
             hotkeyModeOverride: runModeOverride,
             isPreQualifiedModifierHold: preQualifiedModifierHold,
             holdsPaste: holdsPaste,
             sendsAfterPaste: sendsAfterPaste,
-            triggerTargetProcessID: foregroundPID,
+            triggerTargetProcessID: context.foregroundPID,
             startedByDeepLink: startedByDeepLink,
             activities: processActivity,
             isVoiceInput: workflow.input == .voice,
-            providerSnapshot: initialConfiguration.purpose.isTransformation ? providerSnapshot(for: initialConfiguration) : nil,
-            speechModel: workflow.input == .voice ? speech.modelSelection(for: initialConfiguration) : .empty
+            providerSnapshot: isSettled ? transformationProvider(for: configuration) : nil,
+            speechModel: isSettled ? speechModel(for: configuration, input: workflow.input) : .empty,
+            pendingWebsiteRoute: isSettled ? nil : (possibleInputs.count == 1 ? .workflow : .workflowAndInput)
         )
-        let prepareAfterSelection = workflow.includeSelectionContext && run.configuration.provider == .appleOnDevice
-        let context = RunContextRequest(
-            inputs: inputs, foregroundPID: foregroundPID,
-            prepareAfterSelection: prepareAfterSelection
-        )
-        beginRun(run, state: workflow.input == .voice ? .recording : .translating)
-        if prepareAfterSelection == false { prepareTransformer(for: run) }
+        beginRun(run, state: possibleInputs.contains(.voice) ? .recording : .translating)
+        if isSettled, request.preparesAfterSelection == false { prepareTransformer(for: run) }
         let runID = run.id
-
-        switch workflow.input {
-        case .voice:
-            metrics.begin(.hotkeyToRecordingStarted, runID: runID)
+        if possibleInputs.contains(.voice) {
+            metrics.begin(.hotkeyToRecordingStarted, runID: runID, startedAt: triggeredAt)
             scheduleRecordingDurationLimit(for: runID)
-            // The microphone opens first. Selection and editor reads run beside it, so a slow
+        }
+
+        if possibleInputs == [.voice] {
+            // The microphone opens first. The page, selection, and editor reads run beside it, so a slow
             // Accessibility reply never costs the first words of the dictation.
             let resolved = Task { [weak self] () -> RunConfiguration? in
-                await self?.resolveRunContext(run, context)
+                await self?.resolveRunContext(run, request)
             }
             launch(run) { state in
                 await state.runPipeline(runID: runID, resolvedConfiguration: resolved)
             }
-        case .selection:
+        } else {
+            // A selected-text workflow never opens the microphone, so here the page has to answer first.
             launch(run) { state in
-                guard let configuration = await state.resolveRunContext(run, context) else { return }
-                await state.runSelectionPipeline(runID: runID, configuration: configuration)
+                guard let settled = await state.settleWebsiteRoute(run, request) else { return }
+                if settled.inputs.workflow.input == .voice {
+                    let resolved = Task { [weak state] () -> RunConfiguration? in
+                        await state?.resolveRunContext(run, settled)
+                    }
+                    await state.runPipeline(runID: runID, resolvedConfiguration: resolved)
+                } else if let configuration = await state.resolveRunContext(run, settled) {
+                    await state.runSelectionPipeline(runID: runID, configuration: configuration)
+                }
             }
         }
     }
@@ -1007,13 +1056,67 @@ final class AppState {
     private struct RunContextRequest {
         /// Read at the trigger with the rest of the run's settings, not after the selection read.
         let inputs: RunInputs
-        let foregroundPID: pid_t?
-        let prepareAfterSelection: Bool
+        let context: TriggerContext
+        /// Apple's on-device model takes the selection in its instruction, so it is prepared after the read.
+        var preparesAfterSelection: Bool {
+            inputs.workflow.includeSelectionContext && inputs.provider == .appleOnDevice
+        }
+    }
+
+    private func transformationProvider(for configuration: RunConfiguration) -> TransformerSnapshot? {
+        configuration.purpose.isTransformation ? providerSnapshot(for: configuration) : nil
+    }
+
+    private func speechModel(for configuration: RunConfiguration, input: WorkflowInput) -> SpeechModelSelection {
+        input == .voice ? speech.modelSelection(for: configuration) : .empty
+    }
+
+    /// Asks the browser for its page off the main actor and gives the run the workflow that page's route
+    /// names. A page without a route, or a browser that does not answer in time, keeps the workflow the
+    /// run started with. Returns nil when the run has ended.
+    private func settleWebsiteRoute(_ run: PipelineRun, _ request: RunContextRequest) async -> RunContextRequest? {
+        guard let website = request.context.website else { return request }
+        let (readURL, processID) = (frontmostBrowserURL, website.processID)
+        let pageURL = try? await withOperationTimeout(websiteLookupLimit, error: CancellationError()) {
+            await readURL(processID)
+        }
+        guard isCurrentRun(run.id), Task.isCancelled == false else { return nil }
+
+        let list = website.workflowList
+        let routedID = list.routedWorkflowID(for: website.bundleID, websiteURL: pageURL)
+        let workflow = list.workflows.first { $0.id == routedID } ?? request.context.workflow
+        // Neither a press too short to record nor a hold on a selected-text page starts anything.
+        let startsNothing = workflow.input == .voice ? run.wasReleasedEarly : request.context.recordsOnly
+        guard startsNothing == false else {
+            cancelRequested()
+            return nil
+        }
+
+        let isSameWorkflow = workflow.id == request.inputs.workflow.id
+        let settled = RunContextRequest(
+            inputs: isSameWorkflow ? request.inputs : settings.runInputs(for: workflow),
+            context: TriggerContext(workflow: workflow, foregroundPID: request.context.foregroundPID)
+        )
+        let configuration = RunConfigurationBuilder.configuration(for: settled.inputs)
+        run.settleWebsiteRoute(
+            on: configuration, isVoiceInput: workflow.input == .voice, settings: settings,
+            providerSnapshot: transformationProvider(for: configuration),
+            speechModel: speechModel(for: configuration, input: workflow.input)
+        )
+        if workflow.input == .selection, pipelineState == .recording {
+            isHybridRecordingLatched = false
+            enterProcessing(.translating)
+        }
+        status.syncRecordingCue()
+        beginBackgroundAudio(for: run)
+        if settled.preparesAfterSelection == false { prepareTransformer(for: run) }
+        return settled
     }
 
     /// Reads the selection a workflow asked for and the editor to deliver into, then builds the run's
     /// final configuration. Returns nil when the run ended or could not start.
-    private func resolveRunContext(_ run: PipelineRun, _ request: RunContextRequest) async -> RunConfiguration? {
+    private func resolveRunContext(_ run: PipelineRun, _ unsettled: RunContextRequest) async -> RunConfiguration? {
+        guard let request = await settleWebsiteRoute(run, unsettled) else { return nil }
         let runID = run.id
         let workflow = request.inputs.workflow
         guard isCurrentRun(runID), Task.isCancelled == false else { return nil }
@@ -1021,7 +1124,7 @@ final class AppState {
         var contextText: String?
         if workflow.input == .selection || workflow.includeSelectionContext {
             metrics.begin(.selectionCapture, runID: runID)
-            let capture = await selectionReader.captureForRun(processID: request.foregroundPID)
+            let capture = await selectionReader.captureForRun(processID: request.context.foregroundPID)
             guard isCurrentRun(runID), Task.isCancelled == false else { return nil }
             metrics.end(.selectionCapture, runID: runID)
 
@@ -1062,12 +1165,12 @@ final class AppState {
         }
 
         if run.needsDeliveryTarget, run.deliveryTarget == nil {
-            run.deliveryTarget = await captureDeliveryTarget(request.foregroundPID)
+            run.deliveryTarget = await captureDeliveryTarget(request.context.foregroundPID)
         }
         guard isCurrentRun(runID), Task.isCancelled == false else { return nil }
 
         let configuration = RunConfigurationBuilder.configuration(for: request.inputs, contextText: contextText)
-        if request.prepareAfterSelection { prepareTransformer(for: run, instruction: configuration.instruction) }
+        if request.preparesAfterSelection { prepareTransformer(for: run, instruction: configuration.instruction) }
         return configuration
     }
 
@@ -1136,11 +1239,13 @@ final class AppState {
         return true
     }
 
-    private func startRevisionRun(configuration: RunConfiguration, startedFromMenu: Bool) {
+    private func startRevisionRun(
+        configuration: RunConfiguration, triggeredAt: ContinuousClock.Instant, startedFromMenu: Bool
+    ) {
         let run = PipelineRun(
             configuration: configuration,
             triggerWorkflowID: nil,
-            triggeredAt: recordingClock.now,
+            triggeredAt: triggeredAt,
             settings: settings,
             startedFromRevisionMenu: startedFromMenu,
             holdsPaste: holdsPasteNow,
@@ -1150,7 +1255,7 @@ final class AppState {
         )
         beginRun(run, state: .recording)
         let runID = run.id
-        metrics.begin(.hotkeyToRecordingStarted, runID: runID)
+        metrics.begin(.hotkeyToRecordingStarted, runID: runID, startedAt: triggeredAt)
         scheduleRecordingDurationLimit(for: runID)
         let foregroundPID = frontmostApplication(false).processID
         prepareTransformer(for: run)

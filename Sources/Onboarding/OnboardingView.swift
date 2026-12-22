@@ -735,8 +735,10 @@ struct OnboardingView: View {
                     .font(.system(size: 11.5, design: .rounded))
                     .foregroundStyle(palette.accent)
                     .popover(isPresented: $isShowingShortcutPopover) {
-                        KeyboardShortcuts.Recorder("Dictate", name: .dictate) { _ in
-                            state.refreshWorkflowHotkeys()
+                        LabeledContent("Dictate") {
+                            ShortcutRecorder(name: .dictate, settings: settings) {
+                                state.refreshWorkflowHotkeys()
+                            }
                         }
                         .padding(12)
                     }

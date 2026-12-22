@@ -547,7 +547,8 @@ struct GlossaryTests {
             dictationLocaleID: "en-US", translationProvider: nil, speechEngine: .parakeetUltra
         )
         let parakeetConfig = RunConfigurationBuilder.configuration(for: settings.runInputs(for: parakeetLLM))
-        #expect(checked.map(\.0) == ["those", "oh off", "type script"])
+        // The same forms and language as the Transcribe run, so its verdicts still hold.
+        #expect(checked.isEmpty)
         #expect(parakeetConfig.corrections.suffix(2) == [
             Correction(heard: "oh off", replacement: "OAuth"),
             Correction(heard: "type script", replacement: "TypeScript"),

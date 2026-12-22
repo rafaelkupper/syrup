@@ -1,5 +1,6 @@
 import ApplicationServices
 import Foundation
+import Synchronization
 import Testing
 @testable import Syrup
 
@@ -119,43 +120,52 @@ struct WebsiteRoutingTests {
         }
     }
 
-    @Test func appStateQueriesBrowserURLOnlyForBrowsersWhenWebsiteRoutesExist() {
+    @Test func appStateQueriesBrowserURLOnlyForBrowsersWhenWebsiteRoutesExist() async {
         let settings = makeTestSettings()
         let mailWF = Workflow(id: UUID(), name: "Mail", kind: .transcribeOnly(cleanup: true), dictationLocaleID: "en-US", translationProvider: nil)
         settings.workflowList.append(mailWF, activate: false)
+        let defaultID = settings.activeWorkflow.id
 
-        var urlQueries: [pid_t] = []
+        let urlQueries = Mutex<[pid_t]>([])
         var frontApp: (bundleID: String?, processID: pid_t?) = ("com.apple.Safari", 101)
-        var currentURL: String? = "https://mail.google.com/mail/u/0/"
-
         let state = AppState.fixture(
             settings: settings,
+            transcriber: FakeTranscriber(.suspended),
             frontmostApplication: { includeBundle in
                 (includeBundle ? frontApp.bundleID : nil, frontApp.processID)
             },
             frontmostBrowserURL: { pid in
-                urlQueries.append(pid)
-                return currentURL
+                urlQueries.withLock { $0.append(pid) }
+                return "https://mail.google.com/mail/u/0/"
             }
         )
+        /// Starts a run, waits until it knows its workflow, and ends it.
+        func workflowOfRun(shortcutFor workflowID: UUID? = nil) async -> UUID? {
+            state.triggerPressed(workflowID: workflowID)
+            await eventually { state.activeRun.map { $0.pendingWebsiteRoute == nil } ?? true }
+            let id = state.activeRun?.configuration.workflowID
+            state.cancelRequested()
+            await state.waitForPendingWork()
+            return id
+        }
 
         // No website routes -> never queries browser URL.
-        #expect(state.resolvedWorkflow().workflow.id == settings.activeWorkflow.id)
-        #expect(urlQueries.isEmpty)
+        #expect(await workflowOfRun() == defaultID)
+        #expect(urlQueries.withLock { $0 }.isEmpty)
 
         // Add website route -> Safari queries browser URL and routes to Mail.
         settings.workflowList.routeWebsite("mail.google.com", to: mailWF.id)
-        #expect(state.resolvedWorkflow().workflow.id == mailWF.id)
-        #expect(urlQueries == [101])
+        #expect(await workflowOfRun() == mailWF.id)
+        #expect(urlQueries.withLock { $0 } == [101])
 
         // Dedicated workflow shortcut bypasses URL probing.
-        #expect(state.resolvedWorkflow(workflowID: settings.activeWorkflow.id).workflow.id == settings.activeWorkflow.id)
-        #expect(urlQueries == [101])
+        #expect(await workflowOfRun(shortcutFor: defaultID) == defaultID)
+        #expect(urlQueries.withLock { $0 } == [101])
 
         // Non-browser app bypasses URL probing.
         frontApp = ("com.apple.Notes", 202)
-        #expect(state.resolvedWorkflow().workflow.id == settings.activeWorkflow.id)
-        #expect(urlQueries == [101])
+        #expect(await workflowOfRun() == defaultID)
+        #expect(urlQueries.withLock { $0 } == [101])
     }
 
     @Test func browserURLReaderExtractsFromWebAreaAndToolbarAddressBar() {
@@ -214,6 +224,28 @@ struct WebsiteRoutingTests {
 
         // 3. Untrusted liveURL returns nil immediately.
         #expect(BrowserURLReader.liveURL(for: 1, isTrusted: { false }) == nil)
+    }
+
+    /// The run stops waiting at its limit and cancels the lookup, which then leaves the browser alone.
+    @Test(arguments: [0, 1, 3])
+    func aCancelledLookupSendsNoFurtherReads(readsBeforeCancelling: Int) async {
+        let reads = Mutex(0)
+        let window = AXUIElementCreateApplication(2)
+        let lookup = Task.detached { () -> String? in
+            if readsBeforeCancelling == 0 { withUnsafeCurrentTask { $0?.cancel() } }
+            return BrowserURLReader.liveURL(for: 1, isTrusted: { true }) { attribute, _ in
+                let count = reads.withLock { $0 += 1; return $0 }
+                if count == readsBeforeCancelling { withUnsafeCurrentTask { $0?.cancel() } }
+                // Windows inside windows, so a lookup that went on would have plenty left to read.
+                switch attribute as String {
+                case kAXFocusedWindowAttribute: return window
+                case kAXChildrenAttribute: return [window, window] as CFArray
+                default: return nil
+                }
+            }
+        }
+        #expect(await lookup.value == nil)
+        #expect(reads.withLock { $0 } == readsBeforeCancelling)
     }
 
     @Test func routedWebsitesBadgeFormatsOneAndMultipleWebsites() {

@@ -58,6 +58,7 @@ stateDiagram-v2
     ListeningEsc --> Listening: pipeline back to idle or error / detach Esc
     Listening --> Paused: pause / detach every shortcut, stop the Fn monitor
     ListeningEsc --> Paused: pause / AppState cancels an uncommitted run first, then detach everything
+    Paused --> Paused: another pause reason comes, or one of several goes / nothing
     Paused --> Paused: pipeline changes / remember whether Esc is wanted, keep it detached
     Paused --> Listening: resume / attach dictate, revise, Paste Last, and current workflows
     Paused --> ListeningEsc: resume while a run is active / also attach Esc
@@ -75,9 +76,10 @@ Invariants:
 - A shortcut never starts or ends a run while paused. Enforced in `AppState`: pausing cancels first ([L63-69](../../Sources/App/AppState.swift#L63)), and `triggerPressed`, `triggerReleased`, and the revise methods return while paused, which also drops callbacks queued before the pause ([L306-324](../../Sources/App/AppState.swift#L306)). Model-checked for Fn and the dictate shortcut ("nothing records while shortcuts are paused").
 - A removed workflow's callback does nothing. Enforced: its shortcut is detached ([L142-144](../../Sources/Hotkey/HotkeyController.swift#L142)) and the queued task checks `registeredWorkflowIDs` ([L150](../../Sources/Hotkey/HotkeyController.swift#L150), [L156](../../Sources/Hotkey/HotkeyController.swift#L156)).
 - The handler dictionaries and the KeyboardShortcuts library stay in step. Assumed: `enable` removes and re-adds the handlers ([L45-49](../../Sources/Hotkey/HotkeyController.swift#L45)), and nothing else registers these names.
+- No two actions get the same shortcut. Enforced in `ShortcutRecorder`, which puts the previous shortcut back when `ShortcutConflicts` finds another action has the new one. Two that already shared one before this check keep it, and both fields say so.
 - Paste Last and Esc callbacks are not checked against the pause. Assumed harmless: an Esc after a pause finds no run, and a queued Paste Last pastes as if pressed just before.
 
-Tests: `HotkeyPauseTests.pauseUnregistersShortcutsAndResumeUsesCurrentWorkflows`, `HotkeyPauseTests.appPauseKeepsEditedWorkflowShortcutsDetached`, `FnShortcutModelTests.everyReachableStateKeepsTheShortcutRules`, `FnShortcutConformanceTests.theRealControllerTakesEveryTransitionAsTheModelDoes`. `FnShortcutModel` covers pausing, resuming, and Esc with the dictate shortcut; it leaves out workflow shortcuts, the revise shortcut, Paste Last, and callbacks queued across a pause.
+Tests: `HotkeyPauseTests.pauseUnregistersShortcutsAndResumeUsesCurrentWorkflows`, `HotkeyPauseTests.appPauseKeepsEditedWorkflowShortcutsDetached`, `HotkeyPauseTests.anotherPauseReasonComingOrGoingLeavesARunAlone`, `ShortcutConflictTests`, `FnShortcutModelTests.everyReachableStateKeepsTheShortcutRules`, `FnShortcutConformanceTests.theRealControllerTakesEveryTransitionAsTheModelDoes`. `FnShortcutModel` covers pausing, resuming, and Esc with the dictate shortcut; it leaves out workflow shortcuts, the revise shortcut, Paste Last, and callbacks queued across a pause.
 
 Open questions:
 

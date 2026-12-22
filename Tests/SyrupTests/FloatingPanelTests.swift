@@ -303,6 +303,48 @@ struct FloatingPanelTests {
         #expect(spyWindow.orderOutCount == orderOutBeforeScreenLoss + 1)
     }
 
+    @Test func prewarmingBuildsTheCueUnseenAndTheFirstRecordingReusesIt() throws {
+        let screen = NSRect(x: 100, y: 50, width: 1440, height: 900)
+        var panels: [OffscreenRecordingCuePanel] = []
+        var controlPanelCount = 0
+        let controller = RecordingCueController(
+            visibleScreenFrame: { screen },
+            makeParentPanel: { model in
+                let panel = OffscreenRecordingCuePanel(
+                    contentRect: NSRect(origin: .zero, size: RecordingCueLayout.parentPanelSize),
+                    ignoresMouseEvents: true
+                )
+                panel.contentView = NSHostingView(rootView: RecordingCueView(model: model))
+                panels.append(panel)
+                return panel
+            },
+            makeControlPanel: { _, frame in
+                controlPanelCount += 1
+                return OffscreenRecordingCuePanel(contentRect: frame, ignoresMouseEvents: false)
+            }
+        )
+        defer { controller.apply(.hidden) }
+
+        controller.prewarm()
+        controller.prewarm()
+        let panel = try #require(panels.first)
+        #expect(panels.count == 1)
+        #expect(panel.isVisible == false)
+        #expect(panel.alphaValue == 0)
+        #expect(panel.isKeyWindow == false)
+        #expect(controller.model.phase == .hidden)
+
+        controller.apply(.recording(caption: nil))
+        #expect(panels.count == 1)
+        #expect(panel.isVisible)
+        #expect(controlPanelCount == 0)
+
+        // Nothing to build once it exists, whether or not it is showing.
+        controller.prewarm()
+        #expect(panels.count == 1)
+        #expect(panel.isVisible)
+    }
+
     @Test func recordingCueChildHitWindowLifecyclePositioningAndPointerHitTestingOffscreen() throws {
         let model = RecordingCueModel()
         var pointer = NSPoint.zero
