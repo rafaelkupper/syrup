@@ -90,13 +90,21 @@ extension AppState {
             throw CancellationError()
         }
         metrics.end(.hotkeyToRecordingStarted, runID: runID)
-        outputVolume.begin(run.backgroundAudio)
+        run.isMicrophoneOpen = true
+        beginBackgroundAudio(for: run)
         if run.raisesMicrophoneVolume, let uid = audioRecorder.activeInputDeviceUID {
             inputVolume.raise(deviceUID: uid)
         }
         try Task.checkCancellation()
         playStartCueIfEnabled(for: run)
         return audio
+    }
+
+    /// Changes other audio as the run's workflow asks, once the microphone is open and that workflow is
+    /// certain. Whichever comes last calls this.
+    func beginBackgroundAudio(for run: PipelineRun) {
+        guard run.isMicrophoneOpen, run.pendingWebsiteRoute == nil else { return }
+        outputVolume.begin(run.backgroundAudio)
     }
 
     private func playStartCueIfEnabled(for run: PipelineRun) {
@@ -433,7 +441,11 @@ extension AppState {
         case (.capturing, .hotkey) where run.hotkeyMode == .hold
             && run.isPreQualifiedModifierHold == false
             && run.triggeredAt.duration(to: recordingClock.now) < Self.minimumHold:
-            cancelRequested()
+            if run.pendingWebsiteRoute == .workflowAndInput {
+                run.wasReleasedEarly = true
+            } else {
+                cancelRequested()
+            }
         case (.capturing, _):
             isHybridRecordingLatched = false
             disarmCancelConfirmation()

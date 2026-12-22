@@ -59,6 +59,59 @@ struct HotkeyPauseTests {
         #expect(!registration.enabled.contains(.cancelDictation))
     }
 
+    /// Revise, Retry, and Run again work while shortcuts are paused. Only starting to pause ends a run.
+    @Test(arguments: PausedRun.allCases)
+    func anotherPauseReasonComingOrGoingLeavesARunAlone(kind: PausedRun) async {
+        let transformer = FakeTextTransformer(.suspended)
+        let pasteboard = SpyPasteboard()
+        let history = HistoryStore()
+        let record = kind.record
+        history.append(record)
+        let state = makeState(transformer: transformer, pasteboard: pasteboard, history: history)
+        let registration = RegistrationSpy()
+        state.installHotkeys(registration: registration)
+        state.setHotkeysPaused(true, reason: .manual)
+        state.setHotkeysPaused(true, reason: .focus)
+
+        kind.start(state, record: record)
+        let runID = state.activeRun?.id
+        #expect(runID != nil)
+        if kind == .revision { state.performRevisionMenuAction() }
+        await eventually { await transformer.callCount == 1 }
+
+        // A Focus ends, a link pauses and resumes, and the Focus returns, all while the user's own pause stays.
+        state.setHotkeysPaused(false, reason: .focus)
+        state.setHotkeysPaused(true, reason: .link)
+        state.setHotkeysPaused(false, reason: .link)
+        state.setHotkeysPaused(true, reason: .focus)
+        #expect(state.activeRun?.id == runID)
+        #expect(registration.enabled.isDisjoint(with: [.dictate, .dictateAndSend, .revise]))
+
+        // Resuming shortcuts is no reason to stop it either.
+        state.setHotkeysPaused(false, reason: .focus)
+        state.setHotkeysPaused(false, reason: .manual)
+        #expect(state.activeRun?.id == runID)
+        #expect(registration.enabled.isSuperset(of: [.dictate, .dictateAndSend, .revise]))
+
+        await transformer.succeed("New result")
+        await settleRun(state)
+        #expect(pasteboard.writes == ["New result"])
+        #expect(await transformer.cancellationCount == 0)
+    }
+
+    @Test(arguments: [PauseReason.manual, .focus, .link])
+    func startingToPauseEndsARun(reason: PauseReason) async {
+        let pasteboard = SpyPasteboard()
+        let state = makeState(transcriber: FakeTranscriber(.suspended), pasteboard: pasteboard)
+        state.triggerPressed()
+        #expect(state.pipelineState == .recording)
+        state.setHotkeysPaused(true, reason: reason)
+        #expect(state.activeRun == nil)
+        #expect(state.pipelineState == .idle)
+        await state.waitForPendingWork()
+        #expect(pasteboard.writes.isEmpty)
+    }
+
     @Test func reorderingWorkflowsKeepsEnabledShortcutsAndEnableCountUnchanged() {
         let suite = testDomainName("SyrupHotkeyReorder")
         let defaults = TestDefaults(suiteName: suite)!
@@ -178,6 +231,29 @@ struct HotkeyPauseTests {
         #expect(registration.enabled.contains(.dictateWorkflow(importedWorkflow.id)))
         #expect(registration.enabled.contains(.dictateWorkflow(originalWorkflow.id)) == false)
         #expect(await eventually { preparedLocales.withLock { $0.contains("en-US") } })
+    }
+}
+
+/// The runs that can start while shortcuts are paused.
+enum PausedRun: CaseIterable {
+    case revision, retry, runAgain
+
+    /// What it starts from. Only a failed result can be retried, and the others need one that worked.
+    var record: DictationRecord {
+        guard self == .retry else { return successfulRecord(output: "Earlier result") }
+        return DictationRecord(
+            id: UUID(), finishedAt: .now, transcript: "Original dictation", output: nil,
+            transformation: .translation(targetLanguage: "English", toneInstruction: ""),
+            outcome: .failed(message: "Fixture failure"), provider: .openAICompatible
+        )
+    }
+
+    @MainActor func start(_ state: AppState, record: DictationRecord) {
+        switch self {
+        case .revision: state.performRevisionMenuAction()
+        case .retry: state.retryTranslation(recordID: record.id)
+        case .runAgain: state.runAgain(recordID: record.id, workflowID: state.settings.activeWorkflow.id)
+        }
     }
 }
 

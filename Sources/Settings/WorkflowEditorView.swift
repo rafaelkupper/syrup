@@ -534,9 +534,9 @@ struct WorkflowEditorView: View {
     private var triggersSection: some View {
         Section("When it runs") {
             LabeledContent {
-                KeyboardShortcuts.Recorder(for: .dictateWorkflow(workflow.id)) { _ in
-                    shortcutChangeHandler()
-                }
+                ShortcutRecorder(
+                    name: .dictateWorkflow(workflow.id), settings: settings, onChange: shortcutChangeHandler
+                )
             } label: {
                 Text("Its own shortcut")
                 Text("Runs this workflow from any app")

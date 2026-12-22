@@ -13,12 +13,10 @@ struct RebindableCancelShortcutTests {
 
         let legacyEscape = KeyboardShortcuts.Shortcut(.escape)
         #expect(HotkeyController.customCancelShortcut(reading: { _ in legacyEscape }) == nil)
-        #expect(HotkeyController.customCancelShortcutDescription(for: legacyEscape) == nil)
         #expect(HotkeyController.cancelShortcutLabel(reading: { _ in legacyEscape }) == "Esc")
 
         let custom = KeyboardShortcuts.Shortcut(.period, modifiers: [.command])
         #expect(HotkeyController.customCancelShortcut(reading: { _ in custom }) == custom)
-        #expect(HotkeyController.customCancelShortcutDescription(for: custom) == custom.description)
         #expect(HotkeyController.cancelShortcutLabel(reading: { _ in custom }) == custom.description)
     }
 

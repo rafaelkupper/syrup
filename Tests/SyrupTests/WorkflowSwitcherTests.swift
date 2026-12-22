@@ -567,7 +567,8 @@ struct WorkflowSwitcherIntegrationTests {
         monitor.poll()
         #expect(state.pipelineState == .recording)
         #expect(state.isWorkflowSwitcherVisible == false)
-        #expect(switcherVisibleDuringFrontmostRead == [false, false])
+        // Read once: the run uses what the hold already resolved.
+        #expect(switcherVisibleDuringFrontmostRead == [false])
 
         // 3. CRITICAL: Pressing .switchWorkflow while Right-⌘ hold is actively recording must NOT cancel the recording!
         let runID = state.activeRunID

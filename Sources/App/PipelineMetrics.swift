@@ -58,6 +58,8 @@ enum PauseTransformationOutcome: String, Equatable, Sendable {
 @MainActor
 protocol PipelineMetricsRecording: AnyObject {
     func begin(_ stage: PipelineMetricStage, runID: UUID)
+    /// Begins a stage that started earlier, such as at the key press before the run was set up.
+    func begin(_ stage: PipelineMetricStage, runID: UUID, startedAt: ContinuousClock.Instant)
     func end(_ stage: PipelineMetricStage, runID: UUID)
     func recordDeliveryMode(_ mode: PipelineDeliveryMode, runID: UUID)
     func recordDuration(_ stage: PipelineMetricStage, duration: Duration, runID: UUID)
@@ -69,6 +71,9 @@ protocol PipelineMetricsRecording: AnyObject {
 }
 
 extension PipelineMetricsRecording {
+    func begin(_ stage: PipelineMetricStage, runID: UUID, startedAt: ContinuousClock.Instant) {
+        begin(stage, runID: runID)
+    }
     func recordBufferLevel(runID: UUID) {}
 }
 
@@ -90,9 +95,15 @@ final class PipelineMetricsRecorder: PipelineMetricsRecording {
     private var activeIntervals: [IntervalKey: ActiveInterval] = [:]
 
     func begin(_ stage: PipelineMetricStage, runID: UUID) {
+        begin(stage, runID: runID, startedAt: clock.now)
+    }
+
+    /// The logged duration counts from `startedAt`. A signpost cannot be moved back, so its interval
+    /// begins now.
+    func begin(_ stage: PipelineMetricStage, runID: UUID, startedAt: ContinuousClock.Instant) {
         let key = IntervalKey(runID: runID, stage: stage)
         let state = signposter.beginInterval(stage.signpostName, id: signposter.makeSignpostID())
-        activeIntervals[key] = ActiveInterval(state: state, startedAt: clock.now)
+        activeIntervals[key] = ActiveInterval(state: state, startedAt: startedAt)
     }
 
     func end(_ stage: PipelineMetricStage, runID: UUID) {

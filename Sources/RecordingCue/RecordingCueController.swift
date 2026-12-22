@@ -21,6 +21,8 @@ protocol RecordingCuePresenting: AnyObject, Sendable {
     func setProcessingLabel(_ label: String?)
     func setInteraction(_ interaction: RecordingCueInteraction?)
     func isPointerOverInteractiveControl() -> Bool
+    /// Builds what the first cue needs ahead of time, showing nothing.
+    func prewarm()
 }
 
 extension RecordingCuePresenting {
@@ -30,6 +32,7 @@ extension RecordingCuePresenting {
     func setProcessingLabel(_ label: String?) {}
     func setInteraction(_ interaction: RecordingCueInteraction?) {}
     func isPointerOverInteractiveControl() -> Bool { false }
+    func prewarm() {}
 }
 
 /// Non-activating borderless floating panel used for both the click-through recording cue
@@ -71,6 +74,9 @@ class RecordingCuePanel: NSPanel {
 @MainActor
 final class RecordingCueController: RecordingCuePresenting {
     private static let fadeDuration: TimeInterval = 0.18
+    /// The cue shows one line cut at its start, so only the end of a long text is ever visible. Laying
+    /// out just that end keeps each update's cost the same however long the dictation gets.
+    static let maximumPreviewCharacters = 300
 
     let model: RecordingCueModel
     private let typewriterIntervalNanoseconds: UInt64
@@ -109,6 +115,18 @@ final class RecordingCueController: RecordingCuePresenting {
         model.onControlSlotRectChanged = { [weak self] rect in
             self?.updateControlSlotRect(rect)
         }
+    }
+
+    /// Creating the panel and laying out its view takes longer than the rest of starting a recording,
+    /// so this does it before the first one. The panel stays transparent and is never ordered in, so
+    /// nothing appears and Syrup is not activated.
+    func prewarm() {
+        guard panel == nil else { return }
+        let panel = makeParentPanelFactory(model)
+        panel.alphaValue = 0
+        position(panel)
+        panel.contentView?.layoutSubtreeIfNeeded()
+        self.panel = panel
     }
 
     func apply(_ state: RecordingCueState) {
@@ -184,7 +202,7 @@ final class RecordingCueController: RecordingCuePresenting {
 
     func updateOutput(_ text: String) -> Bool {
         guard currentState == .processing else { return false }
-        let preview = String(text.suffix(300)).trimmingCharacters(in: .whitespacesAndNewlines)
+        let preview = String(text.suffix(Self.maximumPreviewCharacters)).trimmingCharacters(in: .whitespacesAndNewlines)
         guard preview.isEmpty == false else { return false }
         model.isOutputPreview = true
         model.transcript = preview
@@ -288,7 +306,7 @@ final class RecordingCueController: RecordingCuePresenting {
         typewriterTask = Task { [weak self] in
             while let self, Task.isCancelled == false {
                 let hasMore = self.typewriter.advance()
-                self.model.transcript = self.typewriter.displayed
+                self.model.transcript = String(self.typewriter.displayed.suffix(Self.maximumPreviewCharacters))
                 guard hasMore else { break }
                 try? await Task.sleep(nanoseconds: self.typewriterIntervalNanoseconds)
             }

@@ -155,9 +155,11 @@ final class HotkeyController {
             self?.mouseFilterForPoll(leftDownCount: leftDownCount) ?? .allButtons
         }
 
+        // Each press is timed here, before the hop and the setup that follows it.
         registration.onKeyDown(for: .dictate) { [weak self] in
+            let pressedAt = self?.now
             Task { @MainActor in
-                self?.handleDictatePress()
+                self?.handleDictatePress(at: pressedAt)
             }
         }
 
@@ -168,8 +170,9 @@ final class HotkeyController {
         }
 
         registration.onKeyDown(for: .dictateAndSend) { [weak self] in
+            let pressedAt = self?.now
             Task { @MainActor in
-                self?.handleDictateAndSendPress()
+                self?.handleDictateAndSendPress(at: pressedAt)
             }
         }
 
@@ -180,8 +183,9 @@ final class HotkeyController {
         }
 
         registration.onKeyDown(for: .revise) { [weak self] in
+            let pressedAt = self?.now
             Task { @MainActor in
-                self?.handleRevisePress()
+                self?.handleRevisePress(at: pressedAt)
             }
         }
 
@@ -230,14 +234,6 @@ final class HotkeyController {
         return shortcut
     }
 
-    /// Returns the display description for a custom Cancel shortcut, or `nil` when unset/Escape.
-    static func customCancelShortcutDescription(for shortcut: KeyboardShortcuts.Shortcut?) -> String? {
-        guard let shortcut, shortcut != .init(.escape) else {
-            return nil
-        }
-        return shortcut.description
-    }
-
     /// Active Cancel shortcut display label (`"Esc"` when default, or the custom shortcut description).
     static func cancelShortcutLabel(
         reading: (KeyboardShortcuts.Name) -> KeyboardShortcuts.Shortcut? = KeyboardShortcuts.getShortcut(for:)
@@ -271,9 +267,10 @@ final class HotkeyController {
         for id in addedIDs {
             let name = KeyboardShortcuts.Name.dictateWorkflow(id)
             registration.onKeyDown(for: name) { [weak self] in
+                let pressedAt = self?.now
                 Task { @MainActor in
                     guard self?.registeredWorkflowIDs.contains(id) == true else { return }
-                    self?.handleWorkflowPress(id)
+                    self?.handleWorkflowPress(id, at: pressedAt)
                 }
             }
             registration.onKeyUp(for: name) { [weak self] in
@@ -289,19 +286,21 @@ final class HotkeyController {
         setListening(isListening)
     }
 
-    private func handleDictatePress() {
+    private var now: ContinuousClock.Instant? { appState?.recordingClock.now }
+
+    private func handleDictatePress(at pressedAt: ContinuousClock.Instant?) {
         suppressModifierForCarbonShortcut()
-        appState?.triggerPressed()
+        appState?.triggerPressed(pressedAt: pressedAt)
     }
 
-    private func handleDictateAndSendPress() {
+    private func handleDictateAndSendPress(at pressedAt: ContinuousClock.Instant?) {
         suppressModifierForCarbonShortcut()
-        appState?.dictateAndSendTriggerPressed()
+        appState?.dictateAndSendTriggerPressed(pressedAt: pressedAt)
     }
 
-    private func handleRevisePress() {
+    private func handleRevisePress(at pressedAt: ContinuousClock.Instant?) {
         suppressModifierForCarbonShortcut()
-        appState?.revisionTriggerPressed()
+        appState?.revisionTriggerPressed(pressedAt: pressedAt)
     }
 
     private func handlePasteLastPress() async {
@@ -317,9 +316,9 @@ final class HotkeyController {
         appState.toggleWorkflowSwitcher()
     }
 
-    private func handleWorkflowPress(_ id: UUID) {
+    private func handleWorkflowPress(_ id: UUID, at pressedAt: ContinuousClock.Instant?) {
         suppressModifierForCarbonShortcut()
-        appState?.triggerPressed(workflowID: id)
+        appState?.triggerPressed(workflowID: id, pressedAt: pressedAt)
     }
 
     private func handleWorkflowRelease(_ id: UUID) {
@@ -462,12 +461,17 @@ final class HotkeyController {
                   isTypingInSyrup() == false,
                   appState.pipelineState.acceptsNewRun
             else { return }
+            let pressedAt = now
             appState.dismissWorkflowSwitcher()
-            guard appState.resolvedWorkflow().workflow.input == .voice else { return }
+            var context = appState.resolvedWorkflow()
+            guard context.possibleInputs.contains(.voice) else { return }
+            context.recordsOnly = true
             isFnDoubleTapArmed = false
             fnStartedRun = true
             cueClickArbitrator.seed(leftDownCount: fnKeyMonitor.currentLeftMouseDownCount())
-            appState.triggerPressed(runMode: .hold, preQualifiedModifierHold: true)
+            appState.triggerPressed(
+                runMode: .hold, preQualifiedModifierHold: true, pressedAt: pressedAt, context: context
+            )
         case .released(let heldFor, let completesDoubleTap):
             if fnStartedRun {
                 fnStartedRun = false

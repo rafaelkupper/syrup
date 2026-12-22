@@ -12,13 +12,17 @@ enum BrowserURLReader {
         "address", "url", "location", "omnibox", "search or enter", "web address",
     ]
 
+    /// Waits on the browser's replies, so it must run off the main actor. Cancelling its task ends the
+    /// walk: no further read is sent, and at most the one in progress is left to time out.
     nonisolated static func liveURL(
         for processID: pid_t,
-        isTrusted: () -> Bool = { AXIsProcessTrusted() }
+        isTrusted: () -> Bool = { AXIsProcessTrusted() },
+        copyAttribute: (CFString, AXUIElement) -> CFTypeRef? = AccessibilityAttribute.copy
     ) -> String? {
         guard isTrusted() else { return nil }
-        let application = AXUIElementCreateApplication(processID)
-        return extractURL(from: application, copyAttribute: copyAttribute)
+        return extractURL(from: AXUIElementCreateApplication(processID)) { attribute, element in
+            Task.isCancelled ? nil : copyAttribute(attribute, element)
+        }
     }
 
     nonisolated static func extractURL(
@@ -161,13 +165,5 @@ enum BrowserURLReader {
             result.append(unsafeDowncast(item, to: AXUIElement.self))
         }
         return result
-    }
-
-    nonisolated private static func copyAttribute(_ attribute: CFString, from element: AXUIElement) -> CFTypeRef? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success else {
-            return nil
-        }
-        return value
     }
 }

@@ -732,6 +732,13 @@ final class SpyPipelineMetrics: PipelineMetricsRecording {
         begunStages.append(stage)
     }
 
+    /// When each stage that was given its own start began.
+    private(set) var stageStarts: [PipelineMetricStage: ContinuousClock.Instant] = [:]
+    func begin(_ stage: PipelineMetricStage, runID: UUID, startedAt: ContinuousClock.Instant) {
+        begin(stage, runID: runID)
+        stageStarts[stage] = startedAt
+    }
+
     func end(_ stage: PipelineMetricStage, runID: UUID) {
         endedStages.append(stage)
     }
@@ -921,7 +928,9 @@ extension AppState {
         outputDucker: OutputDucker? = nil,
         inputVolumeBooster: InputVolumeBooster? = nil,
         frontmostApplication: @escaping @MainActor (Bool) -> (bundleID: String?, processID: pid_t?) = { _ in (nil, nil) },
-        frontmostBrowserURL: @escaping @MainActor (pid_t) -> String? = { _ in nil },
+        frontmostBrowserURL: @escaping @Sendable (pid_t) async -> String? = { _ in nil },
+        // Long, so a busy test machine never times a lookup out. Tests of the limit pass a short one.
+        websiteLookupLimit: Duration = .seconds(30),
         captureDeliveryTarget: @escaping @MainActor (pid_t?) async -> DeliveryTarget? = { _ in nil }
     ) -> AppState {
         // A test may build several states on one settings, standing in for relaunches.
@@ -959,6 +968,7 @@ extension AppState {
             inputVolumeBooster: inputVolumeBooster,
             frontmostApplication: frontmostApplication,
             frontmostBrowserURL: frontmostBrowserURL,
+            websiteLookupLimit: websiteLookupLimit,
             captureDeliveryTarget: captureDeliveryTarget,
             errorResetDelayNanoseconds: errorResetDelayNanoseconds,
             errorResetSleeper: errorResetSleeper,

@@ -27,6 +27,12 @@ enum HotkeyMode: String, CaseIterable, Identifiable, Sendable {
 final class AppSettings {
     @ObservationIgnored private let userDefaults: UserDefaults
     @ObservationIgnored private let everydayWordChecker: @MainActor (String, String) -> Bool
+    /// Whether each "sounds like" form is an everyday word, by locale and form. A trigger reads these
+    /// instead of running the spell checker before the microphone opens. Forms are user content, so
+    /// this stays in memory and is never logged.
+    @ObservationIgnored private var everydayVerdicts: [String: [String: Bool]] = [:]
+    @ObservationIgnored private var keepsEverydayVerdictsReady = false
+    @ObservationIgnored private var verdictWarmUp: Task<Void, Never>?
     @ObservationIgnored private var isApplyingConfiguration = false
     @ObservationIgnored var onWorkflowListChanged: (() -> Void)?
     @ObservationIgnored var onShowRecordingCueChanged: (() -> Void)?
@@ -353,12 +359,16 @@ final class AppSettings {
     var workflowList: WorkflowList {
         didSet {
             persistWorkflowList()
+            scheduleVerdictWarmUp()
             onWorkflowListChanged?()
         }
     }
     var glossaryList: GlossaryList {
         didSet {
             persistGlossaryList()
+            let used = Set(usedMishearings)
+            everydayVerdicts = everydayVerdicts.mapValues { $0.filter { used.contains($0.key) } }
+            scheduleVerdictWarmUp()
         }
     }
     var replacementList: ReplacementList {
@@ -382,6 +392,8 @@ final class AppSettings {
         }
     }
     var configurationImportGeneration: Int = 0
+    /// Counts recorded shortcut changes, so every shortcut field checks again for one it shares.
+    var shortcutRevision = 0
 
     init(
         userDefaults: UserDefaults = .standard,
@@ -962,19 +974,11 @@ final class AppSettings {
 
     /// The settings a run of `workflow` is built from, read at the trigger.
     func runInputs(for workflow: Workflow) -> RunInputs {
-        let excludedMishearings: Set<String>
-        if workflow.input == .voice,
-           workflow.kind.isTranscribeOnly || workflow.speechEngine.takesVocabulary == false {
-            let localeID = workflow.dictationLocaleID
-            var excluded: Set<String> = []
-            for term in glossaryList.terms.prefix(GlossaryList.maximumUsedTerms) {
-                for form in term.mishearings where everydayWordChecker(form, localeID) {
-                    excluded.insert(GlossaryTerm.normalizedText(form).lowercased())
-                }
+        var excludedMishearings: Set<String> = []
+        if Self.appliesMishearingsLocally(workflow) {
+            for form in usedMishearings where isEverydayWord(form, localeID: workflow.dictationLocaleID) {
+                excludedMishearings.insert(form.lowercased())
             }
-            excludedMishearings = excluded
-        } else {
-            excludedMishearings = []
         }
         return RunInputs(
             workflow: workflow,
@@ -988,6 +992,58 @@ final class AppSettings {
             replacements: replacementList.replacements,
             excludedMishearings: excludedMishearings
         )
+    }
+
+    /// A Transcribe workflow has no model to fix a misheard term, and some engines take no vocabulary.
+    /// Both replace "sounds like" forms on this Mac, so an everyday word among them is left alone.
+    private static func appliesMishearingsLocally(_ workflow: Workflow) -> Bool {
+        workflow.input == .voice
+            && (workflow.kind.isTranscribeOnly || workflow.speechEngine.takesVocabulary == false)
+    }
+
+    private var usedMishearings: [String] {
+        glossaryList.terms.prefix(GlossaryList.maximumUsedTerms)
+            .flatMap(\.mishearings)
+            .map(GlossaryTerm.normalizedText)
+    }
+
+    private func isEverydayWord(_ form: String, localeID: String) -> Bool {
+        if let verdict = everydayVerdicts[localeID]?[form] { return verdict }
+        let verdict = everydayWordChecker(form, localeID)
+        everydayVerdicts[localeID, default: [:]][form] = verdict
+        return verdict
+    }
+
+    /// Checks every form a trigger could need. One check per turn of the main actor, so a long
+    /// glossary never holds it.
+    func warmEverydayVerdicts() async {
+        let localeIDs = Set(
+            workflowList.workflows.filter(Self.appliesMishearingsLocally).map(\.dictationLocaleID)
+        )
+        for localeID in localeIDs {
+            for form in usedMishearings where everydayVerdicts[localeID]?[form] == nil {
+                guard Task.isCancelled == false else { return }
+                _ = isEverydayWord(form, localeID: localeID)
+                await Task.yield()
+            }
+        }
+    }
+
+    /// Warms the verdicts soon and again after each glossary or workflow change. Only the running app
+    /// asks for this, so a test never starts the system spell checker by itself.
+    func keepEverydayVerdictsReady() {
+        keepsEverydayVerdictsReady = true
+        scheduleVerdictWarmUp()
+    }
+
+    private func scheduleVerdictWarmUp() {
+        guard keepsEverydayVerdictsReady else { return }
+        verdictWarmUp?.cancel()
+        verdictWarmUp = Task(priority: .utility) { [weak self] in
+            // Typing in Settings changes these lists with every keystroke, and launch has work of its own.
+            try? await Task.sleep(for: .seconds(1))
+            await self?.warmEverydayVerdicts()
+        }
     }
 
     func workflow(id: UUID?) -> Workflow {

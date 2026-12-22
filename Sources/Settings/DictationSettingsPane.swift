@@ -72,6 +72,14 @@ enum HotkeySettingsCopy {
         }
     }
 
+    static func refusedShortcut(_ shortcut: String, usedBy title: String) -> String {
+        "\(shortcut) is already used by \(title)."
+    }
+
+    static func sharedShortcut(with title: String) -> String {
+        "Also used by \(title). Change one of them."
+    }
+
     static func cancelCaption(hasCustomShortcut: Bool) -> String {
         if hasCustomShortcut {
             "Replaces Esc while recording or processing so Esc stays free for other apps. Clear to return to Esc."
@@ -116,32 +124,32 @@ struct DictationSettingsPane: View {
     private var shortcutsSection: some View {
         Section {
             LabeledContent {
-                KeyboardShortcuts.Recorder(for: .dictate) { _ in shortcutChangeHandler() }
+                ShortcutRecorder(name: .dictate, settings: settings, onChange: shortcutChangeHandler)
             } label: {
                 Text("Dictate")
                 Text("Runs the workflow set for the app in front, or \(settings.activeWorkflow.name)")
             }
 
             LabeledContent {
-                KeyboardShortcuts.Recorder(for: .dictateAndSend) { _ in shortcutChangeHandler() }
+                ShortcutRecorder(name: .dictateAndSend, settings: settings, onChange: shortcutChangeHandler)
             } label: {
                 Text("Dictate & Send")
                 Text("Pastes into the same active app and presses Return. Requires auto-paste and Accessibility.")
             }
 
             LabeledContent {
-                KeyboardShortcuts.Recorder(for: .revise) { _ in shortcutChangeHandler() }
+                ShortcutRecorder(name: .revise, settings: settings, onChange: shortcutChangeHandler)
             } label: {
                 Text("Revise last result")
                 Text("Say one change, like “shorter” or “more formal”")
             }
 
             LabeledContent("Paste last result") {
-                KeyboardShortcuts.Recorder(for: .pasteLast) { _ in shortcutChangeHandler() }
+                ShortcutRecorder(name: .pasteLast, settings: settings, onChange: shortcutChangeHandler)
             }
 
             LabeledContent {
-                KeyboardShortcuts.Recorder(for: .switchWorkflow) { _ in shortcutChangeHandler() }
+                ShortcutRecorder(name: .switchWorkflow, settings: settings, onChange: shortcutChangeHandler)
             } label: {
                 Text("Switch default workflow")
                 Text("Choose without starting dictation")
@@ -154,8 +162,8 @@ struct DictationSettingsPane: View {
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
-                    KeyboardShortcuts.Recorder(for: .cancelDictation) { shortcut in
-                        customCancelShortcutDescription = HotkeyController.customCancelShortcutDescription(for: shortcut)
+                    ShortcutRecorder(name: .cancelDictation, settings: settings) {
+                        customCancelShortcutDescription = HotkeyController.customCancelShortcut()?.description
                         shortcutChangeHandler()
                     }
                 }
