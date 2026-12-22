@@ -6,6 +6,7 @@ struct HistorySettingsPane: View {
     @Bindable var state: AppState
     @Bindable var navigation: SettingsNavigation
     @State private var query = ""
+    @State private var searchIndex = HistorySearchIndex()
     @State private var expandedRecordIDs: Set<UUID> = []
     @State private var calendarDayReference = Date.now
     @State private var detectedCompetitorApps: [DetectedCompetitorApp] = []
@@ -57,6 +58,9 @@ struct HistorySettingsPane: View {
             calendarDayReference = .now
             state.history.prune()
             refreshDetectedCompetitors()
+        }
+        .onDisappear {
+            searchIndex.removeAll()
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             calendarDayReference = .now
@@ -128,7 +132,7 @@ struct HistorySettingsPane: View {
 
     @ViewBuilder
     private var content: some View {
-        let filtered = HistoryBrowser.filter(state.history.records, query: query)
+        let filtered = HistoryBrowser.filter(state.history.records, query: query, index: searchIndex)
         if state.history.records.isEmpty {
             ContentUnavailableView {
                 Label("No history yet", systemImage: "clock")
