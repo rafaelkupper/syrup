@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Alfred 5 Script Filter for Syrup (`syrup` and `syrup-wf` keywords).
 
+Alfred runs this once per keyword and filters the items itself while the user types.
+It lists an item when every typed word starts a word of the item's `match`.
+
 Uses only Python 3 stdlib and communicates exclusively with Syrup's local
 command-line helper via argv lists (never shell interpolation, never logging
 user content or workflow names).
@@ -8,6 +11,7 @@ user content or workflow names).
 
 import json
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -27,10 +31,18 @@ def emit_items(items):
     sys.stdout.write(json.dumps({"items": items}, ensure_ascii=False) + "\n")
 
 
+def match_words(*texts):
+    """The `match` text Alfred filters an item on: each word of `texts` once."""
+    return " ".join(dict.fromkeys(" ".join(texts).split()))
+
+
 def error_item(title, subtitle):
+    # Alfred filters this item too, so it answers to the words of the actions it stands in for.
+    actions = build_quick_action_items({}) + build_quick_action_items({"paused": True})
     return {
         "title": title,
         "subtitle": subtitle,
+        "match": match_words(title, *(action["match"] for action in actions)),
         "valid": False,
     }
 
@@ -130,7 +142,7 @@ def build_quick_action_items(status):
             "title": "Resume Shortcuts",
             "subtitle": pause_subtitle,
             "arg": "resume",
-            "match": "resume unpause shortcuts hotkeys pause",
+            "match": "resume shortcuts unpause keyboard hotkeys pause",
             "valid": True,
         }
     else:
@@ -139,7 +151,7 @@ def build_quick_action_items(status):
             "title": "Pause Shortcuts",
             "subtitle": "Pause Syrup's global keyboard shortcuts",
             "arg": "pause",
-            "match": "pause mute shortcuts hotkeys",
+            "match": "pause shortcuts mute keyboard hotkeys",
             "valid": True,
         }
 
@@ -149,7 +161,7 @@ def build_quick_action_items(status):
             "title": "Toggle Dictation",
             "subtitle": toggle_subtitle,
             "arg": "toggle",
-            "match": "toggle dictate record voice start stop",
+            "match": "toggle dictation dictate record voice start stop",
             "valid": True,
         },
         {
@@ -157,7 +169,7 @@ def build_quick_action_items(status):
             "title": "Start Dictation",
             "subtitle": "Start voice dictation with the active workflow",
             "arg": "start",
-            "match": "start dictate record voice",
+            "match": "start dictation dictate record voice",
             "valid": True,
         },
         {
@@ -165,7 +177,7 @@ def build_quick_action_items(status):
             "title": "Stop Dictation",
             "subtitle": "Stop recording and process the active dictation",
             "arg": "stop",
-            "match": "stop finish dictation record",
+            "match": "stop dictation finish record",
             "valid": True,
         },
         {
@@ -173,7 +185,7 @@ def build_quick_action_items(status):
             "title": "Cancel Dictation",
             "subtitle": "Cancel active dictation without touching the clipboard",
             "arg": "cancel",
-            "match": "cancel abort discard dictation",
+            "match": "cancel dictation abort discard",
             "valid": True,
         },
         pause_item,
@@ -182,7 +194,7 @@ def build_quick_action_items(status):
             "title": "Open Syrup Settings",
             "subtitle": "Open the Syrup Settings window",
             "arg": "settings",
-            "match": "settings preferences open config",
+            "match": "open syrup settings preferences config",
             "valid": True,
         },
     ]
@@ -238,11 +250,10 @@ def build_workflow_items(workflows):
                 },
             }
 
-        match_tokens = [name, input_label, "workflow"]
-        if active:
-            match_tokens.append("active")
-        if transcribe_only:
-            match_tokens.append("transcribe")
+        # Only the start of a word matches, so a word behind punctuation ("Email/Slack") is listed again.
+        keywords = [name, *re.findall(r"\w+", name), *tags, "switch workflow"]
+        if can_dictate:
+            keywords.append("start toggle dictation")
 
         items.append(
             {
@@ -250,7 +261,7 @@ def build_workflow_items(workflows):
                 "title": f"✓ {name}" if active else name,
                 "subtitle": subtitle,
                 "arg": f"switch:{wf_id}",
-                "match": " ".join(match_tokens),
+                "match": match_words(*keywords),
                 "mods": mods,
                 "valid": True,
             }
@@ -258,49 +269,8 @@ def build_workflow_items(workflows):
     return items
 
 
-def filter_items(items, query):
-    tokens = [tok for tok in query.strip().lower().split() if tok]
-    if not tokens:
-        return items
-    matched = []
-    for item in items:
-        haystack = " ".join(
-            [
-                str(item.get("title") or ""),
-                str(item.get("subtitle") or ""),
-                str(item.get("match") or ""),
-            ]
-        ).lower()
-        if all(token in haystack for token in tokens):
-            matched.append(item)
-    return matched
-
-
-def parse_args(argv):
-    mode = "all"
-    query_parts = []
-    idx = 0
-    parsing_options = True
-    while idx < len(argv):
-        arg = argv[idx]
-        if parsing_options and arg == "--":
-            parsing_options = False
-            idx += 1
-            continue
-        if parsing_options and arg == "--mode" and idx + 1 < len(argv):
-            mode = argv[idx + 1]
-            idx += 2
-            continue
-        parsing_options = False
-        query_parts.append(arg)
-        idx += 1
-    if mode not in {"all", "workflows"}:
-        mode = "all"
-    return mode, " ".join(query_parts)
-
-
 def main(argv):
-    mode, query = parse_args(argv)
+    workflows_only = argv == ["--mode", "workflows"]
     binary, err = resolve_binary()
     if err is not None:
         emit_items([err])
@@ -317,7 +287,7 @@ def main(argv):
         return 0
 
     items = []
-    if mode == "all":
+    if not workflows_only:
         status_payload, status_err = run_syrup_json(binary, ["status"])
         if status_err is not None:
             emit_items([status_err])
@@ -329,16 +299,7 @@ def main(argv):
         items.extend(build_quick_action_items(status))
 
     items.extend(build_workflow_items(workflows))
-    filtered = filter_items(items, query)
-
-    if not filtered:
-        empty_title = (
-            "No matching Syrup workflows" if mode == "workflows" else "No matching Syrup actions or workflows"
-        )
-        emit_items([error_item(empty_title, "Try another keyword or clear your query.")])
-        return 0
-
-    emit_items(filtered)
+    emit_items(items or [error_item("No Syrup workflows", "Add one in Syrup Settings → Workflows.")])
     return 0
 
 

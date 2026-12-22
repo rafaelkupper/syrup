@@ -26,6 +26,8 @@ You can also pass a custom output path, e.g. `./integrations/alfred/build-workfl
   - `⌥↩` toggles dictation with that voice workflow (`syrup --json toggle --workflow <id>`).
 - **`syrup-transform <text>`** and **Universal Action → Transform with Syrup** — Pipes text to `syrup --json transform [--workflow <id>] -` over standard input (never in `syrup` argv) and copies the result to the clipboard only when transformation succeeds. Configure `SYRUP_TRANSFORM_WORKFLOW` in workflow settings to target a specific workflow instead of the active one.
 
+Alfred runs the list script once, when you type `syrup` or `syrup-wf`, and then filters the list itself as you type. An item stays listed while every word you type starts one of its words, in any order. The status shown with an action, such as **Recording now**, is from the moment you typed the keyword.
+
 ## Privacy & permissions
 
 - Requires **no new macOS permissions** on Syrup.
