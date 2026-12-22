@@ -292,6 +292,13 @@ enum SyrupTool {
                 exitCode: .usage,
                 json: json
             )
+        case .timedOut:
+            return formatFailure(
+                code: "timed_out",
+                message: "Syrup did not respond in time.",
+                exitCode: ControlWire.exitCode(forErrorCode: "timed_out"),
+                json: json
+            )
         case .invalidFrame, .ioError, .inUse, .unsafeDirectory, .nonSocketAtPath:
             return formatFailure(
                 code: "protocol_error",

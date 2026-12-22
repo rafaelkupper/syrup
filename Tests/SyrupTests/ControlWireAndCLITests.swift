@@ -160,6 +160,9 @@ struct ControlWireAndCLITests {
         #expect(throws: ControlSocketError.ioError) {
             try ControlSocketIO.writeAll(Data([1]), to: 0) { _, _, _ in 0 }
         }
+        #expect(throws: ControlSocketError.timedOut) {
+            try ControlSocketIO.writeAll(Data([1]), to: 0) { _, _, _ in errno = EAGAIN; return -1 }
+        }
 
         // Partial read + EINTR retry + EOF + read error.
         let sourceBytes: [UInt8] = [10, 20, 30]
@@ -181,6 +184,9 @@ struct ControlWireAndCLITests {
         }
         #expect(throws: ControlSocketError.ioError) {
             _ = try ControlSocketIO.readExact(4, from: 0) { _, _, _ in errno = EIO; return -1 }
+        }
+        #expect(throws: ControlSocketError.timedOut) {
+            _ = try ControlSocketIO.readExact(4, from: 0) { _, _, _ in errno = EAGAIN; return -1 }
         }
 
         // SyrupTool.readFileDescriptor: partial chunks, EINTR, exact limit, > limit, and IO error.
@@ -553,6 +559,44 @@ struct ControlWireAndCLITests {
         #expect(serverErrJSON == SyrupToolOutput(
             exitCode: .workflowLookup,
             stdout: #"{"error":{"code":"workflow_not_found","message":"Not found."},"ok":false}"# + "\n",
+            stderr: ""
+        ))
+    }
+
+    @Test func readTimeoutOutlastsTheAppsOwnLimitForTransformAndStaysShortOtherwise() {
+        let client = ControlSocketClient(socketPath: "/tmp/unused.sock")
+        // Syrup itself waits 300 s for a provider to start answering.
+        #expect(client.readTimeoutSeconds(for: .transform) >= 310)
+        let controlActions: [ControlAction] = [
+            .status, .workflows, .switch, .start, .stop, .toggle, .cancel, .pause, .resume, .settings,
+        ]
+        for action in controlActions {
+            #expect(client.readTimeoutSeconds(for: action) == 10, "\(action)")
+        }
+
+        let overridden = ControlSocketClient(socketPath: "/tmp/unused.sock", readTimeoutSeconds: 3)
+        #expect(overridden.readTimeoutSeconds(for: .transform) == 3)
+        #expect(overridden.readTimeoutSeconds(for: .status) == 3)
+    }
+
+    @Test func clientTimeoutIsReportedAsTimedOut() {
+        func run(_ arguments: [String]) -> SyrupToolOutput {
+            SyrupTool.run(
+                arguments: arguments,
+                executablePath: "/nonexistent/syrup",
+                standardInputIsTTY: true,
+                readStandardInput: { _ in Data() },
+                makeTransport: { _ in FailingControlTransport(ControlSocketError.timedOut) }
+            )
+        }
+        #expect(run(["transform", "hi"]) == SyrupToolOutput(
+            exitCode: .transformFailed,
+            stdout: "",
+            stderr: "error: Syrup did not respond in time.\n"
+        ))
+        #expect(run(["--json", "status"]) == SyrupToolOutput(
+            exitCode: .transformFailed,
+            stdout: #"{"error":{"code":"timed_out","message":"Syrup did not respond in time."},"ok":false}"# + "\n",
             stderr: ""
         ))
     }

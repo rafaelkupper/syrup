@@ -37,6 +37,8 @@ final class ControlSocketServer: Sendable {
     static let defaultMaximumConcurrentConnections = 8
     static let defaultReadTimeoutSeconds = 2
     static let defaultWriteTimeoutSeconds = 5
+    static let initialAcceptRetryMilliseconds: Int32 = 10
+    static let maximumAcceptRetryMilliseconds: Int32 = 1_000
 
     private struct RunningSession {
         let listenFD: Int32
@@ -273,6 +275,7 @@ final class ControlSocketServer: Sendable {
         }
 
         let syscalls = config.syscalls
+        var acceptRetryMilliseconds = initialAcceptRetryMilliseconds
         while stateBox.mutex.withLock({ $0.session != nil }) {
             var pollFDs = [
                 pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0),
@@ -286,14 +289,18 @@ final class ControlSocketServer: Sendable {
             if pollFDs[1].revents != 0 {
                 break
             }
-            guard (pollFDs[0].revents & Int16(POLLIN)) != 0 else {
-                continue
-            }
 
-            let clientFD = syscalls.accept(listenFD)
+            let canAccept = (pollFDs[0].revents & Int16(POLLIN)) != 0
+            let clientFD = canAccept ? syscalls.accept(listenFD) : -1
             if clientFD == -1 {
+                // A listener that stays ready but cannot accept would make this loop spin. Waiting on the
+                // wake pipe alone paces the retries and still lets `stop()` in.
+                var wakeFD = pollfd(fd: wakeReadFD, events: Int16(POLLIN), revents: 0)
+                _ = syscalls.poll(&wakeFD, 1, acceptRetryMilliseconds)
+                acceptRetryMilliseconds = min(acceptRetryMilliseconds * 2, maximumAcceptRetryMilliseconds)
                 continue
             }
+            acceptRetryMilliseconds = initialAcceptRetryMilliseconds
 
             let admitted = stateBox.mutex.withLock { s -> Bool in
                 guard s.session != nil, s.activeConnectionCount < config.maximumConcurrentConnections else {
@@ -404,6 +411,10 @@ final class ControlSocketServer: Sendable {
         }
 
         // Block in poll on both the completion self-pipe and client disconnect (0ms wakeup).
+        // Bytes after the request are read and dropped, up to one more frame's worth. Left unread they
+        // make every poll return at once, and polling for POLLHUP alone misses a disconnect behind them.
+        var discarded = [UInt8](repeating: 0, count: 4_096)
+        var discardedCount = 0
         while true {
             var pollFDs = [
                 pollfd(fd: doneReadFD, events: Int16(POLLIN), revents: 0),
@@ -419,8 +430,9 @@ final class ControlSocketServer: Sendable {
                 break
             }
             if pollFDs[1].revents != 0 {
-                var peekByte: UInt8 = 0
-                if Darwin.recv(clientFD, &peekByte, 1, MSG_PEEK | MSG_DONTWAIT) <= 0 {
+                let received = Darwin.recv(clientFD, &discarded, discarded.count, MSG_DONTWAIT)
+                discardedCount += max(received, 0)
+                guard received > 0, discardedCount <= ControlWire.maximumFrameBytes else {
                     task.cancel()
                     return
                 }

@@ -52,6 +52,8 @@ enum ControlSocketIO {
                     offset += written
                 case -1 where errno == EINTR:
                     continue
+                case -1 where errno == EAGAIN:
+                    throw ControlSocketError.timedOut
                 default:
                     throw ControlSocketError.ioError
                 }
@@ -77,6 +79,8 @@ enum ControlSocketIO {
                     throw ControlSocketError.invalidFrame
                 case -1 where errno == EINTR:
                     continue
+                case -1 where errno == EAGAIN:
+                    throw ControlSocketError.timedOut
                 default:
                     throw ControlSocketError.ioError
                 }

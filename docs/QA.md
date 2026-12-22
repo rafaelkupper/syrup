@@ -462,7 +462,7 @@ Automated evidence is in `docs/verification/2026-11-01-workflows.md`. These manu
   - In **General > Automation**, verify **Allow the syrup command** defaults **Off**, copy the helper path with **Copy Path**, and inspect **Copy Install Command** (`mkdir -p "$HOME/.local/bin" && ln -s '<path>' "$HOME/.local/bin/syrup"` — no `sudo`, non-overwriting). If testing a downloaded build under `/AppTranslocation/`, confirm the install command is replaced by the translocation notice.
   - With the toggle off, run `syrup status` and verify exit code `3` and no socket file at `~/Library/Application Support/Syrup/Control/control.sock`.
   - Turn **Allow the syrup command** on, verify `~/Library/Application Support/Syrup/Control` is mode `0700` and `control.sock` is mode `0600`, and test `syrup --version`, `syrup status`, `syrup --json status`, `syrup workflows`, `syrup switch <name>`, `syrup start`/`syrup stop`, `syrup pause`/`syrup resume`, `echo "hello" | syrup transform -n`, and `syrup settings`. Verify a Release build rejects `--socket`.
-  - Cancel a long `syrup transform` with `Ctrl-C` and verify the in-flight transformation cancels promptly. Turn **Allow the syrup command** off (and also quit Syrup while on) and confirm `control.sock` is unlinked immediately.
+  - Cancel a long `syrup transform` with `Ctrl-C` and verify the in-flight transformation cancels promptly. Run one that takes longer than 2 minutes and verify it still prints its result. Turn **Allow the syrup command** off (and also quit Syrup while on) and confirm `control.sock` is unlinked immediately.
 
 ## Audio and microphone controls (A2, A4, A5)
 
