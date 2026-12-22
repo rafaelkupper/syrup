@@ -81,6 +81,13 @@ extension AVAudioPCMBuffer {
 struct AudioLevel: Sendable {
     let dBFS: Double
     let smoothed: Double
+    let duration: Duration
+
+    init(dBFS: Double, smoothed: Double, duration: Duration = .zero) {
+        self.dBFS = dBFS
+        self.smoothed = smoothed
+        self.duration = duration
+    }
 }
 
 enum AudioLevelTap {
@@ -100,7 +107,15 @@ enum AudioLevelTap {
                         break
                     }
                     if let rms = buffer.rmsLevel {
-                        onLevel(AudioLevel(dBFS: 20 * log10(rms), smoothed: smoother.process(rms: rms)))
+                        let sampleRate = buffer.format.sampleRate
+                        let duration: Duration = sampleRate > 0
+                            ? .nanoseconds(Int64((Double(buffer.frameLength) * 1_000_000_000.0 / sampleRate).rounded()))
+                            : .zero
+                        onLevel(AudioLevel(
+                            dBFS: 20 * log10(rms),
+                            smoothed: smoother.process(rms: rms),
+                            duration: duration
+                        ))
                     }
                 }
                 continuation.finish()

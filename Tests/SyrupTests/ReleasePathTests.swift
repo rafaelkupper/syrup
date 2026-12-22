@@ -12,12 +12,41 @@ struct ReleaseTailDecisionTests {
             .bufferLevel(dBFS: -45.01),
             .bufferLevel(dBFS: -45),
             .bufferLevel(dBFS: -20),
+            .bufferLevel(dBFS: -60, quietDuration: .zero),
+            .bufferLevel(dBFS: -60, quietDuration: .milliseconds(20)),
+            .bufferLevel(dBFS: -60, quietDuration: .milliseconds(60)),
+            .bufferLevel(dBFS: -60, quietDuration: .milliseconds(79)),
+            .bufferLevel(dBFS: -60, quietDuration: .milliseconds(80)),
+            .bufferLevel(dBFS: -20, quietDuration: .milliseconds(80)),
             .deadlineReached,
         ],
-        [ReleaseTail.Decision.finish, .finish, .finish, .continue, .continue, .finish]
+        [
+            ReleaseTail.Decision.finish, .finish, .finish, .continue, .continue,
+            .continue, .continue, .continue, .continue, .finish, .continue, .finish,
+        ]
     ))
     func quietBuffersAndTheDeadlineFinishTheTail(event: ReleaseTail.Event, expected: ReleaseTail.Decision) {
         #expect(ReleaseTail.decision(after: event) == expected)
+    }
+
+    @Test
+    func nextQuietDurationAccumulatesCapsAndResetsOnSpeech() {
+        var quiet = Duration.zero
+        for expectedMs in [20, 40, 60, 80, 80] {
+            quiet = ReleaseTail.nextQuietDuration(
+                after: -60,
+                bufferDuration: .milliseconds(20),
+                accumulated: quiet
+            )
+            #expect(quiet == .milliseconds(expectedMs))
+        }
+        // Boundary -45 dBFS is not quiet and resets accumulation.
+        quiet = ReleaseTail.nextQuietDuration(
+            after: ReleaseTail.quietLevel,
+            bufferDuration: .milliseconds(20),
+            accumulated: quiet
+        )
+        #expect(quiet == .zero)
     }
 }
 
@@ -218,6 +247,127 @@ struct ReleaseTailPipelineTests {
         #expect(fixture.recorder.finishCount == 1)
         #expect(await fixture.transformer.callCount == 1)
         #expect(fixture.history.records.count == 1)
+    }
+
+    @Test
+    func briefConsonantDipIn20msBuffersDoesNotClipTrailingWord() async {
+        let frames20ms = AudioQueueCaptureSession.bufferFrameCount(sampleRate: 48_000)
+        let fixture = RecordingFixture()
+        await fixture.startSpeaking()
+
+        fixture.release()
+        // 3 quiet 20 ms buffers (60 ms): must stay in release tail.
+        for index in 1...3 {
+            fixture.clock.advance(by: Self.bufferInterval)
+            fixture.recorder.yield(dBFS: silence, frameCount: frames20ms)
+            await fixture.levelsHandled(1 + index)
+            #expect(fixture.recorder.finishCount == 0)
+            #expect(fixture.state.pipelineState == .recording)
+        }
+
+        // Consonant release burst resets the quiet window.
+        fixture.clock.advance(by: Self.bufferInterval)
+        fixture.recorder.yield(dBFS: speech, frameCount: frames20ms)
+        await fixture.levelsHandled(5)
+        #expect(fixture.recorder.finishCount == 0)
+
+        // 3 more quiet 20 ms buffers still keep capturing; the 4th reaches 80 ms and finishes.
+        for index in 1...3 {
+            fixture.clock.advance(by: Self.bufferInterval)
+            fixture.recorder.yield(dBFS: silence, frameCount: frames20ms)
+            await fixture.levelsHandled(5 + index)
+            #expect(fixture.recorder.finishCount == 0)
+        }
+        fixture.clock.advance(by: Self.bufferInterval)
+        fixture.recorder.yield(dBFS: silence, frameCount: frames20ms)
+
+        await waitUntil { fixture.recorder.finishCount == 1 }
+        #expect(fixture.sinceRelease == Self.bufferInterval * 8)
+        await waitUntil { fixture.pasteboard.writes == ["Good morning"] }
+    }
+
+    @Test
+    func preRelease20msQuietCarriesAcrossReleaseAndReaches80msWithoutExtraWait() async {
+        let frames20ms = AudioQueueCaptureSession.bufferFrameCount(sampleRate: 48_000)
+        let fixture = RecordingFixture()
+        await fixture.startSpeaking()
+
+        // 2 quiet 20 ms buffers (40 ms) before release: not yet quiet enough for immediate stop.
+        for index in 1...2 {
+            fixture.recorder.yield(dBFS: silence, frameCount: frames20ms)
+            await fixture.levelsHandled(1 + index)
+        }
+        fixture.release()
+        #expect(fixture.recorder.finishCount == 0)
+
+        // 3rd quiet 20 ms buffer (60 ms total) still continues; 4th (80 ms total) finishes at 40 ms after release.
+        fixture.clock.advance(by: Self.bufferInterval)
+        fixture.recorder.yield(dBFS: silence, frameCount: frames20ms)
+        await fixture.levelsHandled(4)
+        #expect(fixture.recorder.finishCount == 0)
+
+        fixture.clock.advance(by: Self.bufferInterval)
+        fixture.recorder.yield(dBFS: silence, frameCount: frames20ms)
+        await waitUntil { fixture.recorder.finishCount == 1 }
+        #expect(fixture.sinceRelease == Self.bufferInterval * 2)
+        await waitUntil { fixture.pasteboard.writes == ["Good morning"] }
+    }
+
+    @Test
+    func fourQuiet20msBuffersBeforeReleaseStopImmediately() async {
+        let frames20ms = AudioQueueCaptureSession.bufferFrameCount(sampleRate: 48_000)
+        let fixture = RecordingFixture()
+        await fixture.startSpeaking()
+
+        for index in 1...4 {
+            fixture.recorder.yield(dBFS: silence, frameCount: frames20ms)
+            await fixture.levelsHandled(1 + index)
+        }
+        fixture.release()
+
+        await waitUntil { fixture.recorder.finishCount == 1 }
+        #expect(fixture.sinceRelease == .zero)
+        await waitUntil { fixture.pasteboard.writes == ["Good morning"] }
+    }
+
+    @Test(arguments: [16_000.0, 24_000.0, 44_100.0, 48_000.0, 96_000.0])
+    func eightyMillisecondQuietWindowHoldsAcrossStandardSampleRates(sampleRate: Double) async {
+        let frames20ms = AudioQueueCaptureSession.bufferFrameCount(sampleRate: sampleRate)
+        let fixture = RecordingFixture()
+        await fixture.startSpeaking()
+
+        fixture.release()
+        for index in 1...3 {
+            fixture.recorder.yield(dBFS: silence, frameCount: frames20ms, sampleRate: sampleRate)
+            await fixture.levelsHandled(1 + index)
+            #expect(fixture.recorder.finishCount == 0)
+        }
+
+        fixture.recorder.yield(dBFS: silence, frameCount: frames20ms, sampleRate: sampleRate)
+        await waitUntil { fixture.recorder.finishCount == 1 }
+        await waitUntil { fixture.pasteboard.writes == ["Good morning"] }
+    }
+
+    @Test
+    func intermittent20msDipsStillFinishAtThe200msDeadline() async {
+        let frames20ms = AudioQueueCaptureSession.bufferFrameCount(sampleRate: 48_000)
+        let fixture = RecordingFixture()
+        await fixture.startSpeaking()
+
+        fixture.release()
+        // 3 quiet + 1 loud + 3 quiet + 1 loud = 160 ms, never reaching 80 ms consecutive quiet.
+        let pattern = [silence, silence, silence, speech, silence, silence, silence, speech]
+        for (offset, level) in pattern.enumerated() {
+            fixture.clock.advance(by: Self.bufferInterval)
+            fixture.recorder.yield(dBFS: level, frameCount: frames20ms)
+            await fixture.levelsHandled(2 + offset)
+            #expect(fixture.recorder.finishCount == 0)
+        }
+        fixture.clock.advance(by: ReleaseTail.deadline - fixture.sinceRelease)
+
+        await waitUntil { fixture.recorder.finishCount == 1 }
+        #expect(fixture.sinceRelease == ReleaseTail.deadline)
+        await waitUntil { fixture.pasteboard.writes == ["Good morning"] }
     }
 }
 
@@ -845,20 +995,28 @@ final class LevelRecorder: AudioRecording {
         continuation = nil
     }
 
-    func yield(dBFS: Double) {
-        yield(Self.buffer(dBFS: dBFS))
+    func yield(
+        dBFS: Double,
+        frameCount: AVAudioFrameCount = 4096,
+        sampleRate: Double = 48_000
+    ) {
+        yield(Self.buffer(dBFS: dBFS, frameCount: frameCount, sampleRate: sampleRate))
     }
 
     func yield(_ buffer: AVAudioPCMBuffer) {
         continuation?.yield(buffer)
     }
 
-    nonisolated static func buffer(dBFS: Double) -> AVAudioPCMBuffer {
-        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: true)!
-        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096)!
-        buffer.frameLength = 4096
+    nonisolated static func buffer(
+        dBFS: Double,
+        frameCount: AVAudioFrameCount = 4096,
+        sampleRate: Double = 48_000
+    ) -> AVAudioPCMBuffer {
+        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: true)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount)!
+        buffer.frameLength = frameCount
         let amplitude = Float(pow(10, dBFS / 20))
-        for frame in 0..<4096 {
+        for frame in 0..<Int(frameCount) {
             buffer.floatChannelData![0][frame] = amplitude
         }
         return buffer

@@ -97,6 +97,7 @@ final class PipelineRun {
     /// recording, but it is how a selected-text workflow is started.
     var wasReleasedEarly = false
     var lastBufferWasQuiet = false
+    var consecutiveQuietDuration: Duration = .zero
     var releasedAt: ContinuousClock.Instant?
     var lastLevelAt: ContinuousClock.Instant?
     /// Time between audio buffers that were louder than the quiet level.

@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Synchronization
 import Testing
 @testable import Syrup
 
@@ -113,6 +114,31 @@ struct AudioLevelTapTests {
         #expect(forwarded == bufferCount)
         #expect(levels.values.count == bufferCount)
         #expect(levels.values.allSatisfy { $0 > 0 })
+    }
+
+    @Test(arguments: [16_000.0, 24_000.0, 44_100.0, 48_000.0, 96_000.0])
+    func reportsExact20msDurationAcrossStandardSampleRates(sampleRate: Double) async throws {
+        let (source, continuation) = AudioBufferSequence.makeStream()
+        let durations = Mutex<[Duration]>([])
+
+        let tapped = AudioLevelTap.attach(to: source) { level in
+            durations.withLock { $0.append(level.duration) }
+        }
+
+        let frames = AudioQueueCaptureSession.bufferFrameCount(sampleRate: sampleRate)
+        let format = try #require(AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: sampleRate,
+            channels: 1,
+            interleaved: true
+        ))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+        buffer.frameLength = frames
+        continuation.yield(buffer)
+        continuation.finish()
+
+        for try await _ in tapped {}
+        #expect(durations.withLock { $0 } == [.milliseconds(20)])
     }
 }
 

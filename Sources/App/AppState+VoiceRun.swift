@@ -77,7 +77,7 @@ extension AppState {
             Task { @MainActor in
                 guard self?.isCurrentRun(runID) == true else { return }
                 levelCue?.updateLevel(level.smoothed)
-                self?.receiveBufferLevel(dBFS: level.dBFS, runID: runID)
+                self?.receiveBufferLevel(dBFS: level.dBFS, duration: level.duration, runID: runID)
             }
         }
         if let capture = run.pauseAudio {
@@ -484,16 +484,24 @@ extension AppState {
         }
     }
 
-    private func receiveBufferLevel(dBFS: Double, runID: UUID) {
+    private func receiveBufferLevel(dBFS: Double, duration: Duration, runID: UUID) {
         guard let run = activeRun, run.id == runID else { return }
-        run.lastBufferWasQuiet = ReleaseTail.decision(after: .bufferLevel(dBFS: dBFS)) == .finish
+        let bufferIsQuiet = ReleaseTail.isQuiet(dBFS: dBFS)
+        run.consecutiveQuietDuration = ReleaseTail.nextQuietDuration(
+            after: dBFS,
+            bufferDuration: duration,
+            accumulated: run.consecutiveQuietDuration
+        )
+        run.lastBufferWasQuiet = ReleaseTail.decision(
+            after: .bufferLevel(dBFS: dBFS, quietDuration: run.consecutiveQuietDuration)
+        ) == .finish
         let now = recordingClock.now
-        if let last = run.lastLevelAt, run.lastBufferWasQuiet == false {
+        if let last = run.lastLevelAt, bufferIsQuiet == false {
             run.voicedDuration += last.duration(to: now)
         }
         run.lastLevelAt = now
         if run.recordingPhase == .capturing {
-            if run.lastBufferWasQuiet {
+            if bufferIsQuiet {
                 if run.quietSince == nil { run.quietSince = now }
                 schedulePauseTransformation(for: run)
             } else {
@@ -504,7 +512,10 @@ extension AppState {
                 run.pauseCheckTask = nil
             }
         }
-        receiveReleaseTail(.bufferLevel(dBFS: dBFS), runID: runID)
+        receiveReleaseTail(
+            .bufferLevel(dBFS: dBFS, quietDuration: run.consecutiveQuietDuration),
+            runID: runID
+        )
         metrics.recordBufferLevel(runID: runID)
     }
 
