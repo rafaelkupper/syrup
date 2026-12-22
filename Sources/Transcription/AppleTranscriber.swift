@@ -555,6 +555,7 @@ struct FileAnalyzerInputSequence: AsyncSequence, Sendable {
 
 struct AnalyzerAudioConverter {
     private let targetFormat: AVAudioFormat
+    private var fold = MonoFold()
     private var sourceFormat: AVAudioFormat?
     private var converter: AVAudioConverter?
     private var drainFrameCapacity: AVAudioFrameCount = 4096
@@ -564,6 +565,7 @@ struct AnalyzerAudioConverter {
     }
 
     mutating func convert(_ buffer: AVAudioPCMBuffer) throws -> AVAudioPCMBuffer {
+        let buffer = targetFormat.channelCount == 1 ? fold.mono(from: buffer) ?? buffer : buffer
         guard formatsMatch(buffer.format, targetFormat) == false else {
             return buffer
         }
@@ -572,6 +574,8 @@ struct AnalyzerAudioConverter {
             guard let newConverter = AVAudioConverter(from: buffer.format, to: targetFormat) else {
                 throw TranscriptionError.audioConversionFailed
             }
+            // Capture is Float32, folded above. Other sample types are averaged, not cut to one channel.
+            newConverter.downmix = true
             sourceFormat = buffer.format
             converter = newConverter
         }
@@ -654,6 +658,70 @@ struct AnalyzerAudioConverter {
             && lhs.channelCount == rhs.channelCount
             && lhs.commonFormat == rhs.commonFormat
             && lhs.isInterleaved == rhs.isInterleaved
+    }
+}
+
+/// Folds captured channels into one, so speech is heard whichever input the microphone is on.
+///
+/// `AVAudioConverter` keeps only the first channel. Its `downmix` averages the two, which halves a
+/// microphone on one input and cancels a balanced signal wired as left and inverted right. Here each
+/// channel counts by its recent energy instead: one-sided speech keeps its level, matching channels
+/// come out unchanged, and nothing clips, because the weights' magnitudes add up to one. Weights move
+/// with every sample, not every buffer, so audio folds the same way however it was split.
+private struct MonoFold {
+    /// A pitch period or two. Shorter, and the weights ripple inside a vowel; longer, and one
+    /// speaker's last syllable holds down the first syllable of a speaker on the other input.
+    private static let memorySeconds = 0.02
+    /// -120 dBFS, so digital silence has a weight to divide by.
+    private static let silence = 1e-12
+
+    /// Each channel's recent energy, negative while the channel is subtracted.
+    private var weights: [Double] = []
+    /// Each channel's recent product with the first one.
+    private var products: [Double] = []
+
+    /// Nil for a buffer that is already mono or does not hold Float32 samples.
+    mutating func mono(from buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        let channelCount = Int(buffer.format.channelCount)
+        guard channelCount > 1,
+              let input = buffer.floatChannelData,
+              let format = AVAudioFormat(standardFormatWithSampleRate: buffer.format.sampleRate, channels: 1),
+              let mono = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: buffer.frameLength),
+              let output = mono.floatChannelData?[0]
+        else {
+            return nil
+        }
+
+        if weights.count != channelCount {
+            weights = Array(repeating: 0, count: channelCount)
+            products = weights
+        }
+        let rate = 1 / (Self.memorySeconds * buffer.format.sampleRate)
+        let stride = buffer.stride
+        for frame in 0..<Int(buffer.frameLength) {
+            let first = Self.finite(input[0][frame * stride])
+            var sum = 0.0
+            var total = 0.0
+            for channel in 0..<channelCount {
+                let sample = Self.finite(input[channel][frame * stride])
+                products[channel] += rate * (sample * first - products[channel])
+                // Negative only for a channel that mirrors the first one within about 11 dB of its
+                // level. Subtracting that channel keeps the pair from cancelling. A channel much
+                // louder than the first is never subtracted, whatever faint crosstalk they share.
+                let agreement = products[channel] + 0.25 * (weights[0] + abs(weights[channel]))
+                weights[channel] += rate * (copysign(sample * sample + Self.silence, agreement) - weights[channel])
+                sum += weights[channel] * sample
+                total += abs(weights[channel])
+            }
+            output[frame] = Float(sum / total)
+        }
+        mono.frameLength = buffer.frameLength
+        return mono
+    }
+
+    /// One invalid sample would otherwise stay in the running energies for the rest of the dictation.
+    private static func finite(_ sample: Float) -> Double {
+        sample.isFinite ? Double(sample) : 0
     }
 }
 
