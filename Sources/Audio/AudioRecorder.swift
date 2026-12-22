@@ -188,8 +188,6 @@ final class AudioRecorder: AudioRecording {
 final class AudioQueueCaptureSession: AudioCaptureSessioning, @unchecked Sendable {
     // Installed before start; never mutated while callbacks are running.
     var onFailure: (@Sendable (any Error) -> Void)?
-    private static let bufferFrameCount: AVAudioFrameCount = 4096
-    private static let bufferCount = 3
 
     private let format: AVAudioFormat
     private let continuation: AudioBufferSequence.Continuation
@@ -206,6 +204,18 @@ final class AudioQueueCaptureSession: AudioCaptureSessioning, @unchecked Sendabl
     ) {
         self.format = format
         self.continuation = continuation
+    }
+
+    /// About 20 ms. Audio arrives one full buffer at a time, so a loud key release waits for the
+    /// current one to fill. The limits keep an unusual sample rate from asking for a tiny or huge one.
+    static func bufferFrameCount(sampleRate: Double) -> AVAudioFrameCount {
+        AVAudioFrameCount(min(max(256, sampleRate / 50), 2_048))
+    }
+
+    /// Enough buffers to hold 12,288 frames, a quarter of a second at 48 kHz. The queue has nowhere to
+    /// put input while every buffer waits for a late callback, so fewer would lose speech silently.
+    static func bufferCount(frameCount: AVAudioFrameCount) -> Int {
+        Int((12_288 + frameCount - 1) / frameCount)
     }
 
     func start(selectedDeviceUID: String?) throws {
@@ -291,9 +301,10 @@ final class AudioQueueCaptureSession: AudioCaptureSessioning, @unchecked Sendabl
     }
 
     private func enqueueInitialBuffers(on queue: AudioQueueRef) throws {
-        let bufferByteSize = Self.bufferFrameCount * format.streamDescription.pointee.mBytesPerFrame
+        let frameCount = Self.bufferFrameCount(sampleRate: format.sampleRate)
+        let bufferByteSize = frameCount * format.streamDescription.pointee.mBytesPerFrame
 
-        for _ in 0..<Self.bufferCount {
+        for _ in 0..<Self.bufferCount(frameCount: frameCount) {
             var buffer: AudioQueueBufferRef?
             let allocateStatus = AudioQueueAllocateBuffer(queue, bufferByteSize, &buffer)
             guard allocateStatus == noErr, let buffer else {

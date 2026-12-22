@@ -171,6 +171,49 @@ struct AudioRecorderTests {
         #expect(Array(UnsafeBufferPointer(start: copiedSamples, count: 4)) == samples)
     }
 
+    /// A loud release waits for the buffer being filled, so buffers are sized by time. A rate no
+    /// microphone has still gets a usable size.
+    @Test(arguments: [
+        (8_000, 256), (16_000, 320), (24_000, 480), (44_100, 882), (48_000, 960), (96_000, 1_920), (192_000, 2_048),
+        (0, 256), (-48_000, 256), (.nan, 256), (.infinity, 2_048),
+    ] as [(Double, AVAudioFrameCount)])
+    func captureBuffersLastTwentyMilliseconds(sampleRate: Double, frames: AVAudioFrameCount) {
+        #expect(AudioQueueCaptureSession.bufferFrameCount(sampleRate: sampleRate) == frames)
+    }
+
+    /// Shorter buffers must not leave the queue less room for a late callback than the three
+    /// 4,096-frame buffers it used to cycle.
+    @Test(arguments: [8_000.0, 16_000, 24_000, 44_100, 48_000, 96_000, 192_000])
+    func theCaptureQueueKeepsItsRoomForALateCallback(sampleRate: Double) {
+        let frames = AudioQueueCaptureSession.bufferFrameCount(sampleRate: sampleRate)
+        let queued = AudioQueueCaptureSession.bufferCount(frameCount: frames) * Int(frames)
+
+        #expect(queued >= 3 * 4_096)
+        #expect(queued < 3 * 4_096 + Int(frames))
+    }
+
+    /// A stalled engine is covered for over 20 seconds at every rate, and at the common ones for at
+    /// least as long as 256 buffers of 4,096 frames lasted. After that the run fails with everything
+    /// up to the overflow delivered, never with a gap.
+    @Test(arguments: [(16_000, 20), (24_000, 20), (44_100, 23.8), (48_000, 21.9), (96_000, 20)] as [(Double, Double)])
+    func aStalledConsumerOverflowsOnlyAfterTwentySeconds(sampleRate: Double, seconds: Double) async throws {
+        let format = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 2, interleaved: true))
+        let frames = AudioQueueCaptureSession.bufferFrameCount(sampleRate: sampleRate)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+        buffer.frameLength = frames
+        let (stream, continuation) = AudioBufferStream.make()
+
+        var held = 0
+        while AudioBufferStream.yield(buffer, to: continuation) { held += 1 }
+
+        #expect(Double(held) * Double(frames) / sampleRate >= seconds)
+        var delivered = 0
+        await #expect(throws: AudioRecordingError.audioBufferOverflow) {
+            for try await _ in stream { delivered += 1 }
+        }
+        #expect(delivered == held)
+    }
+
     /// A buffer whose byte count is not a whole number of frames yields only whole frames. The copy
     /// itself is sized from them too (`AudioQueueCaptureSession.makePCMBuffer`); a copy that ran a few
     /// bytes past the buffer cannot be observed safely here, so that part is checked by reading.

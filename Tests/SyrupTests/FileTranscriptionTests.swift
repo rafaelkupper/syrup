@@ -6,22 +6,23 @@ import Testing
 @testable import Syrup
 
 struct FileTranscriptionTests {
-    // MARK: - Demand-driven backpressure past 256 chunks
+    // MARK: - Demand-driven backpressure past the live queue's limit
 
-    @Test func demandDrivenFilePassPulls1024ChunksStrictlyOnDemandWithZeroReadAhead() async throws {
-        let totalChunks = 1_024
-        let framesPerChunk = 160
+    @Test func demandDrivenFilePassPullsPastTheLiveQueueLimitStrictlyOnDemandWithZeroReadAhead() async throws {
+        let pastLiveLimit = AudioBufferStream.capacity + 1
+        let totalChunks = pastLiveLimit + 200
+        let framesPerChunk = 40
         let reader = DemandTrackedMediaReader(totalChunks: totalChunks, framesPerChunk: framesPerChunk)
 
         let gateAfterFirst = AsyncGate()
         let reachedFirst = AsyncGate()
-        let gateAfter257 = AsyncGate()
-        let reached257 = AsyncGate()
+        let gatePastLimit = AsyncGate()
+        let reachedPastLimit = AsyncGate()
 
         let consumer = GatedChecksumTranscriber(
             gates: [
                 1: (reached: reachedFirst, release: gateAfterFirst),
-                257: (reached: reached257, release: gateAfter257),
+                pastLiveLimit: (reached: reachedPastLimit, release: gatePastLimit),
             ]
         )
 
@@ -44,16 +45,16 @@ struct FileTranscriptionTests {
         #expect(await reader.maxInFlightPulls == 1)
         #expect(await reader.eofCount == 0)
 
-        // Release chunk #1, wait until chunk #257 (past 256-slot live buffer limit) is held.
+        // Release chunk #1, wait until the first chunk a live queue could not hold is reached.
         await gateAfterFirst.open()
-        await reached257.wait()
+        await reachedPastLimit.wait()
         try await Task.sleep(for: .milliseconds(15))
-        #expect(await reader.pullCount == 257)
+        #expect(await reader.pullCount == pastLiveLimit)
         #expect(await reader.maxInFlightPulls == 1)
         #expect(await reader.eofCount == 0)
 
         // Release remaining chunks and verify exact checksum, EOF, close, and request flags.
-        await gateAfter257.open()
+        await gatePastLimit.open()
         let result = try await passTask.value
 
         #expect(result.text == "checksum-ok")

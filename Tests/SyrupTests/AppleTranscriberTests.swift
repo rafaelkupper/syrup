@@ -131,7 +131,7 @@ struct AppleTranscriberTests {
     }
 
     @Test
-    func fileAnalyzerInputSequencePulls1024ChunksPast256LimitOnDemandAndDrainsConverterTail() async throws {
+    func fileAnalyzerInputSequencePullsPastTheLiveQueueLimitOnDemandAndDrainsConverterTail() async throws {
         let sourceFormat = try #require(AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
             sampleRate: 48_000,
@@ -145,7 +145,8 @@ struct AppleTranscriberTests {
             interleaved: true
         ))
 
-        let totalChunks = 320 // > 256 live queue capacity
+        let totalChunks = AudioBufferStream.capacity + 64
+        let framesPerChunk = 120
         let produced = Mutex(0)
         let upstreamCalls = Mutex(0)
         let stream = AudioBufferSequence {
@@ -156,11 +157,11 @@ struct AppleTranscriberTests {
                 return value
             }
             guard let nextIndex else { return nil }
-            let buffer = AVAudioPCMBuffer(pcmFormat: sourceFormat, frameCapacity: 480)!
-            buffer.frameLength = 480
+            let buffer = AVAudioPCMBuffer(pcmFormat: sourceFormat, frameCapacity: AVAudioFrameCount(framesPerChunk))!
+            buffer.frameLength = AVAudioFrameCount(framesPerChunk)
             let channel = buffer.floatChannelData![0]
-            for i in 0..<480 {
-                channel[i] = 0.25 * sin(Float(nextIndex * 480 + i) * 0.05)
+            for i in 0..<framesPerChunk {
+                channel[i] = 0.25 * sin(Float(nextIndex * framesPerChunk + i) * 0.05)
             }
             return buffer
         }
@@ -179,7 +180,7 @@ struct AppleTranscriberTests {
         let afterFirst = produced.withLock { $0 }
         #expect(afterFirst >= 1 && afterFirst <= 2)
 
-        // Drain past 256 inputs through EOF, including converter tail frames.
+        // Drain past the live queue's limit through EOF, including converter tail frames.
         var inputCount = 1
         var totalOutputFrames = Int(first.buffer.frameLength)
         while let nextInput = try await iterator.next() {
@@ -190,8 +191,8 @@ struct AppleTranscriberTests {
 
         #expect(produced.withLock { $0 } == totalChunks)
         #expect(upstreamCalls.withLock { $0 } == totalChunks + 1)
-        #expect(inputCount > 256)
-        #expect(totalOutputFrames >= totalChunks * 150)
+        #expect(inputCount > AudioBufferStream.capacity)
+        #expect(totalOutputFrames >= totalChunks * 37)
         #expect(tracker.didCompleteDrain == true)
         #expect(tracker.hadSourceOrConversionError == false)
     }
