@@ -331,7 +331,7 @@ A failed clipboard commit retains at most one completed result in memory, separa
 
 Source builds leave the update feed and public key empty. `UpdateController` starts Sparkle only when both are supplied by the publisher; visible update controls remain inactive without them.
 
-`SyrupApp` alone creates `UpdateController`, which owns Sparkle 2.10.1's standard updater and delegates. Under XCTest, `SyrupMain` starts an inert host instead of `SyrupApp`, so tests never start an updater, hotkeys, downloads, or retention cleanup. Checks reject active runs, relaunch waits for foreground work to finish, and automatic downloads and system profiling stay disabled. Sparkle owns the automatic-check preference. Gentle scheduled reminders temporarily expose the app in the Dock. `script/release.sh` prepares reviewed artifacts separately from explicit publication. See `docs/UPDATES.md`.
+`SyrupApp` alone creates `UpdateController`, which owns Sparkle 2.10.1's standard updater and delegates. Under XCTest, `SyrupMain` starts an inert host instead of `SyrupApp`, so tests never start an updater, hotkeys, downloads, or retention cleanup. Checks reject active runs, relaunch waits for foreground work to finish, and automatic downloads and system profiling stay disabled. Sparkle owns the automatic-check preference. Gentle scheduled reminders temporarily expose the app in the Dock. `AppLifecycleCoordinator` alone sets the activation policy: regular while **Show Syrup in Dock** is on or an update session is open, accessory otherwise. `script/release.sh` prepares reviewed artifacts separately from explicit publication. See `docs/UPDATES.md`.
 
 ## Transcript corrections and glossary import
 

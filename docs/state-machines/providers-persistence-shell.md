@@ -1544,9 +1544,9 @@ Open questions: none.
 
 ### M51. Updater checks, postponed relaunch, and Dock state
 
-Runs Sparkle only when the app has a feed URL and a public key, refuses update checks during a run, and postpones an update's relaunch until the run ends. While Sparkle shows an update, Syrup becomes a regular app with an optional Dock badge, then returns to being a menu bar app.
+Runs Sparkle only when the app has a feed URL and a public key, refuses update checks during a run, and postpones an update's relaunch until the run ends. While Sparkle shows an update, Syrup is a regular app with an optional Dock badge. When the session ends it is a menu bar app again, unless **Show Syrup in Dock** is on.
 
-State: [`controller`, `isRunActive`, `subscriptions`, `updaterCanCheck`, `automaticChecksEnabled`, `deferredInstall`, `updateAvailable`](../../Sources/App/UpdateController.swift#L9-L15), the [start condition](../../Sources/App/UpdateController.swift#L29-L33) on Info.plist `SUFeedURL` and `SUPublicEDKey`, the [check guards](../../Sources/App/UpdateController.swift#L46-L63), the [postpone and resume](../../Sources/App/UpdateController.swift#L55-L70), the [activation policy and badge](../../Sources/App/UpdateController.swift#L74-L85), and the [activity hookup](../../Sources/App/SyrupApp.swift#L107-L114). Sparkle's own preferences, including `lastUpdateCheckDate`, are external state.
+State: [`controller`, `isRunActive`, `subscriptions`, `updaterCanCheck`, `automaticChecksEnabled`, `deferredInstall`, `updateAvailable`](../../Sources/App/UpdateController.swift#L9-L20), the [start condition](../../Sources/App/UpdateController.swift#L36-L40) on Info.plist `SUFeedURL` and `SUPublicEDKey`, the [check guards](../../Sources/App/UpdateController.swift#L53-L70), the [postpone and resume](../../Sources/App/UpdateController.swift#L62-L77), the [session and badge](../../Sources/App/UpdateController.swift#L81-L95), the [Dock policy](../../Sources/App/MenuBarStatusItemController.swift#L775-L792), and the [activity hookup](../../Sources/App/SyrupApp.swift#L107-L114). Sparkle's own preferences, including `lastUpdateCheckDate`, are external state.
 
 ```mermaid
 stateDiagram-v2
@@ -1559,7 +1559,7 @@ stateDiagram-v2
         Idle --> Idle: check refused while a run is active
         Checking --> Showing: update found, regular app, badge if scheduled
         Checking --> Idle: no update
-        Showing --> Idle: session ends, badge cleared, menu bar app again
+        Showing --> Idle: session ends, badge cleared, menu bar app again unless Show Syrup in Dock is on
         Showing --> Relaunch: person installs
         state RelaunchGate <<choice>>
         Relaunch --> RelaunchGate: Sparkle asks to postpone
@@ -1572,14 +1572,15 @@ stateDiagram-v2
 
 Invariants:
 
-- Checks are refused during a run, both at the button and in the delegate. Enforced at [L46-L53](../../Sources/App/UpdateController.swift#L46-L53) and [L61-L63](../../Sources/App/UpdateController.swift#L61-L63).
-- A postponed install runs once, after its callback is cleared, and only when no run is active. Enforced at [L55-L59](../../Sources/App/UpdateController.swift#L55-L59).
+- Checks are refused during a run, both at the button and in the delegate. Enforced at [L53-L60](../../Sources/App/UpdateController.swift#L53-L60) and [L68-L70](../../Sources/App/UpdateController.swift#L68-L70).
+- A postponed install runs once, after its callback is cleared, and only when no run is active. Enforced at [L62-L66](../../Sources/App/UpdateController.swift#L62-L66).
 - The resume sees the run as ended: every run end sets an inactive pipeline state before or in the same main-actor turn as the activity callback, and the callback defers the resume to a later task. Enforced by call order at [AppState.swift#L602-L606](../../Sources/App/AppState.swift#L602-L606), [L610-L619](../../Sources/App/AppState.swift#L610-L619), [L351-L358](../../Sources/App/AppState.swift#L351-L358), and [L743](../../Sources/App/AppState.swift#L743), with [SyrupApp.swift#L109-L112](../../Sources/App/SyrupApp.swift#L109-L112).
-- No automatic downloads or system profile, and no updater without both values. Enforced at [L21-L22](../../Sources/App/UpdateController.swift#L21-L22) and [L29-L33](../../Sources/App/UpdateController.swift#L29-L33).
+- No automatic downloads or system profile, and no updater without both values. Enforced at [L28-L29](../../Sources/App/UpdateController.swift#L28-L29) and [L36-L40](../../Sources/App/UpdateController.swift#L36-L40).
+- The app is regular while **Show Syrup in Dock** is on or an update session is open, and an accessory otherwise. `AppLifecycleCoordinator` alone sets the policy. Enforced at [MenuBarStatusItemController.swift#L781-L792](../../Sources/App/MenuBarStatusItemController.swift#L781-L792).
 - Assumed: Sparkle calls its delegates on the main actor and offers one pending install at a time; a second postpone replaces the first.
 - Assumed: a pending install does not need to survive process death.
 
-Tests: none for the updater itself; `SmokeTests.unitTestsRunInTheInertHost` shows that it never starts under tests.
+Tests: `AppAppearanceAndDockTests` covers the Dock policy across update sessions. None for the updater itself; `SmokeTests.unitTestsRunInTheInertHost` shows that it never starts under tests.
 
 Open questions: none.
 

@@ -74,48 +74,115 @@ struct AppAppearanceAndDockTests {
         let settings = makeTestSettings()
         settings.appAppearance = .dark
         settings.showInDock = true
-
-        let state = AppState.fixture(settings: settings)
-        let microphones = MicrophoneList(
-            catalog: EmptyAppearanceMicCatalog(),
-            register: { _ in {} }
-        )
-        let updates = UpdateController(isRunActive: { false })
-        let navigation = SettingsNavigation()
-        var appliedAppearances: [AppAppearance] = []
-        var appliedDockStates: [Bool] = []
-
-        let coordinator = AppLifecycleCoordinator(
-            state: state,
-            microphones: microphones,
-            updates: updates,
-            settingsNavigation: navigation,
-            statusItemProvider: StubAppearanceStatusItemProvider(),
-            openSettingsFallback: {},
-            activateApp: {},
-            applyAppearance: { appliedAppearances.append($0) },
-            applyShowInDock: { appliedDockStates.append($0) },
-            historyPruneInterval: .seconds(3_600),
-            idleUnloadInterval: .seconds(60)
-        )
-        let delegate = SyrupAppDelegate()
-        coordinator.bind(delegate: delegate)
-
-        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
-        #expect(appliedAppearances == [.dark])
-        #expect(appliedDockStates == [true])
+        let app = LaunchedCoordinator(settings: settings)
+        #expect(app.appliedAppearances == [.dark])
+        #expect(app.dockChanges == [DockChange(policy: .regular, refocuses: true)])
 
         settings.appAppearance = .light
         settings.showInDock = false
-        #expect(appliedAppearances == [.dark, .light])
-        #expect(appliedDockStates == [true, false])
+        #expect(app.appliedAppearances == [.dark, .light])
+        #expect(app.dockChanges == [
+            DockChange(policy: .regular, refocuses: true),
+            DockChange(policy: .accessory, refocuses: false),
+        ])
 
-        // Stop detaches callbacks so later edits do not reapply.
-        await delegate.prepareForTermination?()
+        // Stop detaches callbacks so later edits and update sessions do not reapply.
+        await app.terminate()
         settings.appAppearance = .system
         settings.showInDock = true
-        #expect(appliedAppearances == [.dark, .light])
-        #expect(appliedDockStates == [true, false])
+        app.updates.updateSessionDidOpen(userInitiated: true)
+        app.updates.standardUserDriverWillFinishUpdateSession()
+        #expect(app.appliedAppearances == [.dark, .light])
+        #expect(app.dockChanges.count == 2)
+    }
+
+    @Test func dockPolicyIsRegularWhileTheSettingOrAnUpdateSessionNeedsIt() {
+        #expect(AppLifecycleCoordinator.dockPolicy(userWantsDock: false, updateSessionOpen: false) == .accessory)
+        #expect(AppLifecycleCoordinator.dockPolicy(userWantsDock: true, updateSessionOpen: false) == .regular)
+        #expect(AppLifecycleCoordinator.dockPolicy(userWantsDock: false, updateSessionOpen: true) == .regular)
+        #expect(AppLifecycleCoordinator.dockPolicy(userWantsDock: true, updateSessionOpen: true) == .regular)
+    }
+
+    @Test(arguments: [true, false])
+    func closingAnUpdateWindowReturnsToTheDockSettingWithoutTakingFocus(showInDock: Bool) async {
+        let settings = makeTestSettings()
+        settings.showInDock = showInDock
+        let app = LaunchedCoordinator(settings: settings)
+
+        app.updates.updateSessionDidOpen(userInitiated: false)
+        #expect(app.updates.updateAvailable)
+        #expect(NSApp.dockTile.badgeLabel == "Update")
+        app.updates.standardUserDriverWillFinishUpdateSession()
+        #expect(app.updates.updateAvailable == false)
+        #expect(NSApp.dockTile.badgeLabel == nil)
+        // Sparkle also ends a session that found no update, which must leave the Dock icon alone.
+        app.updates.standardUserDriverWillFinishUpdateSession()
+
+        let chosen: NSApplication.ActivationPolicy = showInDock ? .regular : .accessory
+        #expect(app.dockChanges == [
+            DockChange(policy: chosen, refocuses: showInDock),
+            DockChange(policy: .regular, refocuses: false),
+            DockChange(policy: chosen, refocuses: false),
+        ])
+        await app.terminate()
+    }
+
+    @Test func changingShowInDockDuringAnUpdateSessionAppliesWhenTheSessionEnds() async {
+        let settings = makeTestSettings()
+        settings.showInDock = true
+        let app = LaunchedCoordinator(settings: settings)
+
+        app.updates.updateSessionDidOpen(userInitiated: true)
+        settings.showInDock = false
+        #expect(app.dockChanges.last?.policy == .regular)
+        app.updates.standardUserDriverWillFinishUpdateSession()
+        #expect(app.dockChanges.last?.policy == .accessory)
+
+        app.updates.updateSessionDidOpen(userInitiated: true)
+        settings.showInDock = true
+        app.updates.standardUserDriverWillFinishUpdateSession()
+        #expect(app.dockChanges.last?.policy == .regular)
+        await app.terminate()
+    }
+}
+
+private struct DockChange: Equatable {
+    let policy: NSApplication.ActivationPolicy
+    let refocuses: Bool
+}
+
+/// A coordinator past `applicationDidFinishLaunching` that records what it would apply to `NSApp`.
+@MainActor
+private final class LaunchedCoordinator {
+    let updates = UpdateController(isRunActive: { false })
+    private(set) var appliedAppearances: [AppAppearance] = []
+    private(set) var dockChanges: [DockChange] = []
+    private let delegate = SyrupAppDelegate()
+    private var coordinator: AppLifecycleCoordinator?
+
+    init(settings: AppSettings) {
+        let coordinator = AppLifecycleCoordinator(
+            state: AppState.fixture(settings: settings),
+            microphones: MicrophoneList(catalog: EmptyAppearanceMicCatalog(), register: { _ in {} }),
+            updates: updates,
+            settingsNavigation: SettingsNavigation(),
+            statusItemProvider: StubAppearanceStatusItemProvider(),
+            openSettingsFallback: {},
+            activateApp: {},
+            applyAppearance: { [weak self] in self?.appliedAppearances.append($0) },
+            applyDockPolicy: { [weak self] in
+                self?.dockChanges.append(DockChange(policy: $0, refocuses: $1))
+            },
+            historyPruneInterval: .seconds(3_600),
+            idleUnloadInterval: .seconds(60)
+        )
+        self.coordinator = coordinator
+        coordinator.bind(delegate: delegate)
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+    }
+
+    func terminate() async {
+        await delegate.prepareForTermination?()
     }
 }
 

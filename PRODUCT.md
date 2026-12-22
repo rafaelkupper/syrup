@@ -178,7 +178,7 @@ To prevent losing long dictations to an accidental tap, pressing Esc after 30 se
 
 Updates are inactive in source builds until a publisher supplies both the update feed and public key. The update controls remain visible, but checking is unavailable without that configuration.
 
-Choose **Check for Updates…** in the menu, or enable automatic checks in the General tab. Checks and installation wait for dictation to finish. Scheduled reminders temporarily show Syrup in the Dock with an Update badge. Update checks do not send system profiles.
+Choose **Check for Updates…** in the menu, or enable automatic checks in the General tab. Checks and installation wait for dictation to finish. Scheduled reminders temporarily show Syrup in the Dock with an Update badge. With **Show Syrup in Dock** on, the icon stays when the update window closes. Update checks do not send system profiles.
 
 ## Replacements and workflow corrections
 

@@ -270,7 +270,7 @@ Automated evidence is in `docs/verification/2026-11-01-workflows.md`. These manu
 ## In-app updater
 
 - Use two authorized signed, notarized builds and a higher feed build. Verify manual check, download, install, relaunch, and installed version.
-- Enable automatic checks. Confirm a scheduled reminder is discoverable for this menu bar app and its temporary Dock presence ends with the update session.
+- Enable automatic checks. Confirm a scheduled reminder is discoverable for this menu bar app and its temporary Dock presence ends with the update session. With **Show Syrup in Dock** on, confirm the Dock icon stays after the update window closes.
 - Start dictation before a check and before installation. Confirm neither interrupts the run and deferred installation resumes after it finishes.
 - Confirm the isolated test host never creates `UpdateController` or contacts the feed.
 

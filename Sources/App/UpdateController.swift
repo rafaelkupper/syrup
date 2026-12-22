@@ -12,7 +12,14 @@ final class UpdateController: NSObject, SPUUpdaterDelegate, @MainActor SPUStanda
     private var updaterCanCheck = false
     private var automaticChecksEnabled = false
     @ObservationIgnored private var deferredInstall: (() -> Void)?
-    var updateAvailable = false
+    /// True from the moment Sparkle shows an update until that update session ends.
+    private(set) var updateAvailable = false {
+        didSet {
+            if updateAvailable != oldValue { onUpdateAvailableChanged?() }
+        }
+    }
+    /// `AppLifecycleCoordinator` listens here, because it alone sets the Dock policy.
+    @ObservationIgnored var onUpdateAvailableChanged: (() -> Void)?
 
     init(isRunActive: @escaping () -> Bool) {
         self.isRunActive = isRunActive
@@ -73,15 +80,18 @@ final class UpdateController: NSObject, SPUUpdaterDelegate, @MainActor SPUStanda
 
     func standardUserDriverWillHandleShowingUpdate(_ handleShowingUpdate: Bool,
                                                     forUpdate update: SUAppcastItem, state: SPUUserUpdateState) {
+        updateSessionDidOpen(userInitiated: state.userInitiated)
+    }
+
+    /// Apart from the delegate method so tests can open a session without Sparkle's types.
+    func updateSessionDidOpen(userInitiated: Bool) {
         updateAvailable = true
-        NSApp.setActivationPolicy(.regular)
-        if !state.userInitiated { NSApp.dockTile.badgeLabel = "Update" }
+        if !userInitiated { NSApp.dockTile.badgeLabel = "Update" }
     }
 
     func standardUserDriverWillFinishUpdateSession() {
-        updateAvailable = false
         NSApp.dockTile.badgeLabel = nil
-        NSApp.setActivationPolicy(.accessory)
+        updateAvailable = false
     }
 
     private enum UpdateError: LocalizedError {
