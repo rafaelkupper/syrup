@@ -4,6 +4,8 @@
 
 **Update after this measurement.** A release adds no buffer wait when the last buffer before release was already quiet. The figures below apply only when the last buffer before release was still loud. The zero-wait path is checked by `releaseAfterAQuietBufferStopsWithoutWaiting` with a manual clock, not on a real microphone.
 
+**Update on 2026-12-22.** Capture buffers now last about 20 ms at every sample rate, so the buffer wait below is at most about 20 ms, 10 ms on average. The figures here were measured and calculated with the earlier 4096-frame buffers. No hardware has measured the new size.
+
 A quiet release now waits for the next audio buffer, then spends about 0.09 ms on tail work. With a 48 kHz microphone the buffer wait is between 0 and 85.3 ms, 42.7 ms on average. That range is arithmetic from the 4096-frame capture buffer. The microphone was off limits, so no hardware measured it. The 0.09 ms is the median of five Release runs, each with 200 interleaved pairs.
 
 The isolated suite at the final head runs 431 tests in 48 suites. 428 pass, 3 skip, and none fail. The skips are the two timing tests below, which run only on request, and the existing on-device smoke test, which needs a ready model. The baseline at `f712b13` ran 404 tests in 42 suites.

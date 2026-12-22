@@ -23,7 +23,7 @@ struct ReleaseTailDecisionTests {
 
 @MainActor
 struct ReleaseTailPipelineTests {
-    private static let bufferInterval = Duration.seconds(4096.0 / 48_000)
+    private static let bufferInterval = Duration.seconds(Double(AudioQueueCaptureSession.bufferFrameCount(sampleRate: 48_000)) / 48_000)
 
     @Test
     func quietBufferAfterReleaseFinishesRecordingOnThatBuffer() async {

@@ -249,10 +249,12 @@ The isolated paste-delivery tests passed. The following live checks remain unrun
 
 The isolated tests drive the release tail with synthetic buffer levels and a manual clock. These checks need a real microphone and remain unrun.
 
-- In Hold to talk and Press to toggle, release while still saying a final word. Confirm the word is in the transcript, for dictation and revision.
-- Release after a clear pause. Compare `release_to_recorder_stopped` with a menu Finish revision stop on the same machine. The difference should stay within one buffer, about 85 ms at 48 kHz.
+- In Hold to talk and Press to toggle, release while still saying a final word. Confirm the word is in the transcript, for dictation and revision. Include words that end in p, t, or k, such as "desk": the short silence before the final sound can last longer than a 20 ms buffer and end the release tail.
+- Release after a clear pause. Compare `release_to_recorder_stopped` with a menu Finish revision stop on the same machine. The difference should stay within one buffer, about 20 ms.
 - In a noisy room and with music playing near the microphone, confirm releases still finish, never later than 200 ms after release. Record which ones reach the deadline.
-- With a 16 or 24 kHz Bluetooth headset microphone, record `release_to_recorder_stopped`. A buffer there lasts 256 or 171 ms, so releases often reach the 200 ms deadline.
+- With a 16 or 24 kHz Bluetooth headset microphone, record `release_to_recorder_stopped`. Buffers last about 20 ms there too, so a release after the last word should stop well before the 200 ms deadline.
+- Dictate for two minutes with the built-in, a USB, and a Bluetooth microphone while the Mac is busy, for example building a project. Confirm no word is missing and the run does not fail with an audio overflow.
+- With a two-input USB interface, dictate with the microphone on input 1, then on input 2, with every speech model in use. Confirm the transcripts match. Repeat with a stereo USB microphone.
 - Press Esc right after a release. Confirm no clipboard write, no history record, and no provider request.
 - During a long toggle dictation and a slow Codex CLI transformation, run `pmset -g assertions`. Confirm one Syrup `PreventUserIdleSystemSleep` assertion named `Syrup is processing a request`, and confirm it disappears after success, cancellation, and failure. A standalone probe on 2026-11-01 showed that options and reason produce exactly this assertion.
 - Play music, turn on Lower other audio while recording, and dictate. Confirm the music drops when recording starts, stays low through the release, and returns before the success sound. Repeat with Esc during recording and during the release, a failed run, and a volume change made during recording, which must survive the restore. With the setting off, confirm the volume never changes.

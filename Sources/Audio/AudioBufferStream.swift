@@ -4,7 +4,8 @@ typealias AudioBufferSequence = AsyncThrowingStream<AVAudioPCMBuffer, any Error>
 
 /// A bounded handoff. Overflow must fail the run; dropping speech silently is unsafe.
 enum AudioBufferStream {
-    static let capacity = 256
+    /// 24 seconds of the 20 ms buffers `AudioQueueCaptureSession` delivers.
+    static let capacity = 1_200
 
     static func make() -> (stream: AudioBufferSequence, continuation: AudioBufferSequence.Continuation) {
         AudioBufferSequence.makeStream(bufferingPolicy: .bufferingOldest(capacity))

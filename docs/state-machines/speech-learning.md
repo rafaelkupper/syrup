@@ -512,12 +512,13 @@ stateDiagram-v2
 
 ### M09 Audio conversion, feed, and drain
 
-`AnalyzerAudioConverter` turns capture buffers into the model's format, keeps one converter per source format, and drains the converter's tail at the end. `AnalyzerAudioFeedWorker` feeds the converted buffers into the analyzer's bounded input. A lost tail or a silent overflow would cut off spoken words. The streaming, Parakeet, and Canary transcribers use their own copy of the converter but not the worker ([StreamingSpeech.swift L81](../../Sources/Transcription/StreamingSpeech.swift#L81), [ParakeetTranscriber.swift L27](../../Sources/Transcription/ParakeetTranscriber.swift#L27), [CanaryTranscriber.swift L47](../../Sources/Transcription/CanaryTranscriber.swift#L47)).
+`AnalyzerAudioConverter` turns capture buffers into the model's format, keeps one converter per source format, and drains the converter's tail at the end. Input with more than one channel is folded to mono first: each channel counts by its energy over the last 20 ms, and one that mirrors the first is subtracted instead of added. `AnalyzerAudioFeedWorker` feeds the converted buffers into the analyzer's bounded input. A lost tail or a silent overflow would cut off spoken words. The streaming, Parakeet, and Canary transcribers use their own copy of the converter but not the worker ([StreamingSpeech.swift L81](../../Sources/Transcription/StreamingSpeech.swift#L81), [ParakeetTranscriber.swift L27](../../Sources/Transcription/ParakeetTranscriber.swift#L27), [CanaryTranscriber.swift L47](../../Sources/Transcription/CanaryTranscriber.swift#L47)).
 
 **State variables**
 
 - [`AnalyzerAudioFeedWorker.converter`](../../Sources/Transcription/AppleTranscriber.swift#L225) and its feed loop ([L235-L248](../../Sources/Transcription/AppleTranscriber.swift#L235-L248))
 - [`AnalyzerAudioConverter.targetFormat`](../../Sources/Transcription/AppleTranscriber.swift#L253), [`sourceFormat`](../../Sources/Transcription/AppleTranscriber.swift#L254), [`converter`](../../Sources/Transcription/AppleTranscriber.swift#L255), [`drainFrameCapacity`](../../Sources/Transcription/AppleTranscriber.swift#L256)
+- [`MonoFold.weights`](../../Sources/Transcription/AppleTranscriber.swift#L679) and [`products`](../../Sources/Transcription/AppleTranscriber.swift#L681), one per input channel
 
 ```mermaid
 stateDiagram-v2
@@ -543,6 +544,7 @@ stateDiagram-v2
 
 **Invariants**
 
+- Enforced: folding depends on the samples alone, not on how they were split into buffers, and cannot exceed the loudest input. An invalid sample counts as silence.
 - Enforced: a source format is recorded only after its converter is built ([L267-L273](../../Sources/Transcription/AppleTranscriber.swift#L267-L273)).
 - Enforced: output capacity follows the sample-rate ratio, and the drain uses the largest capacity seen ([L279-L282](../../Sources/Transcription/AppleTranscriber.swift#L279-L282), [L315-L318](../../Sources/Transcription/AppleTranscriber.swift#L315-L318)).
 - Enforced: the drain keeps only buffers with frames and stops at end of stream or an empty `inputRanDry` ([L327-L339](../../Sources/Transcription/AppleTranscriber.swift#L327-L339)).
@@ -551,7 +553,7 @@ stateDiagram-v2
 - Assumed: `finish` is called once per run; nothing stops a convert after it.
 - Assumed: a yield to a terminated stream is not treated as a failure ([L238](../../Sources/Transcription/AppleTranscriber.swift#L238), [L245](../../Sources/Transcription/AppleTranscriber.swift#L245)); the analyzer has been cancelled by then.
 
-**Tests.** [`AppleTranscriberTests`](../../Tests/SyrupTests/AppleTranscriberTests.swift): `matchingFormatConversionReturnsOriginalBuffer`, `conversionProducesTargetFormat`, `finishDrainsConverterTailFrames`, `audioFeedWorkerYieldsConvertedAnalyzerInputs`. [`StreamingSpeechTests`](../../Tests/SyrupTests/StreamingSpeechTests.swift): `theSameAudioUncancelledDrainsTheConverterBeforeFinishing`.
+**Tests.** [`AppleTranscriberTests`](../../Tests/SyrupTests/AppleTranscriberTests.swift): `matchingFormatConversionReturnsOriginalBuffer`, `conversionProducesTargetFormat`, `finishDrainsConverterTailFrames`, `audioFeedWorkerYieldsConvertedAnalyzerInputs`; for the fold, `stereoCaptureConvertsLikeAMonoMicrophone`, `aQuieterOrInvertedSecondInputNeverHidesTheVoice`, `noiseOnTheUnusedInputBarelyTouchesTheVoice`, `differentSoundsOnEachInputAreBothHeard`, `aSpeakerOnTheOtherInputIsHeardFromTheFirstSyllable`, `stereoFoldsTheSameHoweverItIsSplit`, `anInvalidSampleDoesNotSpoilTheRestOfTheDictation`, `aMicrophoneOnTheSecondInputReachesTheAnalyzer`. [`StreamingSpeechTests`](../../Tests/SyrupTests/StreamingSpeechTests.swift): `theSameAudioUncancelledDrainsTheConverterBeforeFinishing`.
 
 **Open questions.** None.
 
