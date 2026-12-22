@@ -31,20 +31,36 @@ struct Correction: Codable, Equatable, Sendable {
         in text: String
     ) -> [(range: Range<String.Index>, rule: Int, length: Int)] {
         guard !corrections.isEmpty else { return [] }
+        let wordStarts = asciiWordStarts(in: text)
         var candidates: [(range: Range<String.Index>, rule: Int, length: Int)] = []
         for (index, correction) in corrections.enumerated() {
             let phrase = correction.heard.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !phrase.isEmpty else { continue }
-            var start = text.startIndex
-            while start < text.endIndex,
-                  let range = text.range(of: phrase, options: .caseInsensitive, range: start..<text.endIndex) {
+            func consider(_ range: Range<String.Index>) {
                 let before = range.lowerBound == text.startIndex ? nil : text[text.index(before: range.lowerBound)]
                 let after = range.upperBound == text.endIndex ? nil : text[range.upperBound]
                 let endsAtBoundary = !word(after) || possessiveSuffix(in: text, from: range.upperBound)
                 if !(word(phrase.first) && word(before)) && (!word(phrase.last) || endsAtBoundary) {
                     candidates.append((range, index, text.distance(from: range.lowerBound, to: range.upperBound)))
                 }
-                start = text.index(after: range.lowerBound)
+            }
+            if let firstWord = leadingASCIIWord(of: phrase) {
+                for start in wordStarts[firstWord] ?? [] {
+                    if let range = text.range(
+                        of: phrase,
+                        options: [.caseInsensitive, .anchored],
+                        range: start..<text.endIndex
+                    ) {
+                        consider(range)
+                    }
+                }
+            } else {
+                var start = text.startIndex
+                while start < text.endIndex,
+                      let range = text.range(of: phrase, options: .caseInsensitive, range: start..<text.endIndex) {
+                    consider(range)
+                    start = text.index(after: range.lowerBound)
+                }
             }
         }
         candidates.sort {
@@ -57,6 +73,52 @@ struct Correction: Codable, Equatable, Sendable {
             selected.append(candidate)
         }
         return selected
+    }
+
+    /// The run of ASCII letters and digits a phrase starts with, lowercased. Nil when it starts with
+    /// anything else, or when a non-ASCII character touches the run: such a phrase needs the full search.
+    private static func leadingASCIIWord(of phrase: String) -> String? {
+        var word: [UInt8] = []
+        for byte in phrase.utf8 {
+            guard byte < 0x80 else { return nil }
+            guard isASCIIWordByte(byte) else { break }
+            word.append(byte | 0x20)
+        }
+        return word.isEmpty ? nil : String(decoding: word, as: UTF8.self)
+    }
+
+    /// Where each run of ASCII letters and digits starts, keyed by the run in lowercase. A rule that
+    /// starts with such a run can only be accepted there: a letter or digit right before a match is
+    /// refused, and so is one right after it. Characters that case-insensitive search treats as ASCII
+    /// letters, such as "ß" for "ss", count as those letters. Whole characters are read because one
+    /// that absorbs the next letter ends the run and is not part of the next one.
+    private static func asciiWordStarts(in text: String) -> [String: [String.Index]] {
+        var starts: [String: [String.Index]] = [:]
+        var word: [UInt8] = []
+        var start = text.startIndex
+        var index = text.startIndex
+        func endWord() {
+            guard !word.isEmpty else { return }
+            starts[String(decoding: word, as: UTF8.self), default: []].append(start)
+            word.removeAll(keepingCapacity: true)
+        }
+        while index < text.endIndex {
+            let character = text[index]
+            if word.isEmpty { start = index }
+            if let ascii = character.asciiValue {
+                if isASCIIWordByte(ascii) { word.append(ascii | 0x20) } else { endWord() }
+            } else {
+                let folded = String(character).folding(options: .caseInsensitive, locale: nil).utf8
+                if folded.allSatisfy(isASCIIWordByte) { word.append(contentsOf: folded) } else { endWord() }
+            }
+            index = text.index(after: index)
+        }
+        endWord()
+        return starts
+    }
+
+    private static func isASCIIWordByte(_ byte: UInt8) -> Bool {
+        (0x30...0x39).contains(byte) || (0x41...0x5A).contains(byte) || (0x61...0x7A).contains(byte)
     }
 
     private static func possessiveSuffix(in text: String, from index: String.Index) -> Bool {

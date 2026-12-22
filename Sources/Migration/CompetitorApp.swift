@@ -57,6 +57,8 @@ enum CompetitorApp: String, CaseIterable, Identifiable, Hashable, Sendable {
         }
     }
 
+    /// Only for a scan the user asked for: one candidate is in Documents, and looking there can make
+    /// macOS ask for permission.
     static func detectInstalled(
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         fileManager: FileManager = .default
