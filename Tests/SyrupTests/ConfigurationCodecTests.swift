@@ -594,6 +594,63 @@ struct ConfigurationCodecTests {
         }
     }
 
+    // MARK: - Blank profile names on export
+
+    @Test(arguments: ["", " \n\t "])
+    func exportGivesABlankProfileTheNameSettingsShows(blankName: String) throws {
+        let base = sampleConfiguration()
+        let original = base.providerProfiles.profiles
+
+        func configuration(_ edit: (inout ProviderProfile) -> Void) -> PortableConfiguration {
+            var profile = original[0]
+            edit(&profile)
+            var profiles = base.providerProfiles
+            profiles.update(profile)
+            return PortableConfiguration(
+                workflowList: base.workflowList,
+                glossaryList: base.glossaryList,
+                replacementList: base.replacementList,
+                providerProfiles: profiles,
+                preferences: base.preferences
+            )
+        }
+
+        // Only the name changes. A workflow still finds its profile by ID.
+        let decoded = try ConfigurationCodec.decode(
+            try ConfigurationCodec.encode(configuration { $0.name = blankName })
+        )
+        #expect(decoded == configuration { $0.name = "Untitled profile" })
+
+        // A blank name does not excuse a bad endpoint or model.
+        #expect(throws: ConfigurationCodecError.invalidEndpoint) {
+            _ = try ConfigurationCodec.encode(configuration { $0.name = blankName; $0.baseURL = "not a url" })
+        }
+        #expect(throws: ConfigurationCodecError.invalidEndpoint) {
+            _ = try ConfigurationCodec.encode(configuration { $0.name = blankName; $0.modelName = "  " })
+        }
+
+        // Import stays strict.
+        #expect(throws: ConfigurationCodecError.invalidDocument) {
+            try ConfigurationCodec.validate(configuration { $0.name = blankName })
+        }
+    }
+
+    @Test @MainActor
+    func exportingFromSettingsWorksWithABlankProfileNameAndLeavesItBlank() throws {
+        let suite = testDomainName("ConfigBlankProfileName")
+        let defaults = try #require(TestDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(userDefaults: defaults, defaultMicrophoneIDProvider: { "" })
+        var profile = ProviderProfile(name: "Work", baseURL: "http://127.0.0.1:1234/v1", modelName: "local-model")
+        #expect(settings.addProviderProfile(profile))
+        profile.name = "  "
+        #expect(settings.updateProviderProfile(profile))
+
+        let exported = try ConfigurationCodec.decode(try settings.exportConfigurationData())
+        #expect(exported.providerProfiles.profiles.map(\.name) == ["Untitled profile"])
+        #expect(settings.providerProfileList.profiles == [profile])
+    }
+
     // MARK: - Preference validation (symmetric on encode and decode)
 
     @Test

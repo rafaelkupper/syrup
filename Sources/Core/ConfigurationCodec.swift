@@ -61,6 +61,7 @@ enum ConfigurationCodec {
         _ configuration: PortableConfiguration,
         maximumBytes: Int = maximumBytes
     ) throws -> Data {
+        let configuration = withDisplayedProfileNames(configuration)
         try validate(configuration)
 
         let encoder = JSONEncoder()
@@ -75,6 +76,25 @@ enum ConfigurationCodec {
             throw ConfigurationCodecError.tooLarge
         }
         return data
+    }
+
+    /// Settings keeps a blank profile name and shows it as "Untitled profile", but a file with a blank
+    /// name is invalid. Exports carry the name Settings shows.
+    private static func withDisplayedProfileNames(_ configuration: PortableConfiguration) -> PortableConfiguration {
+        var providerProfiles = configuration.providerProfiles
+        for var profile in configuration.providerProfiles.profiles {
+            profile.name = profile.displayName
+            providerProfiles.update(profile)
+        }
+        return PortableConfiguration(
+            format: configuration.format,
+            schemaVersion: configuration.schemaVersion,
+            workflowList: configuration.workflowList,
+            glossaryList: configuration.glossaryList,
+            replacementList: configuration.replacementList,
+            providerProfiles: providerProfiles,
+            preferences: configuration.preferences
+        )
     }
 
     static func decode(

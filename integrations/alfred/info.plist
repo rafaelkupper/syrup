@@ -138,9 +138,9 @@
 			<key>config</key>
 			<dict>
 				<key>alfredfiltersresults</key>
-				<false/>
+				<true/>
 				<key>alfredfiltersresultsmatchmode</key>
-				<integer>0</integer>
+				<integer>2</integer>
 				<key>argumenttreatemptyqueryasnil</key>
 				<false/>
 				<key>argumenttrimmode</key>
@@ -162,7 +162,7 @@
 				<key>runningsubtext</key>
 				<string>Contacting Syrup...</string>
 				<key>script</key>
-				<string>python3 -I ./scripts/workflows-filter.py --mode all -- "$1"</string>
+				<string>python3 -I ./scripts/workflows-filter.py --mode all</string>
 				<key>scriptargtype</key>
 				<integer>1</integer>
 				<key>scriptfile</key>
@@ -187,9 +187,9 @@
 			<key>config</key>
 			<dict>
 				<key>alfredfiltersresults</key>
-				<false/>
+				<true/>
 				<key>alfredfiltersresultsmatchmode</key>
-				<integer>0</integer>
+				<integer>2</integer>
 				<key>argumenttreatemptyqueryasnil</key>
 				<false/>
 				<key>argumenttrimmode</key>
@@ -211,7 +211,7 @@
 				<key>runningsubtext</key>
 				<string>Loading Syrup workflows...</string>
 				<key>script</key>
-				<string>python3 -I ./scripts/workflows-filter.py --mode workflows -- "$1"</string>
+				<string>python3 -I ./scripts/workflows-filter.py --mode workflows</string>
 				<key>scriptargtype</key>
 				<integer>1</integer>
 				<key>scriptfile</key>

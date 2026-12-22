@@ -593,10 +593,11 @@ final class AppLifecycleCoordinator {
     let microphones: MicrophoneList
     let statusItemController: MenuBarStatusItemController
 
+    private let updates: UpdateController
     private let openSettingsFallback: @MainActor () -> Void
     private let activateApp: @MainActor () -> Void
     private let applyAppearance: @MainActor (AppAppearance) -> Void
-    private let applyShowInDock: @MainActor (Bool) -> Void
+    private let applyDockPolicy: @MainActor (_ policy: NSApplication.ActivationPolicy, _ refocuses: Bool) -> Void
     private let historyPruneInterval: Duration
     private let idleUnloadInterval: Duration
     private weak var delegate: SyrupAppDelegate?
@@ -621,12 +622,13 @@ final class AppLifecycleCoordinator {
         applyAppearance: @escaping @MainActor (AppAppearance) -> Void = { appearance in
             NSApp.appearance = appearance.nsAppearance
         },
-        applyShowInDock: @escaping @MainActor (Bool) -> Void = { showInDock in
-            let policy: NSApplication.ActivationPolicy = showInDock ? .regular : .accessory
+        applyDockPolicy: @escaping @MainActor (
+            _ policy: NSApplication.ActivationPolicy, _ refocuses: Bool
+        ) -> Void = { policy, refocuses in
             if NSApp.activationPolicy() != policy {
                 NSApp.setActivationPolicy(policy)
             }
-            if showInDock, NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeKey }) {
+            if refocuses, NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeKey }) {
                 NSApp.activate()
             }
         },
@@ -635,10 +637,11 @@ final class AppLifecycleCoordinator {
     ) {
         self.state = state
         self.microphones = microphones
+        self.updates = updates
         self.openSettingsFallback = openSettingsFallback
         self.activateApp = activateApp
         self.applyAppearance = applyAppearance
-        self.applyShowInDock = applyShowInDock
+        self.applyDockPolicy = applyDockPolicy
         self.historyPruneInterval = historyPruneInterval
         self.idleUnloadInterval = idleUnloadInterval
 
@@ -729,6 +732,9 @@ final class AppLifecycleCoordinator {
         state.settings.onShowInDockChanged = { [weak self] in
             self?.syncShowInDock()
         }
+        updates.onUpdateAvailableChanged = { [weak self] in
+            self?.syncDockPolicy(refocuses: false)
+        }
         syncShowInDock()
 
         delegate?.installFileOpenHandler { [weak self] request in
@@ -745,6 +751,7 @@ final class AppLifecycleCoordinator {
         state.settings.onMenuBarLeftClickRecordsChanged = nil
         state.settings.onAppAppearanceChanged = nil
         state.settings.onShowInDockChanged = nil
+        updates.onUpdateAvailableChanged = nil
         pruneTask?.cancel()
         pruneTask = nil
         idleUnloadTask?.cancel()
@@ -765,9 +772,23 @@ final class AppLifecycleCoordinator {
         applyAppearance(state.settings.appAppearance)
     }
 
+    /// Joining the Dock takes focus from the window the setting was changed in, so this gives it back.
+    /// An update session does not: a scheduled reminder must not pull anyone out of another app.
     private func syncShowInDock() {
+        syncDockPolicy(refocuses: state.settings.showInDock)
+    }
+
+    /// The only place the app's activation policy is set.
+    private func syncDockPolicy(refocuses: Bool) {
         guard isStarted, isStopped == false else { return }
-        applyShowInDock(state.settings.showInDock)
+        applyDockPolicy(
+            Self.dockPolicy(userWantsDock: state.settings.showInDock, updateSessionOpen: updates.updateAvailable),
+            refocuses
+        )
+    }
+
+    static func dockPolicy(userWantsDock: Bool, updateSessionOpen: Bool) -> NSApplication.ActivationPolicy {
+        userWantsDock || updateSessionOpen ? .regular : .accessory
     }
 
     private func restartIdleUnloadTask() {

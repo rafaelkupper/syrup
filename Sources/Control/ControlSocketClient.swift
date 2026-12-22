@@ -7,14 +7,21 @@ protocol ControlTransport: Sendable {
 
 /// Same-UID `AF_UNIX` client for talking to the running Syrup control server.
 struct ControlSocketClient: ControlTransport, Sendable {
+    /// Syrup gives a provider 300 s to start its answer, then lets a slow model finish writing it.
+    /// This allows as long again for the writing, so Syrup's own timeout is the one reported.
+    static let transformReadTimeoutSeconds = 600
+    /// Every other command is answered as soon as the app's main actor is free.
+    static let controlReadTimeoutSeconds = 10
+
     let socketPath: String
-    let readTimeoutSeconds: Int
+    /// Nil picks the limit from the command.
+    let readTimeoutSeconds: Int?
     let writeTimeoutSeconds: Int
     let expectedPeerUID: uid_t
 
     init(
         socketPath: String = ControlSocketAddress.defaultSocketPath(),
-        readTimeoutSeconds: Int = 120,
+        readTimeoutSeconds: Int? = nil,
         writeTimeoutSeconds: Int = 5,
         expectedPeerUID: uid_t = geteuid()
     ) {
@@ -22,6 +29,11 @@ struct ControlSocketClient: ControlTransport, Sendable {
         self.readTimeoutSeconds = readTimeoutSeconds
         self.writeTimeoutSeconds = writeTimeoutSeconds
         self.expectedPeerUID = expectedPeerUID
+    }
+
+    func readTimeoutSeconds(for action: ControlAction) -> Int {
+        readTimeoutSeconds
+            ?? (action == .transform ? Self.transformReadTimeoutSeconds : Self.controlReadTimeoutSeconds)
     }
 
     func send(_ request: ControlRequest) throws -> ControlResponse {
@@ -34,7 +46,7 @@ struct ControlSocketClient: ControlTransport, Sendable {
 
         try ControlSocketAddress.configureSocket(
             fd,
-            readTimeoutSeconds: readTimeoutSeconds,
+            readTimeoutSeconds: readTimeoutSeconds(for: request.action),
             writeTimeoutSeconds: writeTimeoutSeconds
         )
 

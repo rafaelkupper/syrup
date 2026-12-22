@@ -14,6 +14,16 @@ struct ControlSocketAndBundleTests {
         return dir
     }
 
+    /// Runs a blocking socket call or helper process on a thread of its own. On one of the few threads
+    /// tasks share, it can hold the thread the server needs to answer it, and then it times out.
+    private func onOwnThread<Value: Sendable>(
+        _ work: @escaping @Sendable () throws -> Value
+    ) async throws -> Value {
+        try await withCheckedThrowingContinuation { continuation in
+            Thread { continuation.resume(with: Result(catching: work)) }.start()
+        }
+    }
+
     // MARK: - ControlRequestHandler
 
     @Test func requestHandlerMapsAllCommandsValidatesVersionAndLogsFailures() async {
@@ -310,9 +320,9 @@ struct ControlSocketAndBundleTests {
 
         // While connection #1 occupies the cap (1), connection #2 receives immediate busy error.
         let secondClient = ControlSocketClient(socketPath: socketPath, readTimeoutSeconds: 2, writeTimeoutSeconds: 2)
-        let busyReply = try await Task.detached {
+        let busyReply = try await onOwnThread {
             try secondClient.send(ControlRequest(action: .status))
-        }.value
+        }
         #expect(busyReply.ok == false)
         #expect(busyReply.error?.code == "busy")
 
@@ -360,9 +370,9 @@ struct ControlSocketAndBundleTests {
             #expect(FileManager.default.fileExists(atPath: socketPath))
 
             let client = ControlSocketClient(socketPath: socketPath, readTimeoutSeconds: 5, writeTimeoutSeconds: 5)
-            let status = try await Task.detached {
+            let status = try await onOwnThread {
                 try client.send(ControlRequest(action: .status))
-            }.value
+            }
             #expect(status.ok)
             #expect(status.status?.phase == "idle")
 
@@ -431,9 +441,9 @@ struct ControlSocketAndBundleTests {
 
         let client = ControlSocketClient(socketPath: socketPath, readTimeoutSeconds: 2, writeTimeoutSeconds: 2)
         for _ in 0..<3 {
-            let reply = try await Task.detached {
+            let reply = try await onOwnThread {
                 try client.send(ControlRequest(action: .status))
-            }.value
+            }
             #expect(reply == .transformed("seq:status"))
         }
         #expect(await eventually { server.activeHandlerCount == 0 })
@@ -446,7 +456,7 @@ struct ControlSocketAndBundleTests {
         // Restarting the same instance succeeds and serves again.
         try server.start()
         #expect(server.isRunning)
-        #expect(try await Task.detached { try client.send(ControlRequest(action: .status)) }.value == .transformed("seq:status"))
+        #expect(try await onOwnThread { try client.send(ControlRequest(action: .status)) } == .transformed("seq:status"))
         server.stop()
 
         // 3. Deallocation stops a running server and unlinks its socket file.
@@ -667,7 +677,7 @@ struct ControlSocketAndBundleTests {
 
             // 1. Normal request exercises both accept-loop EINTR and connection-loop EINTR retries.
             let client = ControlSocketClient(socketPath: path, readTimeoutSeconds: 2, writeTimeoutSeconds: 2)
-            let normal = try await Task.detached { try client.send(ControlRequest(action: .status)) }.value
+            let normal = try await onOwnThread { try client.send(ControlRequest(action: .status)) }
             #expect(normal == .transformed("ok-after-eintr"))
 
             // 2. Slow request + busy rejection + client disconnect + post-close handler return.
@@ -689,7 +699,7 @@ struct ControlSocketAndBundleTests {
             try #require(capturedDoneWriteFD != -1)
 
             // Second client gets rejected with busy; its accepted server FD must be closed.
-            let busy = try await Task.detached { try client.send(ControlRequest(action: .status)) }.value
+            let busy = try await onOwnThread { try client.send(ControlRequest(action: .status)) }
             #expect(busy.error?.code == "busy")
 
             // Disconnect client #1 and wait until handleConnection's defer closes doneWriteFD.
@@ -768,7 +778,7 @@ struct ControlSocketAndBundleTests {
             defer { server.stop() }
 
             let client = ControlSocketClient(socketPath: path, readTimeoutSeconds: 1, writeTimeoutSeconds: 1)
-            _ = try? await Task.detached { try client.send(ControlRequest(action: .status)) }.value
+            _ = try? await onOwnThread { try client.send(ControlRequest(action: .status)) }
             #expect(await eventually { cancelled.withLock { $0 } })
             #expect(connPollCalls.withLock { $0 } == 1)
         }
@@ -821,6 +831,229 @@ struct ControlSocketAndBundleTests {
         }
     }
 
+    // MARK: - Bytes after a request, failing accepts, and client timeouts
+
+    /// A raw client, so a test can send what `ControlSocketClient` never does.
+    private func connectRawClient(to socketPath: String) throws -> Int32 {
+        var addr = try ControlSocketAddress.makeSockAddr(path: socketPath)
+        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        try #require(fd != -1)
+        try ControlSocketAddress.configureSocket(fd, readTimeoutSeconds: 5, writeTimeoutSeconds: 5)
+        let connected = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        try #require(connected == 0)
+        return fd
+    }
+
+    /// One request frame with `extra` right behind it, for a single write.
+    private func frame(_ request: ControlRequest, followedBy extra: Data) throws -> Data {
+        let payload = try ControlWire.encode(request)
+        return withUnsafeBytes(of: UInt32(payload.count).bigEndian) { Data($0) } + payload + extra
+    }
+
+    @Test func trailingByteWakesTheConnectionOnceAndTheRequestStillCompletes() async throws {
+        let root = try makeShortTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let socketPath = root.appending(path: "Control/control.sock").path(percentEncoded: false)
+
+        let finishRequest = TestAsyncGate()
+        let pipeReadFDs = Mutex<[Int32]>([])
+        let connectionPollsThatFoundWork = Mutex<[Bool]>([])
+        var syscalls = ControlSocketServer.Syscalls.live
+        syscalls.pipe = { fds in
+            let rc = Darwin.pipe(fds)
+            if rc == 0 { pipeReadFDs.withLock { $0.append(fds[0]) } }
+            return rc
+        }
+        syscalls.poll = { pollFDs, count, timeout in
+            // The first pipe wakes the accept loop. The second reports this connection's answer.
+            let completionFD = pipeReadFDs.withLock { $0.dropFirst().first }
+            guard count == 2, pollFDs[0].fd == completionFD else {
+                return Darwin.poll(pollFDs, count, timeout)
+            }
+            let readyNow = Darwin.poll(pollFDs, count, 0)
+            let polls = connectionPollsThatFoundWork.withLock { found -> Int in
+                found.append(readyNow > 0)
+                return found.count
+            }
+            // The answer waits for the second poll, which a byte left unread would make return at once.
+            if polls == 2 { Task { await finishRequest.open() } }
+            return readyNow == 0 ? Darwin.poll(pollFDs, count, timeout) : readyNow
+        }
+        let server = ControlSocketServer(socketPath: socketPath, syscalls: syscalls) { _ in
+            await finishRequest.wait()
+            return .transformed("done")
+        }
+        try server.start()
+        defer { server.stop() }
+
+        let clientFD = try connectRawClient(to: socketPath)
+        defer { Darwin.close(clientFD) }
+        let bytes = try frame(ControlRequest(action: .transform, text: "hi"), followedBy: Data([0]))
+        try ControlSocketIO.writeAll(bytes, to: clientFD)
+        let reply = try await onOwnThread { try ControlSocketIO.readFrame(from: clientFD) }
+        #expect(try ControlWire.decode(ControlResponse.self, from: reply) == .transformed("done"))
+        #expect(connectionPollsThatFoundWork.withLock { $0 } == [true, false])
+    }
+
+    @Test func clientThatLeavesOrFloodsAfterItsRequestCancelsIt() async throws {
+        let root = try makeShortTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let socketPath = root.appending(path: "Control/control.sock").path(percentEncoded: false)
+        let started = Mutex(0)
+        let cancelled = Mutex(0)
+        let server = ControlSocketServer(socketPath: socketPath) { _ in
+            started.withLock { $0 += 1 }
+            do {
+                try await Task.sleep(for: .seconds(30))
+                return .success
+            } catch {
+                cancelled.withLock { $0 += 1 }
+                return .failure(code: "cancelled", message: "Cancelled.")
+            }
+        }
+        try server.start()
+        defer { server.stop() }
+        let request = try frame(ControlRequest(action: .transform, text: "slow"), followedBy: Data([0]))
+
+        // A disconnect is still noticed behind the extra byte.
+        let leavingFD = try connectRawClient(to: socketPath)
+        try ControlSocketIO.writeAll(request, to: leavingFD)
+        #expect(await eventually { started.withLock { $0 } == 1 })
+        Darwin.close(leavingFD)
+        #expect(await eventually { cancelled.withLock { $0 } == 1 })
+
+        // Extra bytes are dropped only up to a limit, then the connection closes.
+        let floodingFD = try connectRawClient(to: socketPath)
+        defer { Darwin.close(floodingFD) }
+        try ControlSocketIO.writeAll(request, to: floodingFD)
+        await #expect(throws: ControlSocketError.ioError) {
+            try await onOwnThread {
+                try ControlSocketIO.writeAll(Data(count: 2 * ControlWire.maximumFrameBytes), to: floodingFD)
+            }
+        }
+        #expect(await eventually { cancelled.withLock { $0 } == 2 })
+    }
+
+    @Test func failingAcceptsBackOffThenServeTheQueuedConnection() async throws {
+        let root = try makeShortTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let socketPath = root.appending(path: "Control/control.sock").path(percentEncoded: false)
+        let failuresLeft = Mutex(8)
+        let pauses = Mutex<[Int32]>([])
+        let listenerErrorsLeft = Mutex(1)
+        var syscalls = ControlSocketServer.Syscalls.live
+        syscalls.accept = { listenFD in
+            let fails = failuresLeft.withLock { left -> Bool in
+                guard left > 0 else { return false }
+                left -= 1
+                return true
+            }
+            if fails {
+                errno = ECONNABORTED
+                return -1
+            }
+            return Darwin.accept(listenFD, nil, nil)
+        }
+        syscalls.poll = { pollFDs, count, timeout in
+            // Only the pause after a failure polls a single descriptor. Record it without waiting.
+            if count == 1 {
+                pauses.withLock { $0.append(timeout) }
+                return 0
+            }
+            // The first poll is the accept loop's. A listener in error is ready too, without a connection.
+            let reportsError = listenerErrorsLeft.withLock { left -> Bool in
+                defer { left = 0 }
+                return left > 0
+            }
+            if reportsError {
+                pollFDs[0].revents = Int16(POLLNVAL)
+                return 1
+            }
+            return Darwin.poll(pollFDs, count, timeout)
+        }
+        let server = ControlSocketServer(socketPath: socketPath, syscalls: syscalls) { _ in .success }
+        try server.start()
+        defer { server.stop() }
+
+        let client = ControlSocketClient(socketPath: socketPath, readTimeoutSeconds: 5)
+        let first = try await onOwnThread { try client.send(ControlRequest(action: .status)) }
+        #expect(first == .success)
+        #expect(pauses.withLock { $0 } == [10, 20, 40, 80, 160, 320, 640, 1_000, 1_000])
+
+        // A connection that got through resets the pause.
+        failuresLeft.withLock { $0 = 1 }
+        let second = try await onOwnThread { try client.send(ControlRequest(action: .status)) }
+        #expect(second == .success)
+        #expect(pauses.withLock { $0.last } == 10)
+    }
+
+    @Test func stopEndsThePauseAfterAFailedAccept() async throws {
+        let root = try makeShortTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let socketPath = root.appending(path: "Control/control.sock").path(percentEncoded: false)
+        let pausing = Mutex(false)
+        let pauseResult = Mutex<Int32?>(nil)
+        var syscalls = ControlSocketServer.Syscalls.live
+        syscalls.accept = { _ in
+            errno = ECONNABORTED
+            return -1
+        }
+        syscalls.poll = { pollFDs, count, timeout in
+            guard count == 1 else { return Darwin.poll(pollFDs, count, timeout) }
+            pausing.withLock { $0 = true }
+            // Much longer than the real pause, so only the wake pipe can end it with a result.
+            let result = Darwin.poll(pollFDs, count, 10_000)
+            pauseResult.withLock { $0 = result }
+            return result
+        }
+        let server = ControlSocketServer(socketPath: socketPath, syscalls: syscalls) { _ in .success }
+        try server.start()
+        let clientFD = try connectRawClient(to: socketPath)
+        defer { Darwin.close(clientFD) }
+        #expect(await eventually { pausing.withLock { $0 } })
+
+        server.stop()
+        #expect(pauseResult.withLock { $0 } == 1)
+    }
+
+    @Test func clientReportsATimeoutWhenSyrupStopsReadingOrNeverAnswers() async throws {
+        let root = try makeShortTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let socketPath = root.appending(path: "control.sock").path(percentEncoded: false)
+        var addr = try ControlSocketAddress.makeSockAddr(path: socketPath)
+        let listenFD = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        try #require(listenFD != -1)
+        defer { Darwin.close(listenFD) }
+        let bound = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(listenFD, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        // Connections queue here and nothing ever reads them, as when the app hangs.
+        try #require(bound == 0 && Darwin.listen(listenFD, 4) == 0)
+
+        let impatient = ControlSocketClient(socketPath: socketPath, readTimeoutSeconds: 1)
+        await #expect(throws: ControlSocketError.timedOut) {
+            _ = try await onOwnThread { try impatient.send(ControlRequest(action: .status)) }
+        }
+
+        // More text than the socket buffers stalls the write. Its own limit ends the command, without
+        // then waiting out the much longer read limit for an early answer.
+        let stalled = ControlSocketClient(socketPath: socketPath, readTimeoutSeconds: 60, writeTimeoutSeconds: 1)
+        let clock = ContinuousClock()
+        let began = clock.now
+        await #expect(throws: ControlSocketError.timedOut) {
+            _ = try await onOwnThread {
+                try stalled.send(ControlRequest(action: .transform, text: String(repeating: "a", count: 100_000)))
+            }
+        }
+        #expect(clock.now - began < .seconds(30))
+    }
+
     // MARK: - APFS-safe bundle layout & real embedded `syrup` binary execution
 
     @Test func bundleLayoutEmbedsSyrupCLIUnderContentsHelpersAndRealBinaryWorksEndToEnd() async throws {
@@ -859,21 +1092,21 @@ struct ControlSocketAndBundleTests {
         )
         defer { runtime.shutdown() }
 
-        let statusRun = try await Task.detached {
+        let statusRun = try await onOwnThread {
             try self.runBinary(cliHelper, arguments: ["--json", "--socket", socketPath, "status"])
-        }.value
+        }
         #expect(statusRun.status == 0, "\(statusRun.stderr)")
         let decodedStatus = try ControlWire.decode(ControlResponse.self, from: Data(statusRun.stdout.utf8))
         #expect(decodedStatus.ok)
         #expect(decodedStatus.status?.phase == "idle")
 
-        let transformRun = try await Task.detached {
+        let transformRun = try await onOwnThread {
             try self.runBinary(
                 cliHelper,
                 arguments: ["--socket", socketPath, "transform", "-n"],
                 stdin: Data("hello from stdin".utf8)
             )
-        }.value
+        }
         #expect(transformRun.status == 0, "\(transformRun.stderr)")
         #expect(transformRun.stdout == "Transformed via CLI")
 

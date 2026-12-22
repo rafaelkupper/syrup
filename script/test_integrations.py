@@ -206,6 +206,20 @@ DEFAULT_STATUS = {
 }
 
 
+def titles_alfred_lists(items: list[dict], query: str) -> list[str]:
+    """The titles Alfred keeps for `query` in match mode 2, "Word matching - Any order".
+
+    This follows Alfred's documentation, since Alfred itself does not run here: every typed word has to
+    start a word of the item's `match`, in any order and any case. `match` replaces the title.
+    """
+    typed = query.lower().split()
+    return [
+        item["title"]
+        for item in items
+        if all(any(word.startswith(part) for word in item["match"].lower().split()) for part in typed)
+    ]
+
+
 class RaycastIntegrationTests(unittest.TestCase):
     def test_package_manifest_schema_commands_and_files(self):
         manifest_path = RAYCAST_DIR / "package.json"
@@ -423,6 +437,22 @@ class AlfredIntegrationTests(unittest.TestCase):
         }
         self.assertEqual(keywords, {"syrup", "syrup-wf", "syrup-transform"})
 
+    def test_script_filters_run_once_and_leave_filtering_to_alfred(self):
+        plist = plistlib.loads((ALFRED_DIR / "info.plist").read_bytes())
+        filters = {
+            obj["config"]["keyword"]: obj["config"]
+            for obj in plist["objects"]
+            if obj["type"] == "alfred.workflow.input.scriptfilter"
+        }
+        self.assertEqual(set(filters), {"syrup", "syrup-wf"})
+        for keyword, config in filters.items():
+            with self.subTest(keyword=keyword):
+                self.assertIs(config["alfredfiltersresults"], True)
+                self.assertEqual(config["alfredfiltersresultsmatchmode"], 2)
+                # The script runs once, so a query reaching it would hide every other item until the
+                # keyword is typed again.
+                self.assertNotIn("$1", config["script"])
+
     def test_alfred_cli_subcommands_match_swift_parser(self):
         contract = parse_swift_cli_contract()
         filter_src = (ALFRED_DIR / "scripts" / "workflows-filter.py").read_text(encoding="utf-8")
@@ -474,7 +504,7 @@ class AlfredIntegrationTests(unittest.TestCase):
                 env["SYRUP_CLI"] = str(stub_path)
         return env
 
-    def test_workflows_filter_lists_workflows_active_marker_and_query_filtering(self):
+    def test_workflows_filter_lists_every_item_with_the_words_that_find_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             stub, state_file, log_file = create_fake_syrup_stub(root)
@@ -503,20 +533,16 @@ class AlfredIntegrationTests(unittest.TestCase):
             self.assertEqual(selection_wf["title"], "Summarize Selection")
             self.assertFalse(selection_wf["mods"]["cmd"]["valid"])
 
-            # 2) Query filtering works case-insensitively across workflows.
-            filtered = self._run_filter(env, "--mode", "workflows", "polish")
-            self.assertEqual(filtered.returncode, 0)
-            filtered_items = json.loads(filtered.stdout)["items"]
-            self.assertEqual([i["title"] for i in filtered_items], ["Polish Notes"])
+            # 2) Workflows are found by name, in any word order, and by what their subtitle says.
+            self.assertEqual(titles_alfred_lists(items, "polish"), ["Polish Notes"])
+            self.assertEqual(titles_alfred_lists(items, "NOTES pol"), ["Polish Notes"])
+            self.assertEqual(titles_alfred_lists(items, "active"), ["✓ Translate to English"])
+            self.assertEqual(titles_alfred_lists(items, "selected text"), ["Summarize Selection"])
+            self.assertEqual(titles_alfred_lists(items, "start polish"), ["Polish Notes"])
+            self.assertEqual(titles_alfred_lists(items, "start summarize"), [])
+            self.assertEqual(titles_alfred_lists(items, "nomatchxyz"), [])
 
-            # 3) Empty query match returns a graceful non-valid item.
-            empty = self._run_filter(env, "--mode", "workflows", "nomatchxyz")
-            self.assertEqual(empty.returncode, 0)
-            empty_items = json.loads(empty.stdout)["items"]
-            self.assertEqual(len(empty_items), 1)
-            self.assertFalse(empty_items[0]["valid"])
-
-            # 4) --mode all includes quick commands + workflows and resolves via PATH too.
+            # 3) --mode all includes quick commands + workflows and resolves via PATH too.
             path_env = self._base_env(stub, state_file, log_file, use_path=True)
             all_res = self._run_filter(path_env, "--mode", "all")
             self.assertEqual(all_res.returncode, 0, all_res.stderr)
@@ -526,11 +552,41 @@ class AlfredIntegrationTests(unittest.TestCase):
                 self.assertIn(expected, args)
             self.assertIn(f"switch:{DEFAULT_WORKFLOWS[0]['id']}", args)
 
+            # `match` replaces the title, so it has to hold the title's own words.
+            for item in all_items:
+                self.assertIn(item["title"], titles_alfred_lists(all_items, item["title"].removeprefix("✓ ")))
+            self.assertEqual(
+                titles_alfred_lists(all_items, "dictation")[:4],
+                ["Toggle Dictation", "Start Dictation", "Stop Dictation", "Cancel Dictation"],
+            )
+            self.assertEqual(titles_alfred_lists(all_items, "pref"), ["Open Syrup Settings"])
+
             # Verify every stub invocation put --json before the subcommand.
             calls = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
             self.assertTrue(calls)
             for call in calls:
                 self.assertEqual(call["argv"][0], "--json")
+
+    def test_workflows_filter_finds_words_behind_punctuation_and_reports_an_empty_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stub, state_file, log_file = create_fake_syrup_stub(root)
+            env = self._base_env(stub, state_file, log_file)
+
+            slack = dict(DEFAULT_WORKFLOWS[1], name="Email/Slack (work)")
+            state_file.write_text(json.dumps({"workflows": [slack], "status": DEFAULT_STATUS}), encoding="utf-8")
+            res = self._run_filter(env, "--mode", "workflows")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            items = json.loads(res.stdout)["items"]
+            for query in ("email/slack", "slack", "work", "(work"):
+                self.assertEqual(titles_alfred_lists(items, query), ["Email/Slack (work)"], query)
+
+            state_file.write_text(json.dumps({"workflows": [], "status": DEFAULT_STATUS}), encoding="utf-8")
+            empty = self._run_filter(env, "--mode", "workflows")
+            self.assertEqual(empty.returncode, 0, empty.stderr)
+            empty_items = json.loads(empty.stdout)["items"]
+            self.assertEqual([item["title"] for item in empty_items], ["No Syrup workflows"])
+            self.assertFalse(empty_items[0]["valid"])
 
     def test_workflows_filter_pause_resume_reflects_live_status(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -544,12 +600,13 @@ class AlfredIntegrationTests(unittest.TestCase):
                 encoding="utf-8",
             )
             env = self._base_env(stub, state_file, log_file)
-            res = self._run_filter(env, "--mode", "all", "resume")
+            res = self._run_filter(env, "--mode", "all")
             self.assertEqual(res.returncode, 0)
             items = json.loads(res.stdout)["items"]
-            self.assertEqual(len(items), 1)
-            self.assertEqual(items[0]["title"], "Resume Shortcuts")
-            self.assertEqual(items[0]["arg"], "resume")
+            self.assertEqual(titles_alfred_lists(items, "resume"), ["Resume Shortcuts"])
+            self.assertEqual(titles_alfred_lists(items, "pause"), ["Resume Shortcuts"])
+            resume = next(item for item in items if item["title"] == "Resume Shortcuts")
+            self.assertEqual(resume["arg"], "resume")
 
             # Paused by Focus -> subtitle notes Focus filter.
             focus_status = dict(DEFAULT_STATUS, paused=True, pauseReasons=["focus"])
@@ -557,10 +614,11 @@ class AlfredIntegrationTests(unittest.TestCase):
                 json.dumps({"workflows": DEFAULT_WORKFLOWS, "status": focus_status}),
                 encoding="utf-8",
             )
-            res_focus = self._run_filter(env, "--mode", "all", "resume")
+            res_focus = self._run_filter(env, "--mode", "all")
             self.assertEqual(res_focus.returncode, 0)
             focus_items = json.loads(res_focus.stdout)["items"]
-            self.assertIn("Focus", focus_items[0]["subtitle"])
+            focus_resume = next(item for item in focus_items if item["arg"] == "resume")
+            self.assertIn("Focus", focus_resume["subtitle"])
 
     def test_workflows_filter_cli_disabled_and_missing_binary_return_guidance_json(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -589,6 +647,9 @@ class AlfredIntegrationTests(unittest.TestCase):
                 self.assertEqual(len(items), 1)
                 self.assertFalse(items[0]["valid"])
                 self.assertIn("General → Automation", items[0]["subtitle"])
+                # The guidance stays listed while someone types the action they came for.
+                for query in ("toggle dictation", "start", "pause", "resume short", "settings"):
+                    self.assertEqual(titles_alfred_lists(items, query), [items[0]["title"]], query)
 
             # Missing binary via invalid SYRUP_CLI returns non-crashing guidance JSON.
             missing_env = self._base_env(root / "nonexistent-syrup", state_file, log_file)
@@ -775,13 +836,6 @@ class AlfredIntegrationTests(unittest.TestCase):
             )
             self.assertEqual(fallback_res.returncode, 0, fallback_res.stderr)
             self.assertEqual(fallback_res.stdout.strip(), str(local_stub))
-
-            # 4) `--` option separator lets literal `--mode` act as a search query safely.
-            dash_res = self._run_filter(env, "--mode", "workflows", "--", "--mode")
-            self.assertEqual(dash_res.returncode, 0, dash_res.stderr)
-            dash_items = json.loads(dash_res.stdout)["items"]
-            self.assertEqual(len(dash_items), 1)
-            self.assertFalse(dash_items[0]["valid"])
 
     def test_build_workflow_creates_clean_executable_archive_in_temp_dir(self):
         with tempfile.TemporaryDirectory() as tmp:

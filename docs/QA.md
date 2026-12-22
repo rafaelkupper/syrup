@@ -279,7 +279,7 @@ Automated evidence is in `docs/verification/2026-11-01-workflows.md`. These manu
 ## In-app updater
 
 - Use two authorized signed, notarized builds and a higher feed build. Verify manual check, download, install, relaunch, and installed version.
-- Enable automatic checks. Confirm a scheduled reminder is discoverable for this menu bar app and its temporary Dock presence ends with the update session.
+- Enable automatic checks. Confirm a scheduled reminder is discoverable for this menu bar app and its temporary Dock presence ends with the update session. With **Show Syrup in Dock** on, confirm the Dock icon stays after the update window closes.
 - Start dictation before a check and before installation. Confirm neither interrupts the run and deferred installation resumes after it finishes.
 - Confirm the isolated test host never creates `UpdateController` or contacts the feed.
 
@@ -471,7 +471,7 @@ Automated evidence is in `docs/verification/2026-11-01-workflows.md`. These manu
   - In **General > Automation**, verify **Allow the syrup command** defaults **Off**, copy the helper path with **Copy Path**, and inspect **Copy Install Command** (`mkdir -p "$HOME/.local/bin" && ln -s '<path>' "$HOME/.local/bin/syrup"` — no `sudo`, non-overwriting). If testing a downloaded build under `/AppTranslocation/`, confirm the install command is replaced by the translocation notice.
   - With the toggle off, run `syrup status` and verify exit code `3` and no socket file at `~/Library/Application Support/Syrup/Control/control.sock`.
   - Turn **Allow the syrup command** on, verify `~/Library/Application Support/Syrup/Control` is mode `0700` and `control.sock` is mode `0600`, and test `syrup --version`, `syrup status`, `syrup --json status`, `syrup workflows`, `syrup switch <name>`, `syrup start`/`syrup stop`, `syrup pause`/`syrup resume`, `echo "hello" | syrup transform -n`, and `syrup settings`. Verify a Release build rejects `--socket`.
-  - Cancel a long `syrup transform` with `Ctrl-C` and verify the in-flight transformation cancels promptly. Turn **Allow the syrup command** off (and also quit Syrup while on) and confirm `control.sock` is unlinked immediately.
+  - Cancel a long `syrup transform` with `Ctrl-C` and verify the in-flight transformation cancels promptly. Run one that takes longer than 2 minutes and verify it still prints its result. Turn **Allow the syrup command** off (and also quit Syrup while on) and confirm `control.sock` is unlinked immediately.
 
 ## Audio and microphone controls (A2, A4, A5)
 
@@ -567,7 +567,7 @@ Run `python3 -I script/test_integrations.py` first to verify manifest/plist sche
   - Verify all 8 commands: **Toggle Dictation**, **Start Dictation**, **Stop Dictation**, **Cancel Dictation** (confirm clipboard stays untouched on cancel), **Switch Workflow** (Active badge, input/Transcribe/Reads Selection tags, switching active workflow, and `⌘⇧↩` / `⌘T` dictation start/toggle on eligible voice workflows), **Transform Text** (selected-text prefill and manual text entry, workflow dropdown excluding Transcribe-only workflows, **Copy to Clipboard** and **Paste into Active App** actions, and special shell characters / multiline text handled safely via stdin), **Toggle Pause Shortcuts** (pause/resume plus accurate message when a Focus filter holds pause), and **Open Settings**.
 - **Alfred 5 workflow (`integrations/alfred/`):**
   - Build with `./integrations/alfred/build-workflow.sh` and import `Syrup.alfredworkflow` into Alfred 5.
-  - Test `syrup` (quick actions + dynamic Pause/Resume + workflows) and `syrup-wf` (active `✓` marker, multi-token filtering, `↩` switch, `⌘↩` start dictation, `⌥↩` toggle dictation, and disabled `⌘↩` on selection-reading workflows).
+  - Test `syrup` (quick actions + dynamic Pause/Resume + workflows) and `syrup-wf` (active `✓` marker, filtering by the start of several words in any order, `↩` switch, `⌘↩` start dictation, `⌥↩` toggle dictation, and disabled `⌘↩` on selection-reading workflows). In Alfred's workflow debugger, confirm each keyword runs its script once and typing on runs nothing more.
   - Test `syrup-transform` and Universal Action **Transform with Syrup** with multiline text and shell metacharacters (optionally with `SYRUP_TRANSFORM_WORKFLOW` set): confirm transformed text copies cleanly on success, and confirm a failed transform (e.g., Transcribe-only workflow or CLI disabled) notifies failure without modifying the clipboard.
 - **Privacy & permissions:**
   - Confirm neither integration triggers any new TCC permission prompt on Syrup, no user text or workflow names appear in logs, and `syrup transform` does not append to Syrup History.

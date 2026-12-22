@@ -10,6 +10,8 @@ enum ControlSocketError: Error, Equatable, Sendable {
     case peerRejected
     case frameTooLarge
     case invalidFrame
+    /// The peer neither sent nor took a byte before `SO_RCVTIMEO` or `SO_SNDTIMEO` ran out.
+    case timedOut
     case ioError
 }
 
