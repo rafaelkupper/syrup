@@ -8,8 +8,31 @@ enum CompetitorMigrationError: Error, Equatable, Sendable {
 
 struct CompetitorHistoryImportPayload: Equatable, Sendable {
     let app: CompetitorApp
+    /// Newest first.
     let records: [DictationRecord]
+    /// Entries without text, or without a date that could be read.
     let skippedEntries: Int
+    /// History files that were found but could not be read, so their entries are missing.
+    var unreadableFiles = 0
+}
+
+/// What an import finds, gathered across every file of its source before any limit applies.
+private struct HistoryFindings {
+    private(set) var records: [DictationRecord] = []
+    private(set) var skippedEntries = 0
+    var unreadableFiles = 0
+    private var seenIDs: Set<UUID> = []
+
+    /// Nil stands for an entry without text or without a readable date.
+    mutating func add(_ record: DictationRecord?) {
+        guard let record else {
+            skippedEntries += 1
+            return
+        }
+        if seenIDs.insert(record.id).inserted {
+            records.append(record)
+        }
+    }
 }
 
 /// Read-only importer for vocabulary, replacements, and text-only dictation history from other
@@ -42,6 +65,14 @@ enum CompetitorMigrationImporter {
         var rawTerms: [ImportedTerm] = []
         var rawReplacements: [Correction] = []
         var skipped = 0
+        var hasUnreadableDatabase = false
+        func readDatabase(_ url: URL) {
+            do {
+                try extractVocabularyFromSQLite(url: url, terms: &rawTerms, replacements: &rawReplacements)
+            } catch {
+                hasUnreadableDatabase = true
+            }
+        }
 
         if isDirectory.boolValue == false {
             let ext = sourceURL.pathExtension.lowercased()
@@ -49,28 +80,29 @@ enum CompetitorMigrationImporter {
                 throw CompetitorMigrationError.nothingToImport
             }
             if ["sqlite", "sqlite3", "db"].contains(ext) {
-                extractVocabularyFromSQLite(url: sourceURL, terms: &rawTerms, replacements: &rawReplacements)
+                readDatabase(sourceURL)
             } else if ext == "csv" || ext == "tsv" || ext == "txt" {
                 let parsed = try GlossaryImport.parse(fileAt: sourceURL)
                 rawTerms.append(contentsOf: parsed.terms)
                 rawReplacements.append(contentsOf: parsed.replacements)
                 skipped += parsed.skippedRows
             } else if ext == "json" {
-                extractVocabularyFromJSONFile(url: sourceURL, terms: &rawTerms, replacements: &rawReplacements)
+                try extractVocabularyFromJSONFile(url: sourceURL, terms: &rawTerms, replacements: &rawReplacements)
             } else {
                 throw CompetitorMigrationError.unreadableSource
             }
         } else {
-            let files = discoverFiles(in: sourceURL, maxDepth: 2, fileManager: fileManager)
+            let files = try discoverFiles(in: sourceURL, maxDepth: 2, fileManager: fileManager)
             for sqliteURL in files.sqlite.prefix(maximumSQLiteFiles) {
-                extractVocabularyFromSQLite(url: sqliteURL, terms: &rawTerms, replacements: &rawReplacements)
+                readDatabase(sqliteURL)
             }
             for jsonURL in files.json.prefix(maximumJSONFiles) {
                 // Skip individual recording metadata files when importing vocabulary.
                 if jsonURL.lastPathComponent.lowercased() == "meta.json" {
                     continue
                 }
-                extractVocabularyFromJSONFile(url: jsonURL, terms: &rawTerms, replacements: &rawReplacements)
+                // Any other JSON file may be here, so one that cannot be read says nothing about vocabulary.
+                try? extractVocabularyFromJSONFile(url: jsonURL, terms: &rawTerms, replacements: &rawReplacements)
             }
         }
 
@@ -80,7 +112,7 @@ enum CompetitorMigrationImporter {
             skipped: skipped
         )
         guard normalized.terms.isEmpty == false || normalized.replacements.isEmpty == false else {
-            throw CompetitorMigrationError.nothingToImport
+            throw hasUnreadableDatabase ? CompetitorMigrationError.unreadableSource : .nothingToImport
         }
         return normalized
     }
@@ -98,14 +130,12 @@ enum CompetitorMigrationImporter {
             throw CompetitorMigrationError.unreadableSource
         }
 
-        var collected: [DictationRecord] = []
-        var seenIDs: Set<UUID> = []
-        var skipped = 0
-
-        func add(_ record: DictationRecord) {
-            guard collected.count < limit else { return }
-            if seenIDs.insert(record.id).inserted {
-                collected.append(record)
+        var found = HistoryFindings()
+        func readDatabase(_ url: URL) {
+            do {
+                try extractHistoryFromSQLite(app: app, url: url, limit: limit, into: &found)
+            } catch {
+                found.unreadableFiles += 1
             }
         }
 
@@ -115,9 +145,9 @@ enum CompetitorMigrationImporter {
                 throw CompetitorMigrationError.nothingToImport
             }
             if ["sqlite", "sqlite3", "db"].contains(ext) {
-                extractHistoryFromSQLite(app: app, url: sourceURL, limit: limit, skipped: &skipped, add: add)
+                readDatabase(sourceURL)
             } else if ext == "json" {
-                extractHistoryFromJSONFile(app: app, url: sourceURL, skipped: &skipped, add: add)
+                extractHistoryFromJSONFile(app: app, url: sourceURL, into: &found)
             } else {
                 throw CompetitorMigrationError.unreadableSource
             }
@@ -128,37 +158,31 @@ enum CompetitorMigrationImporter {
                 extractSuperwhisperRecordings(
                     app: app,
                     recordingsDirectory: recordingsDir,
-                    limit: limit,
                     fileManager: fileManager,
-                    skipped: &skipped,
-                    add: add
+                    into: &found
                 )
             }
 
             // 2. SQLite databases and top-level/nested history JSON files.
-            let files = discoverFiles(in: sourceURL, maxDepth: 2, fileManager: fileManager)
-            for sqliteURL in files.sqlite.prefix(maximumSQLiteFiles) where collected.count < limit {
-                extractHistoryFromSQLite(app: app, url: sqliteURL, limit: limit, skipped: &skipped, add: add)
+            let files = try discoverFiles(in: sourceURL, maxDepth: 2, fileManager: fileManager)
+            for sqliteURL in files.sqlite.prefix(maximumSQLiteFiles) {
+                readDatabase(sqliteURL)
             }
-            for jsonURL in files.json.prefix(maximumJSONFiles) where collected.count < limit {
-                let lowerName = jsonURL.lastPathComponent.lowercased()
-                guard lowerName != "meta.json",
-                      lowerName.contains("history")
-                        || lowerName.contains("transcript")
-                        || lowerName.contains("dictation")
-                        || lowerName.contains("recording")
-                else {
-                    continue
-                }
-                extractHistoryFromJSONFile(app: app, url: jsonURL, skipped: &skipped, add: add)
+            for jsonURL in newestFirst(files.json.filter(mayHoldHistory)).prefix(maximumJSONFiles) {
+                extractHistoryFromJSONFile(app: app, url: jsonURL, into: &found)
             }
         }
 
-        guard collected.isEmpty == false else {
-            throw CompetitorMigrationError.nothingToImport
+        guard found.records.isEmpty == false else {
+            throw found.unreadableFiles > 0 ? CompetitorMigrationError.unreadableSource : .nothingToImport
         }
-        collected.sort { $0.finishedAt > $1.finishedAt }
-        return CompetitorHistoryImportPayload(app: app, records: collected, skippedEntries: skipped)
+        let records = found.records.sorted { $0.finishedAt > $1.finishedAt }.prefix(limit)
+        return CompetitorHistoryImportPayload(
+            app: app,
+            records: Array(records),
+            skippedEntries: found.skippedEntries,
+            unreadableFiles: found.unreadableFiles
+        )
     }
 
     // MARK: - File Discovery
@@ -167,7 +191,7 @@ enum CompetitorMigrationImporter {
         in rootURL: URL,
         maxDepth: Int,
         fileManager: FileManager
-    ) -> (sqlite: [URL], json: [URL]) {
+    ) throws -> (sqlite: [URL], json: [URL]) {
         var sqliteFiles: [URL] = []
         var jsonFiles: [URL] = []
         var queue: [(url: URL, depth: Int)] = [(rootURL, 0)]
@@ -178,9 +202,10 @@ enum CompetitorMigrationImporter {
             head += 1
             guard let entries = try? fileManager.contentsOfDirectory(
                 at: current.url,
-                includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
+                includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .contentModificationDateKey],
                 options: [.skipsHiddenFiles]
             ) else {
+                if current.depth == 0 { throw CompetitorMigrationError.unreadableSource }
                 continue
             }
             for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
@@ -209,6 +234,20 @@ enum CompetitorMigrationImporter {
         return (sqliteFiles, jsonFiles)
     }
 
+    private static func mayHoldHistory(_ url: URL) -> Bool {
+        let name = url.lastPathComponent.lowercased()
+        return name != "meta.json"
+            && ["history", "transcript", "dictation", "recording"].contains(where: name.contains)
+    }
+
+    /// Last changed first, so the file cap drops the oldest of an app that writes a file per day.
+    private static func newestFirst(_ files: [URL]) -> [URL] {
+        files
+            .map { ($0, (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate) }
+            .sorted { ($0.1 ?? .distantPast) > ($1.1 ?? .distantPast) }
+            .map(\.0)
+    }
+
     private static func directoryExists(_ url: URL, fileManager: FileManager) -> Bool {
         var isDirectory: ObjCBool = false
         return fileManager.fileExists(atPath: url.path(percentEncoded: false), isDirectory: &isDirectory)
@@ -221,18 +260,18 @@ enum CompetitorMigrationImporter {
         url: URL,
         terms: inout [ImportedTerm],
         replacements: inout [Correction]
-    ) {
-        guard let reader = ReadOnlySQLiteReader(url: url) else { return }
-        for table in reader.tableNames() {
+    ) throws {
+        let reader = try ReadOnlySQLiteReader(url: url)
+        for table in try reader.tableNames() {
             let lowerTable = table.lowercased()
-            let cols = reader.columns(of: table)
+            let cols = try reader.columns(of: table)
             let byLower = Dictionary(cols.map { ($0.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
 
             if lowerTable.contains("snippet") || lowerTable.contains("replace") || lowerTable.contains("shortcut") {
                 let fromCol = firstColumn(in: byLower, matching: ["trigger", "original", "from", "spoken", "find", "shortcut", "phrase", "key", "source", "cue"])
                 let toCol = firstColumn(in: byLower, matching: ["expansion", "replacement", "to", "replace", "content", "target", "text", "value", "output"])
                 if let fromCol, let toCol, fromCol != toCol {
-                    let rows = reader.readRows(from: table, columns: [fromCol, toCol], limit: GlossaryImport.maximumRecords)
+                    let rows = try reader.readRows(from: table, columns: [fromCol, toCol], limit: GlossaryImport.maximumRecords)
                     for row in rows {
                         if let from = row[fromCol], let to = row[toCol] {
                             replacements.append(Correction(heard: from, replacement: to))
@@ -246,7 +285,7 @@ enum CompetitorMigrationImporter {
                 let fromCol = firstColumn(in: byLower, matching: ["original", "from", "spoken", "mishearing", "find", "trigger"])
                 let toCol = firstColumn(in: byLower, matching: ["replacement", "to", "replace", "expansion", "corrected"])
                 if let fromCol, let toCol, fromCol != toCol {
-                    let rows = reader.readRows(from: table, columns: [fromCol, toCol], limit: GlossaryImport.maximumRecords)
+                    let rows = try reader.readRows(from: table, columns: [fromCol, toCol], limit: GlossaryImport.maximumRecords)
                     for row in rows {
                         if let from = row[fromCol], let to = row[toCol],
                            from.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
@@ -260,7 +299,7 @@ enum CompetitorMigrationImporter {
                 if let wordCol = firstColumn(in: byLower, matching: ["word", "term", "phrase", "spelling", "text", "value", "name"]) {
                     let aliasCol = firstColumn(in: byLower, matching: ["mishearings", "aliases", "soundslike", "sounds_like", "spoken", "variants"])
                     let selectCols = aliasCol.map { [wordCol, $0] } ?? [wordCol]
-                    let rows = reader.readRows(from: table, columns: selectCols, limit: GlossaryImport.maximumRecords)
+                    let rows = try reader.readRows(from: table, columns: selectCols, limit: GlossaryImport.maximumRecords)
                     for row in rows {
                         if let word = row[wordCol] {
                             let aliases = aliasCol.flatMap { row[$0] }.map(splitAliasList) ?? []
@@ -278,8 +317,10 @@ enum CompetitorMigrationImporter {
         url: URL,
         terms: inout [ImportedTerm],
         replacements: inout [Correction]
-    ) {
-        guard let json = readBoundedJSON(from: url, maximumBytes: maximumJSONFileBytes) else { return }
+    ) throws {
+        guard let json = readBoundedJSON(from: url, maximumBytes: maximumJSONFileBytes) else {
+            throw CompetitorMigrationError.unreadableSource
+        }
         let fileHint = url.deletingPathExtension().lastPathComponent.lowercased()
         extractVocabulary(fromJSON: json, keyHint: fileHint, depth: 0, terms: &terms, replacements: &replacements)
     }
@@ -441,16 +482,15 @@ enum CompetitorMigrationImporter {
     private static func extractSuperwhisperRecordings(
         app: CompetitorApp,
         recordingsDirectory: URL,
-        limit: Int,
         fileManager: FileManager,
-        skipped: inout Int,
-        add: (DictationRecord) -> Void
+        into found: inout HistoryFindings
     ) {
         guard let folders = try? fileManager.contentsOfDirectory(
             at: recordingsDirectory,
             includingPropertiesForKeys: [.isDirectoryKey],
             options: [.skipsHiddenFiles]
         ) else {
+            found.unreadableFiles += 1
             return
         }
         var metaInspected = 0
@@ -464,19 +504,8 @@ enum CompetitorMigrationImporter {
                 continue
             }
             metaInspected += 1
-            guard let object = readBoundedJSON(from: metaURL, maximumBytes: maximumRecordingMetaBytes) as? [String: Any] else {
-                skipped += 1
-                continue
-            }
-            if let record = recordFromDictionary(
-                object,
-                app: app,
-                fallbackID: folder.lastPathComponent
-            ) {
-                add(record)
-            } else {
-                skipped += 1
-            }
+            let object = readBoundedJSON(from: metaURL, maximumBytes: maximumRecordingMetaBytes) as? [String: Any]
+            found.add(object.flatMap { recordFromDictionary($0, app: app, fallbackID: folder.lastPathComponent) })
         }
     }
 
@@ -486,11 +515,10 @@ enum CompetitorMigrationImporter {
         app: CompetitorApp,
         url: URL,
         limit: Int,
-        skipped: inout Int,
-        add: (DictationRecord) -> Void
-    ) {
-        guard let reader = ReadOnlySQLiteReader(url: url) else { return }
-        for table in reader.tableNames() {
+        into found: inout HistoryFindings
+    ) throws {
+        let reader = try ReadOnlySQLiteReader(url: url)
+        for table in try reader.tableNames() {
             let lowerTable = table.lowercased()
             guard lowerTable.contains("history")
                     || lowerTable.contains("transcript")
@@ -500,7 +528,7 @@ enum CompetitorMigrationImporter {
             else {
                 continue
             }
-            let cols = reader.columns(of: table)
+            let cols = try reader.columns(of: table)
             let byLower = Dictionary(cols.map { ($0.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
 
             let idCol = firstColumn(in: byLower, matching: ["transcriptentityid", "entity_id", "uuid", "record_id", "id"])
@@ -514,7 +542,7 @@ enum CompetitorMigrationImporter {
             let selectCols = [idCol, rawCol, editedCol, formattedCol, timeCol, durationCol].compactMap { $0 }
             let uniqueCols = Array(NSOrderedSet(array: selectCols)) as? [String] ?? selectCols
 
-            let rows = reader.readRows(from: table, columns: uniqueCols, limit: limit)
+            let rows = try reader.readRows(from: table, columns: uniqueCols, order: .newestFirst(by: timeCol), limit: limit)
             for row in rows {
                 let rawText = rawCol.flatMap { row[$0] }?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let editedText = editedCol.flatMap { row[$0] }?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -522,16 +550,17 @@ enum CompetitorMigrationImporter {
                 let finalOutput = editedText.isEmpty == false ? editedText : (formattedText.isEmpty == false ? formattedText : rawText)
                 let transcript = rawText.isEmpty == false ? rawText : finalOutput
 
-                guard transcript.isEmpty == false else {
-                    skipped += 1
+                guard transcript.isEmpty == false,
+                      let finishedAt = timeCol.flatMap({ row[$0] }).flatMap(parseDate)
+                else {
+                    found.add(nil)
                     continue
                 }
 
-                let finishedAt = timeCol.flatMap { row[$0] }.flatMap(parseDate) ?? Date(timeIntervalSince1970: 0)
                 let duration = durationCol.flatMap { row[$0] }.flatMap(Double.init).flatMap { $0 > 0 ? $0 : nil }
                 let sourceID = idCol.flatMap { row[$0] }
 
-                add(makeImportedRecord(
+                found.add(makeImportedRecord(
                     app: app,
                     sourceID: sourceID,
                     finishedAt: finishedAt,
@@ -548,37 +577,32 @@ enum CompetitorMigrationImporter {
     private static func extractHistoryFromJSONFile(
         app: CompetitorApp,
         url: URL,
-        skipped: inout Int,
-        add: (DictationRecord) -> Void
+        into found: inout HistoryFindings
     ) {
-        guard let json = readBoundedJSON(from: url, maximumBytes: maximumJSONFileBytes) else { return }
+        guard let json = readBoundedJSON(from: url, maximumBytes: maximumJSONFileBytes) else {
+            found.unreadableFiles += 1
+            return
+        }
         if let dict = json as? [String: Any] {
             for key in ["history", "records", "transcripts", "dictations", "recordings", "items"] {
                 if let items = dict[key] as? [[String: Any]] {
                     for item in items {
-                        if let record = recordFromDictionary(item, app: app, fallbackID: nil) {
-                            add(record)
-                        } else {
-                            skipped += 1
-                        }
+                        found.add(recordFromDictionary(item, app: app, fallbackID: nil))
                     }
                     return
                 }
             }
             if let single = recordFromDictionary(dict, app: app, fallbackID: url.deletingPathExtension().lastPathComponent) {
-                add(single)
+                found.add(single)
             }
         } else if let items = json as? [[String: Any]] {
             for item in items {
-                if let record = recordFromDictionary(item, app: app, fallbackID: nil) {
-                    add(record)
-                } else {
-                    skipped += 1
-                }
+                found.add(recordFromDictionary(item, app: app, fallbackID: nil))
             }
         }
     }
 
+    /// Nil when the entry has no text or no date that can be read.
     private static func recordFromDictionary(
         _ object: [String: Any],
         app: CompetitorApp,
@@ -591,9 +615,10 @@ enum CompetitorMigrationImporter {
 
         let finalOutput = editedText.isEmpty == false ? editedText : (formattedText.isEmpty == false ? formattedText : rawText)
         let transcript = rawText.isEmpty == false ? rawText : finalOutput
-        guard transcript.isEmpty == false else { return nil }
+        guard transcript.isEmpty == false,
+              let finishedAt = firstDate(in: lower, keys: ["datetime", "timestamp", "createdat", "created_at", "finishedat", "finished_at", "date"])
+        else { return nil }
 
-        let finishedAt = firstDate(in: lower, keys: ["datetime", "timestamp", "createdat", "created_at", "finishedat", "finished_at", "date"]) ?? Date(timeIntervalSince1970: 0)
         let duration = firstDuration(in: lower, keys: ["duration", "duration_seconds", "audioduration"])
         let sourceID = firstString(in: lower, keys: ["id", "uuid", "transcriptentityid", "entity_id"]) ?? fallbackID
 
@@ -742,42 +767,47 @@ enum CompetitorMigrationImporter {
             .filter { $0.isEmpty == false }
     }
 
+    /// "2025-07-10 12:34:56.789 +00:00" and its common variants: slashes in the date, "T" for the space,
+    /// no fraction, no seconds, no time at all, and a zone that is "Z", attached, written without a
+    /// colon, or missing.
+    private static let timestamp = try! NSRegularExpression(
+        pattern: #"^([0-9]{4})[-/]([0-9]{1,2})[-/]([0-9]{1,2})(?:[Tt ]([0-9]{1,2}):([0-9]{1,2})(?::([0-9]{1,2})(?:[.,]([0-9]+))?)? ?(?:[Zz]|UTC|GMT|([+-])([0-9]{2})(?::?([0-9]{2}))?)?)?$"#
+    )
+
+    /// 2000 to 2100. No dictation is older, so an earlier value is a duration or an empty field.
+    private static let plausibleSeconds = 946_684_800.0...4_102_444_800.0
+
+    /// Reads a date as text or as a number since 1970. A date without a time zone is taken as UTC.
     static func parseDate(_ raw: String) -> Date? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.isEmpty == false else { return nil }
-
-        if let numeric = Double(trimmed) {
-            return dateFromEpoch(numeric)
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let number = Double(text) { return dateFromEpoch(number) }
+        guard let match = timestamp.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else {
+            return nil
         }
-
-        let fractionalISO = ISO8601DateFormatter()
-        fractionalISO.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractionalISO.date(from: trimmed) {
-            return date
+        func part(_ group: Int) -> String? {
+            Range(match.range(at: group), in: text).map { String(text[$0]) }
         }
-        let standardISO = ISO8601DateFormatter()
-        standardISO.formatOptions = [.withInternetDateTime]
-        if let date = standardISO.date(from: trimmed) {
-            return date
+        func number(_ group: Int) -> Int {
+            part(group).flatMap(Int.init) ?? 0
         }
-
-        let sqlFormatter = DateFormatter()
-        sqlFormatter.locale = Locale(identifier: "en_US_POSIX")
-        sqlFormatter.timeZone = TimeZone(secondsFromGMT: 0)
-        for format in ["yyyy-MM-dd HH:mm:ss.SSS", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss"] {
-            sqlFormatter.dateFormat = format
-            if let date = sqlFormatter.date(from: trimmed) {
-                return date
-            }
-        }
-        return nil
+        let components = DateComponents(
+            calendar: Calendar(identifier: .gregorian),
+            timeZone: .gmt,
+            year: number(1), month: number(2), day: number(3),
+            hour: number(4), minute: number(5), second: number(6)
+        )
+        guard components.isValidDate, let date = components.date else { return nil }
+        let fraction = part(7).flatMap { Double("0." + $0) } ?? 0
+        let offset = Double(number(9) * 3_600 + number(10) * 60) * (part(8) == "-" ? -1 : 1)
+        let seconds = date.timeIntervalSince1970 + fraction - offset
+        return plausibleSeconds.contains(seconds) ? Date(timeIntervalSince1970: seconds) : nil
     }
 
+    /// Reads seconds, milliseconds, microseconds, or nanoseconds since 1970: only one can be plausible.
     private static func dateFromEpoch(_ value: Double) -> Date? {
-        guard value.isFinite, value > 0 else { return nil }
-        if value > 1_000_000_000_000 {
-            return Date(timeIntervalSince1970: value / 1_000.0)
-        }
-        return Date(timeIntervalSince1970: value)
+        [1, 1e3, 1e6, 1e9].lazy
+            .map { value / $0 }
+            .first(where: plausibleSeconds.contains)
+            .map(Date.init(timeIntervalSince1970:))
     }
 }

@@ -4,62 +4,61 @@ import SQLite3
 /// Strictly read-only SQLite reader used for one-click migration from local dictation apps.
 /// Opens databases with `SQLITE_OPEN_READONLY`, validates table/column identifiers against
 /// `sqlite_master` / `PRAGMA table_info`, and explicitly ignores `SQLITE_BLOB` columns so
-/// embedded audio blobs are never read into memory.
+/// embedded audio blobs are never read into memory. Every read throws when SQLite reports a failure,
+/// so a database that cannot be read is never mistaken for an empty one.
 final class ReadOnlySQLiteReader {
-    private var handle: OpaquePointer?
+    struct Failure: Error, Equatable {
+        let code: Int32
+    }
 
-    init?(url: URL) {
-        var db: OpaquePointer?
+    enum RowOrder {
+        case stored
+        /// By this column, largest first, then by row ID. Without a column, by row ID alone.
+        case newestFirst(by: String?)
+    }
+
+    private let handle: OpaquePointer
+
+    /// Waits up to `lockTimeout` milliseconds for another app to release its lock.
+    init(url: URL, lockTimeout: Int32 = 1_500) throws {
         let path = url.path(percentEncoded: false)
-        let rc = sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil)
-        guard rc == SQLITE_OK, let db else {
-            if let db { sqlite3_close(db) }
-            return nil
+        do {
+            handle = try Self.open(path, flags: SQLITE_OPEN_READONLY, lockTimeout: lockTimeout)
+        } catch let failure as Failure
+            where failure.code != SQLITE_BUSY && failure.code != SQLITE_LOCKED && Self.hasPendingWrites(path) == false {
+            // An app that quits cleanly leaves its WAL database without the -wal file, and a read-only
+            // connection cannot create one. Nothing waits to be merged, so the file is complete.
+            handle = try Self.open(
+                url.absoluteString + "?immutable=1", flags: SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, lockTimeout: lockTimeout
+            )
         }
-        sqlite3_busy_timeout(db, 1_500)
-        self.handle = db
     }
 
     deinit {
-        if let handle {
-            sqlite3_close(handle)
-        }
+        sqlite3_close(handle)
     }
 
-    func tableNames() -> [String] {
-        guard let handle else { return [] }
-        let sql = "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%';"
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            return []
-        }
-        defer { sqlite3_finalize(stmt) }
-
+    /// The tables that hold rows of their own. Virtual ones, such as search indexes, repeat another's.
+    func tableNames() throws -> [String] {
         var names: [String] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            if let text = sqlite3_column_text(stmt, 0) {
+        let sql = "SELECT name FROM sqlite_master WHERE type = 'table' AND rootpage > 0 AND name NOT LIKE 'sqlite_%';"
+        try forEachRow(of: sql) { statement in
+            if let text = sqlite3_column_text(statement, 0) {
                 names.append(String(cString: text))
             }
         }
         return names
     }
 
-    func columns(of table: String) -> [String] {
-        guard let handle, tableNames().contains(table) else { return [] }
-        let sql = "PRAGMA table_info(\(Self.quoteIdentifier(table)));"
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            return []
-        }
-        defer { sqlite3_finalize(stmt) }
-
-        var result: [String] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            if let text = sqlite3_column_text(stmt, 1) {
-                result.append(String(cString: text))
+    func columns(of table: String) throws -> [String] {
+        guard try tableNames().contains(table) else { return [] }
+        var names: [String] = []
+        try forEachRow(of: "PRAGMA table_info(\(Self.quoteIdentifier(table)));") { statement in
+            if let text = sqlite3_column_text(statement, 1) {
+                names.append(String(cString: text))
             }
         }
-        return result
+        return names
     }
 
     /// Reads up to `limit` rows from `table`, selecting only the requested verified columns and
@@ -67,35 +66,41 @@ final class ReadOnlySQLiteReader {
     func readRows(
         from table: String,
         columns requestedColumns: [String],
+        order: RowOrder = .stored,
         limit: Int
-    ) -> [[String: String]] {
-        guard let handle, limit > 0 else { return [] }
-        let validColumns = Set(columns(of: table))
+    ) throws -> [[String: String]] {
+        guard limit > 0 else { return [] }
+        let validColumns = Set(try columns(of: table))
         let selected = requestedColumns.filter { validColumns.contains($0) }
         guard selected.isEmpty == false else { return [] }
 
-        let columnList = selected.map(Self.quoteIdentifier).joined(separator: ", ")
-        let sql = "SELECT \(columnList) FROM \(Self.quoteIdentifier(table)) LIMIT \(limit);"
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            return []
+        var sorting: [String] = []
+        if case .newestFirst(let column) = order {
+            if let column, validColumns.contains(column) {
+                sorting.append("\(Self.quoteIdentifier(column)) DESC")
+            }
+            if hasRowID(table) {
+                sorting.append("rowid DESC")
+            }
         }
-        defer { sqlite3_finalize(stmt) }
+        let columnList = selected.map(Self.quoteIdentifier).joined(separator: ", ")
+        let orderBy = sorting.isEmpty ? "" : " ORDER BY " + sorting.joined(separator: ", ")
+        let sql = "SELECT \(columnList) FROM \(Self.quoteIdentifier(table))\(orderBy) LIMIT \(limit);"
 
         var rows: [[String: String]] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
+        try forEachRow(of: sql) { statement in
             var row: [String: String] = [:]
             for (index, column) in selected.enumerated() {
                 let colIndex = Int32(index)
-                switch sqlite3_column_type(stmt, colIndex) {
+                switch sqlite3_column_type(statement, colIndex) {
                 case SQLITE_TEXT:
-                    if let cText = sqlite3_column_text(stmt, colIndex) {
+                    if let cText = sqlite3_column_text(statement, colIndex) {
                         row[column] = String(cString: cText)
                     }
                 case SQLITE_INTEGER:
-                    row[column] = String(sqlite3_column_int64(stmt, colIndex))
+                    row[column] = String(sqlite3_column_int64(statement, colIndex))
                 case SQLITE_FLOAT:
-                    row[column] = String(sqlite3_column_double(stmt, colIndex))
+                    row[column] = String(sqlite3_column_double(statement, colIndex))
                 case SQLITE_BLOB, SQLITE_NULL:
                     // Explicitly skip BLOB columns so embedded audio or binary data is never read.
                     continue
@@ -108,6 +113,48 @@ final class ReadOnlySQLiteReader {
             }
         }
         return rows
+    }
+
+    /// Opens a database and reads its schema, because SQLite reports most problems on the first read.
+    private static func open(_ name: String, flags: Int32, lockTimeout: Int32) throws -> OpaquePointer {
+        var db: OpaquePointer?
+        var code = sqlite3_open_v2(name, &db, flags, nil)
+        if code == SQLITE_OK {
+            sqlite3_busy_timeout(db, lockTimeout)
+            code = sqlite3_exec(db, "SELECT count(*) FROM sqlite_master;", nil, nil, nil)
+        }
+        guard code == SQLITE_OK, let db else {
+            sqlite3_close(db)
+            throw Failure(code: code)
+        }
+        return db
+    }
+
+    /// Whether a file next to the database holds writes that reading the database alone would miss.
+    private static func hasPendingWrites(_ path: String) -> Bool {
+        ["-wal", "-journal"].contains { suffix in
+            let attributes = try? FileManager.default.attributesOfItem(atPath: path + suffix)
+            return (attributes?[.size] as? Int ?? 0) > 0
+        }
+    }
+
+    /// Tables created `WITHOUT ROWID` have no row ID to sort by.
+    private func hasRowID(_ table: String) -> Bool {
+        (try? forEachRow(of: "SELECT rowid FROM \(Self.quoteIdentifier(table)) LIMIT 0;") { _ in }) != nil
+    }
+
+    private func forEachRow(of sql: String, _ body: (OpaquePointer) -> Void) throws {
+        var statement: OpaquePointer?
+        let prepared = sqlite3_prepare_v2(handle, sql, -1, &statement, nil)
+        guard prepared == SQLITE_OK, let statement else { throw Failure(code: prepared) }
+        defer { sqlite3_finalize(statement) }
+
+        var step = sqlite3_step(statement)
+        while step == SQLITE_ROW {
+            body(statement)
+            step = sqlite3_step(statement)
+        }
+        guard step == SQLITE_DONE else { throw Failure(code: step) }
     }
 
     private static func quoteIdentifier(_ name: String) -> String {
