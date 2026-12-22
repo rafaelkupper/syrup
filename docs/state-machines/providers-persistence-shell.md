@@ -603,9 +603,9 @@ Open questions: none.
 
 ### M16. History persistence, ordered writes, clear, and flush
 
-Decides whether a finished run's record reaches `history.json`. Records reach disk only while Keep history is on, and a record made while it was off stays in memory only, even after it is turned on. Turning it off, or clearing, first waits for queued writes and then deletes the file; a failed deletion keeps the records and, for an opt-out, keeps Keep history on.
+Decides whether a finished run's record reaches `history.json`. Records reach disk only while Keep history is on, and a record made while it was off stays in memory only, even after it is turned on. Turning it off, or clearing, first waits for queued writes and then deletes the file; a failed deletion keeps the records and, for an opt-out, keeps Keep history on. A file that cannot be read is set aside first, so no save replaces it.
 
-State: [`records`](../../Sources/History/HistoryStore.swift#L17), [`persistenceError`](../../Sources/History/HistoryStore.swift#L18), [`leftoverFileRemains`](../../Sources/History/HistoryStore.swift#L21), [`isChangingPersistence`](../../Sources/History/HistoryStore.swift#L22), [`isPersistenceEnabled`](../../Sources/History/HistoryStore.swift#L28), [`pendingWrite`](../../Sources/History/HistoryStore.swift#L30) (the tail of the write chain), and [`memoryOnlyIDs`](../../Sources/History/HistoryStore.swift#L33). File: `Application Support/Syrup/History/history.json`, written by [`HistoryDisk`](../../Sources/History/HistoryStore.swift#L170-L192) with a 0700 folder and a 0600 file.
+State: [`records`](../../Sources/History/HistoryStore.swift#L17), [`persistenceError`](../../Sources/History/HistoryStore.swift#L18), [`leftoverFileRemains`](../../Sources/History/HistoryStore.swift#L21), [`isChangingPersistence`](../../Sources/History/HistoryStore.swift#L22), [`isPersistenceEnabled`](../../Sources/History/HistoryStore.swift#L28), [`pendingWrite`](../../Sources/History/HistoryStore.swift#L30) (the tail of the write chain), [`memoryOnlyIDs`](../../Sources/History/HistoryStore.swift#L70), and [`unreadableRows`, `unreadableFileDate`, and `isSavingBlocked`](../../Sources/History/HistoryStore.swift#L45-L51). File: `Application Support/Syrup/History/history.json`, written by [`HistoryDisk`](../../Sources/History/HistoryStore.swift#L170-L192) with a 0700 folder and a 0600 file. One that could not be read stays next to it as `history.unreadable.<digest>.json`, also 0600.
 
 ```mermaid
 stateDiagram-v2
@@ -614,8 +614,12 @@ stateDiagram-v2
     state "Turning off, saves blocked" as Disabling
     state "Clearing while on, saves blocked" as ClearingOn
     state "Clearing while off" as ClearingOff
+    state "Keep history on, saves blocked" as Blocked
     [*] --> Off: init with the preference off, file not read
-    [*] --> On: init with the preference on, file loaded
+    [*] --> On: init with the preference on, file loaded or set aside as unreadable
+    [*] --> Blocked: init with the preference on, unreadable file cannot be moved
+    Blocked --> On: clear deletes the file
+    Blocked --> Off: disable deletes the file
     Off --> Off: append, record marked memory-only
     Off --> On: enable, queue a snapshot without memory-only records
     On --> On: append, write chained after the previous one
@@ -644,15 +648,19 @@ Invariants:
 - Written files get 0700 and 0600 permissions. Enforced at [L178-L182](../../Sources/History/HistoryStore.swift#L178-L182).
 - Assumed: one store per history file.
 - Assumed: `flush` is a barrier for writes queued before it, not for a clear or opt-out in progress ([L129](../../Sources/History/HistoryStore.swift#L129)). A quit in that window leaves the file and the preference as they were, and neither has claimed success yet.
-- Assumed: an unreadable file loads empty, and the next save replaces it without a backup ([L131-L141](../../Sources/History/HistoryStore.swift#L131-L141)). A successful save does not clear an older `persistenceError`.
+- An unreadable file is moved aside before anything can be saved, only the newest one is kept, and nothing is saved while it cannot be moved. Enforced at [L331-L353](../../Sources/History/HistoryStore.swift#L331-L353) and [L400](../../Sources/History/HistoryStore.swift#L400).
+- Rows this build cannot read go back into the file with every save while the limits would keep them. Enforced at [L379-L387](../../Sources/History/HistoryStore.swift#L379-L387) and [L482-L504](../../Sources/History/HistoryStore.swift#L482-L504).
+- Clear, opt-out, and the launch cleanup delete the set-aside file with the history file. Enforced at [L506-L516](../../Sources/History/HistoryStore.swift#L506-L516).
+- An import removes no more existing results than the user confirmed, and none by default. Enforced at [L170-L178](../../Sources/History/HistoryStore.swift#L170-L178).
+- Assumed: a successful save does not clear an older `persistenceError`.
 
-Tests: `HistoryStoreTests.appendOrdersNewestFirstAndTrimsCapacity`, `HistoryStoreTests.clearRemovesMemoryAndPersistedFile`, `HistoryStoreTests.persistenceRoundTripsOnlyWhenEnabled`, `HistoryStoreTests.turningPersistenceOnKeepsOnlyResultsMadeAfterwards`, `HistoryStoreTests.disablingPersistenceDeletesFile`, `HistoryStoreTests.corruptFileLoadsAsEmpty`, `HistorySafeguardTests.historyDeletionFailurePreservesOptInAndRecords`, `HistorySafeguardTests.historyDeletionWaitsForQueuedWrites`.
+Tests: `HistoryStoreTests.appendOrdersNewestFirstAndTrimsCapacity`, `HistoryStoreTests.clearRemovesMemoryAndPersistedFile`, `HistoryStoreTests.persistenceRoundTripsOnlyWhenEnabled`, `HistoryStoreTests.turningPersistenceOnKeepsOnlyResultsMadeAfterwards`, `HistoryStoreTests.disablingPersistenceDeletesFile`, `HistoryStoreTests.corruptFileLoadsAsEmpty`, `HistorySafeguardTests.historyDeletionFailurePreservesOptInAndRecords`, `HistorySafeguardTests.historyDeletionWaitsForQueuedWrites`, `UnreadableHistoryTests`, `HistoryImportRoomTests`.
 
 Open questions: the queued-write test checks the final file order; no test appends while a clear waits.
 
 ### M17. Leftover history cleanup and retry
 
-At launch with Keep history off, a `history.json` left from an earlier session, for example after the preferences were reset, is deleted. If that fails, Privacy shows the failure with Try Again, so Syrup never implies that no history remains.
+At launch with Keep history off, a `history.json` left from an earlier session, for example after the preferences were reset, is deleted, along with an unreadable one set aside next to it (M16). If that fails, Privacy shows the failure with Try Again, so Syrup never implies that no history remains.
 
 State: [`leftoverFileRemains`](../../Sources/History/HistoryStore.swift#L21) and [`persistenceError`](../../Sources/History/HistoryStore.swift#L18); false means no failure was seen, not that the disk was checked. Entry: [`deleteLeftoverFileIfPersistenceIsOff`](../../Sources/History/HistoryStore.swift#L88-L101), called by the [launch task](../../Sources/App/SyrupApp.swift#L115-L117) and by [Try Again](../../Sources/Settings/PrivacySettingsPane.swift#L116-L126). File: `history.json`.
 
@@ -707,7 +715,7 @@ stateDiagram-v2
 Invariants:
 
 - A failed contextual record offers no retry, fallback, or copy, and a failed revision offers retry but no transcript fallback. Enforced at [L41-L67](../../Sources/History/DictationRecord.swift#L41-L67).
-- One unreadable entry costs only itself. Enforced at [L90-L96](../../Sources/History/DictationRecord.swift#L90-L96) and [HistoryStore.swift#L136](../../Sources/History/HistoryStore.swift#L136).
+- One unreadable entry costs only itself, and later saves keep it in the file (M16). Enforced at [L90-L96](../../Sources/History/DictationRecord.swift#L90-L96) and [HistoryStore.swift#L136](../../Sources/History/HistoryStore.swift#L136).
 - Assumed: the producer never puts a captured selection in a record and keeps outcome and output consistent; the type allows a success with no output.
 
 Tests: `HistoryStoreTests.snapshotCasesGuardFallbackAndRetryBehavior`, `HistoryStoreTests.providerMetadataRoundTripsAndLegacyFailureRemainsReadable`, `ForwardCompatibilityTests.aHistoryRecordWithAnUnknownProviderStillLoads`, `ForwardCompatibilityTests.oneUnreadableHistoryRecordDoesNotCostTheOthers`.
