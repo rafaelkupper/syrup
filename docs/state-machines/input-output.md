@@ -455,7 +455,7 @@ Open questions:
 
 ### AudioQueue capture
 
-`AudioQueueCaptureSession` is the native capture under the recorder: three 4,096-frame buffers cycle through an AudioQueue whose callbacks run on one serial queue. Finishing marks the session as draining, stops the queue, and keeps the callbacks the stop delivers; stopping marks it stopped first, so those callbacks are dropped. The first buffer the stream drops marks an overflow, reports it once, and stops re-enqueueing.
+`AudioQueueCaptureSession` is the native capture under the recorder: buffers of about 20 ms, enough of them to hold 12,288 frames, cycle through an AudioQueue whose callbacks run on one serial queue. Finishing marks the session as draining, stops the queue, and keeps the callbacks the stop delivers; stopping marks it stopped first, so those callbacks are dropped. The first buffer the stream drops marks an overflow, reports it once, and stops re-enqueueing.
 
 State: [`queue`](../../Sources/Audio/AudioRecorder.swift#L189), [`stopped`](../../Sources/Audio/AudioRecorder.swift#L190), [`draining`](../../Sources/Audio/AudioRecorder.swift#L191), [`overflowed`](../../Sources/Audio/AudioRecorder.swift#L192), and [`onFailure`](../../Sources/Audio/AudioRecorder.swift#L181), guarded by [`lock`](../../Sources/Audio/AudioRecorder.swift#L188), with callbacks on [`callbackQueue`](../../Sources/Audio/AudioRecorder.swift#L187).
 
@@ -471,7 +471,7 @@ stateDiagram-v2
     NotStarted --> Disposed: queue creation fails / throw, the recorder stops it
     NotStarted --> Created: start / create the queue on the callback queue
     Created --> Disposed: device, buffer, or start step fails / stop, rethrow
-    Created --> Running: device set, 3 buffers enqueued, queue started
+    Created --> Running: device set, buffers enqueued, queue started
     Running --> Running: callback / copy whole frames, yield, re-enqueue
     Running --> Overflowed: yield dropped / report overflow once, stop re-enqueueing
     Overflowed --> Overflowed: remaining callbacks / yield into the failed stream, no re-enqueue
@@ -493,7 +493,7 @@ Invariants:
 - Neither caller runs on the callback queue, and a session is used once. Assumed (comment at [L242-243](../../Sources/Audio/AudioRecorder.swift#L242)); `start` sets `queue` outside the lock, before the queue starts ([L217](../../Sources/Audio/AudioRecorder.swift#L217)).
 - Native stop, dispose, and re-enqueue succeed. Assumed: their status codes are ignored ([L241](../../Sources/Audio/AudioRecorder.swift#L241), [L245](../../Sources/Audio/AudioRecorder.swift#L245), [L345](../../Sources/Audio/AudioRecorder.swift#L345)).
 
-Tests: `AudioRecorderTests.audioQueueBytesAreCopiedIntoPCMBuffer`, `AudioRecorderTests.aTrailingPartialFrameIsNotCopied`; `normalFinishPreservesFinalCallbackWhileCancelDiscardsIt` checks the finish and stop contract with a fake session.
+Tests: `AudioRecorderTests.audioQueueBytesAreCopiedIntoPCMBuffer`, `AudioRecorderTests.aTrailingPartialFrameIsNotCopied`, `AudioRecorderTests.captureBuffersLastTwentyMilliseconds`, `AudioRecorderTests.theCaptureQueueKeepsItsRoomForALateCallback`; `normalFinishPreservesFinalCallbackWhileCancelDiscardsIt` checks the finish and stop contract with a fake session.
 
 Open questions:
 
@@ -501,21 +501,21 @@ Open questions:
 
 ### Bounded audio handoff
 
-Every audio stage passes buffers on through a stream that holds at most 256. A buffer that does not fit ends the stream with `audioBufferOverflow`, after the 256 held ones, so dropped speech fails the run instead of becoming a shorter transcript delivered as a success.
+Every audio stage passes buffers on through a stream that holds at most 1,200, which is 24 seconds of 20 ms buffers. A buffer that does not fit ends the stream with `audioBufferOverflow`, after the held ones, so dropped speech fails the run instead of becoming a shorter transcript delivered as a success.
 
-State: [`AudioBufferStream.capacity`](../../Sources/Audio/AudioBufferStream.swift#L7) and the stream from [`make()`](../../Sources/Audio/AudioBufferStream.swift#L9); its queue and finish state live inside `AsyncThrowingStream`. Producers hold the continuation, for example [`AudioRecorder.continuation`](../../Sources/Audio/AudioRecorder.swift#L54) and [`AudioQueueCaptureSession.continuation`](../../Sources/Audio/AudioRecorder.swift#L186).
+State: [`AudioBufferStream.capacity`](../../Sources/Audio/AudioBufferStream.swift#L8) and the stream from [`make()`](../../Sources/Audio/AudioBufferStream.swift#L10); its queue and finish state live inside `AsyncThrowingStream`. Producers hold the continuation, for example [`AudioRecorder.continuation`](../../Sources/Audio/AudioRecorder.swift#L54) and [`AudioQueueCaptureSession.continuation`](../../Sources/Audio/AudioRecorder.swift#L186).
 
 ```mermaid
 stateDiagram-v2
-    state "Open, up to 256 buffers held" as Open
+    state "Open, up to 1,200 buffers held" as Open
     state "Finished, held buffers draining" as Draining
     state "Failed, held buffers draining" as FailedDraining
     state "Ended" as Ended
     state "Ended with the error" as EndedWithError
     state "Consumer gone" as Terminated
-    [*] --> Open: make / buffering the oldest 256
+    [*] --> Open: make / buffering the oldest 1,200
     Open --> Open: yield with room, or the consumer reads
-    Open --> FailedDraining: yield with 256 held / drop it, finish with audioBufferOverflow, return false
+    Open --> FailedDraining: yield with 1,200 held / drop it, finish with audioBufferOverflow, return false
     Open --> FailedDraining: producer finishes with an error
     Open --> Draining: producer finishes
     Draining --> Ended: consumer reads the held buffers
@@ -529,12 +529,12 @@ stateDiagram-v2
 
 Invariants:
 
-- At most 256 buffers wait in any stage. Enforced by `.bufferingOldest(256)` ([L10](../../Sources/Audio/AudioBufferStream.swift#L10)).
-- Overflow is never silent. Enforced: `yield` finishes the stream with the error and returns false ([L13-19](../../Sources/Audio/AudioBufferStream.swift#L13)).
+- At most 1,200 buffers wait in any stage. Enforced by `.bufferingOldest(capacity)` ([L11](../../Sources/Audio/AudioBufferStream.swift#L11)).
+- Overflow is never silent. Enforced: `yield` finishes the stream with the error and returns false ([L14-20](../../Sources/Audio/AudioBufferStream.swift#L14)).
 - True from `yield` does not mean delivered: it is also true after the stream finished or the consumer left. By design; `AudioFanOut` reads the raw result where it needs to know.
 - Concurrent yield, finish, and cancel are ordered by `AsyncThrowingStream`. Assumed.
 
-Tests: `AudioFailureTests.audioBufferOverflowFailsExplicitlyAndBoundsQueue`, `AudioFailureTests.audioStagesPreserveUpstreamFailure`.
+Tests: `AudioFailureTests.audioBufferOverflowFailsExplicitlyAndBoundsQueue`, `AudioFailureTests.audioStagesPreserveUpstreamFailure`, `AudioRecorderTests.aStalledConsumerOverflowsOnlyAfterTwentySeconds`.
 
 Open questions:
 
