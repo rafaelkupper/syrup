@@ -144,6 +144,11 @@ struct AppAppearanceAndDockTests {
         #expect(app.dockChanges.last?.policy == .regular)
         await app.terminate()
     }
+
+    @Test func closingTheLastWindowNeverTerminatesTheMenuBarApp() {
+        let delegate = SyrupAppDelegate()
+        #expect(delegate.applicationShouldTerminateAfterLastWindowClosed(NSApplication.shared) == false)
+    }
 }
 
 private struct DockChange: Equatable {

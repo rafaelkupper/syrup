@@ -48,6 +48,13 @@ final class SyrupAppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    /// Syrup is a menu bar app: closing Settings or Welcome must keep the process running.
+    /// Without this override, SwiftUI's `Window` scene causes AppKit to terminate the app
+    /// when the last window closes.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
     /// Classifies the full LaunchServices URL batch before doing any work:
     /// - Pure `syrup://` batches forward unchanged to `AutomationRuntime.shared.handleIncomingURLs`.
     /// - One supported local media file opens directly (or buffers across cold launch).
