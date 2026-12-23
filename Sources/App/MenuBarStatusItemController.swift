@@ -567,11 +567,25 @@ private final class MenuActionItem: NSMenuItem {
     }
 }
 
-/// Opens the SwiftUI Settings scene from AppKit even when `MenuBarExtra` starts hidden.
+/// Opens and focuses the SwiftUI Settings scene from AppKit or `MenuBarExtra`,
+/// even on the first click while Syrup is an inactive `.accessory` app.
 @MainActor
 enum SettingsWindowLauncher {
+    static let swiftUISettingsWindowIdentifier = "com_apple_SwiftUI_Settings_window"
+
     static func openSettingsWindow() {
-        NSApp.activate()
+        activateApp()
+        triggerSystemSettingsAction()
+        bringSettingsWindowToFront()
+    }
+
+    static func activateApp() {
+        // Cooperative `NSApp.activate()` can be ignored for `.accessory` menu bar apps
+        // while another app is frontmost; force activation so Settings comes to front.
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    static func triggerSystemSettingsAction() {
         if let appMenu = NSApp.mainMenu?.items.first?.submenu,
            let settingsItem = appMenu.items.first(where: {
                $0.keyEquivalent == "," && $0.keyEquivalentModifierMask.contains(.command)
@@ -581,6 +595,86 @@ enum SettingsWindowLauncher {
             return
         }
         NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+    }
+
+    struct WindowCandidate: Equatable, Sendable {
+        let isVisible: Bool
+        let isMiniaturized: Bool
+        let canBecomeKey: Bool
+        let isPanel: Bool
+        let levelRawValue: Int
+        let identifier: String?
+
+        @MainActor
+        init(_ window: NSWindow) {
+            isVisible = window.isVisible
+            isMiniaturized = window.isMiniaturized
+            canBecomeKey = window.canBecomeKey
+            isPanel = window is NSPanel
+            levelRawValue = window.level.rawValue
+            identifier = window.identifier?.rawValue
+        }
+
+        init(
+            isVisible: Bool,
+            isMiniaturized: Bool = false,
+            canBecomeKey: Bool = true,
+            isPanel: Bool = false,
+            levelRawValue: Int = NSWindow.Level.normal.rawValue,
+            identifier: String? = nil
+        ) {
+            self.isVisible = isVisible
+            self.isMiniaturized = isMiniaturized
+            self.canBecomeKey = canBecomeKey
+            self.isPanel = isPanel
+            self.levelRawValue = levelRawValue
+            self.identifier = identifier
+        }
+    }
+
+    static func existingSettingsWindowIndex(in candidates: [WindowCandidate]) -> Int? {
+        if let exact = candidates.firstIndex(where: {
+            ($0.isVisible || $0.isMiniaturized)
+                && $0.identifier == swiftUISettingsWindowIdentifier
+        }) {
+            return exact
+        }
+        return candidates.firstIndex(where: isCandidateSettingsWindow)
+    }
+
+    static func isCandidateSettingsWindow(_ candidate: WindowCandidate) -> Bool {
+        guard candidate.isVisible || candidate.isMiniaturized,
+              candidate.canBecomeKey,
+              candidate.isPanel == false,
+              candidate.levelRawValue == NSWindow.Level.normal.rawValue
+        else {
+            return false
+        }
+        if candidate.identifier == OnboardingWindow.id {
+            return false
+        }
+        return true
+    }
+
+    static func existingSettingsWindow(in windows: [NSWindow] = NSApp.windows) -> NSWindow? {
+        guard let index = existingSettingsWindowIndex(in: windows.map(WindowCandidate.init)) else {
+            return nil
+        }
+        return windows[index]
+    }
+
+    @discardableResult
+    static func bringSettingsWindowToFront(in windows: [NSWindow] = NSApp.windows) -> Bool {
+        guard let window = existingSettingsWindow(in: windows) else {
+            return false
+        }
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
+        activateApp()
+        window.orderFrontRegardless()
+        window.makeKeyAndOrderFront(nil)
+        return true
     }
 }
 
@@ -596,6 +690,8 @@ final class AppLifecycleCoordinator {
     private let updates: UpdateController
     private let openSettingsFallback: @MainActor () -> Void
     private let activateApp: @MainActor () -> Void
+    private let bringSettingsWindowToFront: @MainActor () -> Bool
+    private let scheduleOpenFollowUp: @Sendable (Duration) async throws -> Void
     private let applyAppearance: @MainActor (AppAppearance) -> Void
     private let applyDockPolicy: @MainActor (_ policy: NSApplication.ActivationPolicy, _ refocuses: Bool) -> Void
     private let historyPruneInterval: Duration
@@ -606,6 +702,7 @@ final class AppLifecycleCoordinator {
     private(set) var isStopped = false
     private var pruneTask: Task<Void, Never>?
     private var idleUnloadTask: Task<Void, Never>?
+    private var openSettingsTask: Task<Void, Never>?
 
     var hasActivePruneTask: Bool { pruneTask != nil && pruneTask?.isCancelled == false }
     var hasActiveIdleUnloadTask: Bool { idleUnloadTask != nil && idleUnloadTask?.isCancelled == false }
@@ -617,8 +714,14 @@ final class AppLifecycleCoordinator {
         updates: UpdateController,
         settingsNavigation: SettingsNavigation,
         statusItemProvider: any StatusItemProviding = SystemStatusItemProvider(),
-        openSettingsFallback: @escaping @MainActor () -> Void = SettingsWindowLauncher.openSettingsWindow,
-        activateApp: @escaping @MainActor () -> Void = { NSApp.activate() },
+        openSettingsFallback: @escaping @MainActor () -> Void = SettingsWindowLauncher.triggerSystemSettingsAction,
+        activateApp: @escaping @MainActor () -> Void = SettingsWindowLauncher.activateApp,
+        bringSettingsWindowToFront: @escaping @MainActor () -> Bool = {
+            SettingsWindowLauncher.bringSettingsWindowToFront()
+        },
+        scheduleOpenFollowUp: @escaping @Sendable (Duration) async throws -> Void = {
+            try await Task.sleep(for: $0)
+        },
         applyAppearance: @escaping @MainActor (AppAppearance) -> Void = { appearance in
             NSApp.appearance = appearance.nsAppearance
         },
@@ -629,7 +732,7 @@ final class AppLifecycleCoordinator {
                 NSApp.setActivationPolicy(policy)
             }
             if refocuses, NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeKey }) {
-                NSApp.activate()
+                SettingsWindowLauncher.activateApp()
             }
         },
         historyPruneInterval: Duration = .seconds(3_600),
@@ -640,6 +743,8 @@ final class AppLifecycleCoordinator {
         self.updates = updates
         self.openSettingsFallback = openSettingsFallback
         self.activateApp = activateApp
+        self.bringSettingsWindowToFront = bringSettingsWindowToFront
+        self.scheduleOpenFollowUp = scheduleOpenFollowUp
         self.applyAppearance = applyAppearance
         self.applyDockPolicy = applyDockPolicy
         self.historyPruneInterval = historyPruneInterval
@@ -692,11 +797,53 @@ final class AppLifecycleCoordinator {
     }
 
     func openSettingsWindow() {
+        openSettingsTask?.cancel()
+        openSettingsTask = nil
+
         activateApp()
-        if let registeredOpenSettings {
-            registeredOpenSettings()
-        } else {
-            openSettingsFallback()
+        let openAction = registeredOpenSettings ?? openSettingsFallback
+        openAction()
+        let visibleImmediately = bringSettingsWindowToFront()
+
+        guard isStopped == false else { return }
+        let scheduleFollowUp = scheduleOpenFollowUp
+        openSettingsTask = Task { @MainActor [weak self] in
+            // Let MenuBarExtra / NSMenu finish dismissing and SwiftUI create the Settings window.
+            await Task.yield()
+            guard !Task.isCancelled, let self, self.isStopped == false else { return }
+
+            var visible = visibleImmediately || self.bringSettingsWindowToFront()
+            if !visible {
+                // On macOS 14+, the first SwiftUI `openSettings()` fired during `MenuBarExtra`
+                // menu dismissal while Syrup is an inactive `.accessory` app can be dropped.
+                // Retry once after dismissal, falling back to AppKit's Settings action if needed.
+                self.activateApp()
+                let retryAction = self.registeredOpenSettings ?? self.openSettingsFallback
+                retryAction()
+                visible = self.bringSettingsWindowToFront()
+                if !visible, self.registeredOpenSettings != nil {
+                    self.openSettingsFallback()
+                    visible = self.bringSettingsWindowToFront()
+                }
+            }
+
+            try? await scheduleFollowUp(.milliseconds(80))
+            guard !Task.isCancelled, self.isStopped == false else { return }
+            if !visible {
+                visible = self.bringSettingsWindowToFront()
+                if !visible {
+                    self.activateApp()
+                    (self.registeredOpenSettings ?? self.openSettingsFallback)()
+                    visible = self.bringSettingsWindowToFront()
+                    if !visible, self.registeredOpenSettings != nil {
+                        self.openSettingsFallback()
+                        _ = self.bringSettingsWindowToFront()
+                    }
+                }
+            } else {
+                _ = self.bringSettingsWindowToFront()
+            }
+            self.openSettingsTask = nil
         }
     }
 
@@ -756,6 +903,8 @@ final class AppLifecycleCoordinator {
         pruneTask = nil
         idleUnloadTask?.cancel()
         idleUnloadTask = nil
+        openSettingsTask?.cancel()
+        openSettingsTask = nil
         statusItemController.setInstalled(false)
         if isStarted {
             microphones.stopMonitoring()

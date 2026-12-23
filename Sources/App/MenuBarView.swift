@@ -8,6 +8,7 @@ struct MenuBarView: View {
     let state: AppState
     let microphones: MicrophoneList
     let settingsNavigation: SettingsNavigation
+    let openSettingsWindow: @MainActor (@escaping @MainActor () -> Void) -> Void
 
     var body: some View {
         Text(statusText)
@@ -205,8 +206,7 @@ struct MenuBarView: View {
     }
 
     private func openSyrupWindow() {
-        NSApp.activate()
-        openSettings()
+        openSettingsWindow { openSettings() }
     }
 
     static func glossaryDraftFromClipboard() -> String {

@@ -232,6 +232,8 @@ struct MenuBarLeftClickTests {
             statusItemProvider: statusProvider,
             openSettingsFallback: { fallbackOpens += 1 },
             activateApp: { activateCount += 1 },
+            bringSettingsWindowToFront: { true },
+            scheduleOpenFollowUp: { _ in },
             historyPruneInterval: .seconds(3_600),
             idleUnloadInterval: .seconds(60)
         )
@@ -326,7 +328,9 @@ struct MenuBarLeftClickTests {
             settingsNavigation: SettingsNavigation(),
             statusItemProvider: statusProvider,
             openSettingsFallback: { fallbackOpens += 1 },
-            activateApp: {}
+            activateApp: {},
+            bringSettingsWindowToFront: { true },
+            scheduleOpenFollowUp: { _ in }
         )
         let delegate = SyrupAppDelegate()
         coordinator.bind(delegate: delegate)
@@ -387,6 +391,158 @@ struct MenuBarLeftClickTests {
         handle.setSymbol("waveform.badge.microphone", animated: true)
         #expect(button.subviews.count == 1)
         #expect(imageView.isHidden == false)
+    }
+
+    @Test func openSettingsRetriesAfterMenuDismissalWhenFirstCallDoesNotMaterializeWindow() async {
+        let settings = makeTestSettings()
+        let state = AppState.fixture(settings: settings)
+        let microphones = MicrophoneList(catalog: EmptyMicCatalog(), register: { _ in {} })
+        var registeredCalls = 0
+        var fallbackCalls = 0
+        var activations = 0
+        var focusChecks = 0
+        var windowVisible = false
+
+        let coordinator = AppLifecycleCoordinator(
+            state: state,
+            microphones: microphones,
+            updates: UpdateController(isRunActive: { false }),
+            settingsNavigation: SettingsNavigation(),
+            statusItemProvider: SpyStatusItemProvider(),
+            openSettingsFallback: { fallbackCalls += 1 },
+            activateApp: { activations += 1 },
+            bringSettingsWindowToFront: {
+                focusChecks += 1
+                return windowVisible
+            },
+            scheduleOpenFollowUp: { _ in }
+        )
+        coordinator.registerOpenSettings {
+            registeredCalls += 1
+            // First call during menu dismissal is dropped; retry after yield materializes the window.
+            if registeredCalls >= 2 {
+                windowVisible = true
+            }
+        }
+
+        coordinator.openSettingsWindow()
+        #expect(registeredCalls == 1)
+        #expect(fallbackCalls == 0)
+
+        for _ in 0..<10 {
+            await Task.yield()
+        }
+
+        #expect(registeredCalls == 2)
+        #expect(fallbackCalls == 0)
+        #expect(activations >= 2)
+        #expect(focusChecks >= 3)
+        coordinator.stop()
+    }
+
+    @Test func openSettingsFallsBackToAppKitActionWhenSwiftUIRetryStillLeavesNoWindow() async {
+        let settings = makeTestSettings()
+        let state = AppState.fixture(settings: settings)
+        let microphones = MicrophoneList(catalog: EmptyMicCatalog(), register: { _ in {} })
+        var registeredCalls = 0
+        var fallbackCalls = 0
+        var windowVisible = false
+
+        let coordinator = AppLifecycleCoordinator(
+            state: state,
+            microphones: microphones,
+            updates: UpdateController(isRunActive: { false }),
+            settingsNavigation: SettingsNavigation(),
+            statusItemProvider: SpyStatusItemProvider(),
+            openSettingsFallback: {
+                fallbackCalls += 1
+                windowVisible = true
+            },
+            activateApp: {},
+            bringSettingsWindowToFront: { windowVisible },
+            scheduleOpenFollowUp: { _ in }
+        )
+        coordinator.registerOpenSettings {
+            registeredCalls += 1
+        }
+
+        coordinator.openSettingsWindow()
+        for _ in 0..<10 {
+            await Task.yield()
+        }
+
+        #expect(registeredCalls == 2)
+        #expect(fallbackCalls == 1)
+        coordinator.stop()
+    }
+
+    @Test func openSettingsDoesNotRetryWhenWindowIsAlreadyVisible() async {
+        let settings = makeTestSettings()
+        let state = AppState.fixture(settings: settings)
+        let microphones = MicrophoneList(catalog: EmptyMicCatalog(), register: { _ in {} })
+        var registeredCalls = 0
+        var fallbackCalls = 0
+        var focusChecks = 0
+
+        let coordinator = AppLifecycleCoordinator(
+            state: state,
+            microphones: microphones,
+            updates: UpdateController(isRunActive: { false }),
+            settingsNavigation: SettingsNavigation(),
+            statusItemProvider: SpyStatusItemProvider(),
+            openSettingsFallback: { fallbackCalls += 1 },
+            activateApp: {},
+            bringSettingsWindowToFront: {
+                focusChecks += 1
+                return true
+            },
+            scheduleOpenFollowUp: { _ in }
+        )
+        coordinator.registerOpenSettings { registeredCalls += 1 }
+
+        coordinator.openSettingsWindow()
+        for _ in 0..<10 {
+            await Task.yield()
+        }
+
+        #expect(registeredCalls == 1)
+        #expect(fallbackCalls == 0)
+        #expect(focusChecks >= 2)
+        coordinator.stop()
+    }
+
+    @Test func settingsWindowLauncherCandidateFilterExcludesPanelsAndOnboarding() {
+        let settingsWindow = SettingsWindowLauncher.WindowCandidate(
+            isVisible: true,
+            identifier: SettingsWindowLauncher.swiftUISettingsWindowIdentifier
+        )
+        let miniaturizedSettings = SettingsWindowLauncher.WindowCandidate(
+            isVisible: false,
+            isMiniaturized: true,
+            identifier: SettingsWindowLauncher.swiftUISettingsWindowIdentifier
+        )
+        let onboardingWindow = SettingsWindowLauncher.WindowCandidate(
+            isVisible: true,
+            identifier: OnboardingWindow.id
+        )
+        let panel = SettingsWindowLauncher.WindowCandidate(
+            isVisible: true,
+            isPanel: true
+        )
+        let statusBar = SettingsWindowLauncher.WindowCandidate(
+            isVisible: true,
+            canBecomeKey: false,
+            levelRawValue: NSWindow.Level.statusBar.rawValue
+        )
+
+        #expect(SettingsWindowLauncher.isCandidateSettingsWindow(onboardingWindow) == false)
+        #expect(SettingsWindowLauncher.isCandidateSettingsWindow(panel) == false)
+        #expect(SettingsWindowLauncher.isCandidateSettingsWindow(statusBar) == false)
+        #expect(SettingsWindowLauncher.isCandidateSettingsWindow(settingsWindow) == true)
+        #expect(SettingsWindowLauncher.isCandidateSettingsWindow(miniaturizedSettings) == true)
+        #expect(SettingsWindowLauncher.existingSettingsWindowIndex(in: [onboardingWindow, panel, statusBar, settingsWindow]) == 3)
+        #expect(SettingsWindowLauncher.existingSettingsWindowIndex(in: [onboardingWindow, panel, statusBar]) == nil)
+        #expect(SettingsWindowLauncher.existingSettingsWindowIndex(in: [onboardingWindow, miniaturizedSettings]) == 1)
     }
 }
 

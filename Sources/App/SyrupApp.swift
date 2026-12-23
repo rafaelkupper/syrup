@@ -23,7 +23,14 @@ enum TestHost {
     }
 }
 
+private final class TestHostAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+}
+
 private struct TestHostApp: App {
+    @NSApplicationDelegateAdaptor(TestHostAppDelegate.self) private var appDelegate
     var body: some Scene { Settings { EmptyView() } }
 }
 
@@ -229,7 +236,11 @@ struct SyrupApp: App {
                 updates: updates,
                 state: appState,
                 microphones: microphones,
-                settingsNavigation: settingsNavigation
+                settingsNavigation: settingsNavigation,
+                openSettingsWindow: { action in
+                    lifecycle.registerOpenSettings(action)
+                    lifecycle.openSettingsWindow()
+                }
             )
         } label: {
             MenuBarLabel(state: appState) { action in
